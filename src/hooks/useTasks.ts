@@ -452,8 +452,9 @@ function useTasksStore() {
       setLoading(true);
       // B5: the old unbounded select silently truncated once `tasks` grew past
       // PostgREST's implicit 1,000-row ceiling. Page through the entire table
-      // with a deterministic ordering (created_at DESC, id DESC) so no row is
-      // ever dropped, while keeping the lead join and the return shape intact.
+      // with a deterministic ordering (due_date ASC, id ASC — `main`'s default
+      // task sort order) so no row is ever dropped and pagination stays
+      // stable, while keeping the lead join and the return shape intact.
       const { data, error } = await fetchAllPages<Task>(async (from, to) => {
         const result = await supabase
           .from("tasks")
@@ -461,8 +462,8 @@ function useTasksStore() {
           *,
           lead:leads(id, name, phone, site_plus_code, status)
         `)
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: false })
+          .order("due_date", { ascending: true })
+          .order("id", { ascending: true })
           .range(from, to);
         return { data: result.data, error: result.error };
       });
