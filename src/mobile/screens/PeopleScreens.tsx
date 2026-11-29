@@ -77,6 +77,7 @@ import { useWeakSignalOutbox } from '@/mobile/outbox/WeakSignalOutboxContext';
 import { usePermissions } from '@/hooks/usePermissions';
 
 import { SecureAttachmentUploader } from '@/components/customers/SecureAttachmentUploader';
+import { EntityProfileTaskCard } from '@/mobile/components/EntityProfileTaskCard';
 
 import { supabase } from '@/integrations/supabase/client';
 import { normalizePhone10 } from '@/lib/phone';
@@ -107,7 +108,6 @@ import {
   formatShortDateTime,
 } from '@/mobile/lib/format';
 import {
-  getTaskUrgency,
   isTaskActiveAndNotOrphan,
   sortTasksByUrgency,
 } from '@/mobile/lib/tasks';
@@ -568,6 +568,8 @@ export const EntityProfilePage: React.FC<{
   entityType: EntityKind;
   entityId: string;
   initialTab?: EntityProfileTab;
+  openTaskId?: string | null;
+  onOpenTask: (taskId: string) => void;
   onBack: () => void;
   onNavigate: (route: MobileRoute) => void;
   onOpenCallOutcome: (target: CallOutcomeTargetPayload) => void;
@@ -584,6 +586,8 @@ export const EntityProfilePage: React.FC<{
   entityType,
   entityId,
   initialTab = 'overview',
+  openTaskId = null,
+  onOpenTask,
   onBack,
   onNavigate,
   onOpenCallOutcome,
@@ -633,6 +637,12 @@ export const EntityProfilePage: React.FC<{
   useEffect(() => {
     setActiveTab(initialTab);
   }, [initialTab, entityType, entityId]);
+
+  // A task deep link presents its sheet over the Tasks tab. Removing the query
+  // leaves this tab selected so close and browser Back return to the same view.
+  useEffect(() => {
+    if (openTaskId) setActiveTab('tasks');
+  }, [openTaskId]);
 
   /* --- live data ------------------------------------------------------- */
 
@@ -1533,56 +1543,18 @@ export const EntityProfilePage: React.FC<{
                 hint="Tap the button above to schedule one."
               />
             ) : (
-              entityTasks.map((task) => {
-                const urgency = getTaskUrgency(task);
-                const tone =
-                  urgency === 'overdue'
-                    ? 'overdue'
-                    : urgency === 'due_today'
-                      ? 'due_today'
-                      : urgency === 'completed'
-                        ? 'connected'
-                        : 'neutral';
-                const label =
-                  urgency === 'overdue'
-                    ? 'Overdue'
-                    : urgency === 'due_today'
-                      ? 'Due Today'
-                      : urgency === 'upcoming'
-                        ? 'Upcoming'
-                        : urgency === 'completed'
-                          ? 'Completed'
-                          : 'Cancelled';
-                return (
-                  <div
-                    key={task.id}
-                    className="bg-white border border-[#E2E8F0] rounded-[12px] p-4 space-y-2.5"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <StatusBadge tone={tone} label={label} />
-                      <span className="font-utility text-xs text-[#47464C]">
-                        {formatShortDateTime(task.due_at)}
-                      </span>
-                    </div>
-                    <div className="text-sm font-bold text-[#1A1A2E]">{task.title}</div>
-                    {task.description ? (
-                      <p className="text-xs text-[#47464C] leading-relaxed">{task.description}</p>
-                    ) : null}
-                    <div className="font-utility text-[11px] text-[#47464C]">
-                      {task.task_type || 'Task'} · {task.assigned_to || 'Unassigned'}
-                    </div>
-                    {task.status !== 'Completed' && task.status !== 'Cancelled' && canEditTasks ? (
-                      <button
-                        type="button"
-                        onClick={() => handleCompleteTask(task)}
-                        className="w-full min-h-[44px] rounded-[10px] bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] text-xs font-semibold"
-                      >
-                        Mark Complete
-                      </button>
-                    ) : null}
-                  </div>
-                );
-              })
+              entityTasks.map((task) => (
+                <EntityProfileTaskCard
+                  key={task.id}
+                  task={task}
+                  canComplete={canEditTasks}
+                  onOpen={() => {
+                    setActiveTab('tasks');
+                    onOpenTask(task.id);
+                  }}
+                  onComplete={() => handleCompleteTask(task)}
+                />
+              ))
             )}
           </div>
         ) : null}

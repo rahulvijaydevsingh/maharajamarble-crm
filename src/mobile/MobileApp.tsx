@@ -24,6 +24,9 @@ import {
   type CallIntentTarget,
 } from '@/mobile/hooks/useCallIntentWatcher';
 import { buildMobilePath, parseMobilePath } from '@/mobile/routing/workspacePreference';
+import { resolveMobileSearchDestination } from '@/mobile/routing/mobileSearchRouting';
+import { buildEntityProfileTaskUrl, readEntityProfileTaskId } from '@/mobile/lib/entityProfileTaskRouting';
+import { MobileGlobalSearchBar } from '@/mobile/components/MobileGlobalSearchBar';
 import { useReminderFeed } from '@/hooks/useReminderFeed';
 import { resolveReminderTarget } from '@/mobile/lib/mobileNotifications';
 import { MobileControlPanelProvider, useMobileControlPanel } from '@/mobile/lib/controlPanelContext';
@@ -376,6 +379,7 @@ const MobileWorkspaceController: React.FC = () => {
   const [callLogPickerOpen, setCallLogPickerOpen] = useState(false);
   const [callLogQuery, setCallLogQuery] = useState('');
   const [callOutcomeMode, setCallOutcomeMode] = useState<'call' | 'complete'>('call');
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [pendingLeadLifecycle, setPendingLeadLifecycle] = useState<{ leadId: string; action: 'convert' | 'lost' } | null>(null);
   const [pendingTaskCompletion, setPendingTaskCompletion] = useState<{ handoff: PendingTaskCompletionHandoff; ready: boolean } | null>(null);
 
@@ -448,6 +452,20 @@ const MobileWorkspaceController: React.FC = () => {
   const activeTab: MainTab = isMainTab ? (route.name as MainTab) : 'today';
 
   const workTaskId = route.name === 'work' ? route.taskId ?? null : null;
+  const profileTaskId = route.name === 'entity_profile' ? readEntityProfileTaskId(location.search) : null;
+
+  const openEntityProfileTask = useCallback((taskId: string) => {
+    navigate(buildEntityProfileTaskUrl(location.pathname, location.search, taskId));
+  }, [location.pathname, location.search, navigate]);
+
+  const closeEntityProfileTask = useCallback(() => {
+    navigate(buildEntityProfileTaskUrl(location.pathname, location.search, null), { replace: true });
+  }, [location.pathname, location.search, navigate]);
+
+  // Search exists only on Today and Work; any route transition collapses it.
+  useEffect(() => {
+    setMobileSearchOpen(false);
+  }, [location.pathname]);
 
   /**
    * Authoritative read of today's attendance row. The UTC date key must match
@@ -597,8 +615,12 @@ const MobileWorkspaceController: React.FC = () => {
   const handleTaskClosed = useCallback((closedTaskId: string) => {
     if (route.name === 'work' && route.taskId === closedTaskId) {
       navigate(buildMobilePath({ name: 'work' }));
+      return;
     }
-  }, [route, navigate]);
+    if (route.name === 'entity_profile' && profileTaskId === closedTaskId) {
+      closeEntityProfileTask();
+    }
+  }, [route, profileTaskId, closeEntityProfileTask, navigate]);
 
   /**
    * Handles a tap on a `tel:` link.
@@ -642,7 +664,19 @@ const MobileWorkspaceController: React.FC = () => {
               onOpenNotifications={() => setNotificationsOpen(true)}
               reminders={mobileReminders}
               clearedAt={clearedAt}
+              showSearch={route.name === 'today' || route.name === 'work'}
+              searchExpanded={mobileSearchOpen}
+              onToggleSearch={() => setMobileSearchOpen((open) => !open)}
             />
+            {mobileSearchOpen && (route.name === 'today' || route.name === 'work') ? (
+              <MobileGlobalSearchBar
+                onClose={() => setMobileSearchOpen(false)}
+                onSelect={(result) => {
+                  setMobileSearchOpen(false);
+                  navigate(resolveMobileSearchDestination(result.url));
+                }}
+              />
+            ) : null}
             <VersionCheckBanner />
             <WeakSignalSyncStrip onOpenOutbox={() => setOutboxOpen(true)} />
           </>
@@ -733,6 +767,8 @@ const MobileWorkspaceController: React.FC = () => {
               entityType={route.entityType}
               entityId={route.entityId}
               initialTab={route.initialTab}
+              openTaskId={profileTaskId}
+              onOpenTask={openEntityProfileTask}
               excludeTaskId={
                 route.entityType === 'lead' && pendingTaskCompletion?.handoff.leadId === route.entityId
                   ? pendingTaskCompletion.handoff.taskId
@@ -906,17 +942,20 @@ const MobileWorkspaceController: React.FC = () => {
         {/* The task detail sheet is mounted BEFORE the call outcome sheet, so
             "Log Call" opened from `/m/work/:taskId` always stacks ON TOP of
             the task sheet instead of opening behind it. */}
-        {route.name === 'work' && workTaskId && (
+        {(route.name === 'work' && workTaskId) || (route.name === 'entity_profile' && profileTaskId) ? (
           <TaskDetailSheet
             open
-            taskId={workTaskId}
-            onClose={() => navigate(buildMobilePath({ name: 'work' }))}
+            taskId={route.name === 'work' ? workTaskId : profileTaskId}
+            onClose={route.name === 'entity_profile'
+              ? closeEntityProfileTask
+              : () => navigate(buildMobilePath({ name: 'work' }))}
             onNavigate={onNavigate}
             onOpenCallOutcome={handleOpenCallOutcome}
             onOpenCompletionSheet={handleOpenCompletionSheet}
             onBeginCall={handleBeginCall}
+            onTaskClosed={handleTaskClosed}
           />
-        )}
+        ) : null}
 
         {pendingTaskCompletion?.ready ? (
           <PendingTaskCompletionRunner handoff={pendingTaskCompletion.handoff} onFinished={handlePendingTaskCompletionFinished} />

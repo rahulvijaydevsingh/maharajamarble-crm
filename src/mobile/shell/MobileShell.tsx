@@ -204,7 +204,10 @@ export const PersistentTopBar: React.FC<{
   onOpenNotifications: () => void;
   reminders: Reminder[];
   clearedAt: string | null;
-}> = ({ onOpenMessages, onOpenNotifications, reminders, clearedAt }) => {
+  showSearch?: boolean;
+  searchExpanded?: boolean;
+  onToggleSearch?: () => void;
+}> = ({ onOpenMessages, onOpenNotifications, reminders, clearedAt, showSearch = false, searchExpanded = false, onToggleSearch }) => {
   const { data: unreadCounts } = useUnreadCounts();
   // The tick lives here in the leaf — re-rendering the whole /m tree every 30s
   // for one badge number was the old behaviour.
@@ -227,6 +230,18 @@ export const PersistentTopBar: React.FC<{
         </div>
       </div>
       <div className="flex items-center gap-1 shrink-0">
+        {showSearch && onToggleSearch ? (
+          <button
+            type="button"
+            onClick={onToggleSearch}
+            aria-label={searchExpanded ? "Close search" : "Open search"}
+            aria-expanded={searchExpanded}
+            title={searchExpanded ? "Close search" : "Search"}
+            className="h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[10px] text-white hover:bg-white/10 active:bg-white/15"
+          >
+            {searchExpanded ? <X className="w-5 h-5" /> : <Search className="w-5 h-5" />}
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={onOpenMessages}

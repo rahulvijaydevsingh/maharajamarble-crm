@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef } from "react";
 import { Search, User, Settings, LogOut, Plus, Users, Phone, Briefcase, FileText, CheckSquare, ListTodo, Loader2, X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -22,20 +22,12 @@ import { AddProfessionalDialog } from "@/components/professionals/AddProfessiona
 import { AddQuotationDialog } from "@/components/quotations/AddQuotationDialog";
 import { AddTaskDialog } from "@/components/tasks/AddTaskDialog";
 import { AddTodoListDialog } from "@/components/todos/AddTodoListDialog";
-import { supabase } from "@/integrations/supabase/client";
+import { useGlobalSearch, type SearchResult } from "@/hooks/useGlobalSearch";
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-
-interface SearchResult {
-  id: string;
-  type: "lead" | "customer" | "professional" | "task" | "quotation";
-  name: string;
-  secondary: string;
-  url: string;
-}
 
 const ENTITY_ICONS: Record<string, React.ReactNode> = {
   lead: <Phone className="h-4 w-4 text-blue-500" />,
@@ -58,61 +50,19 @@ export function Header() {
   const [addTodoOpen, setAddTodoOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
 
-  // Global search state
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
-  const [isSearching, setIsSearching] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [selectedIndex, setSelectedIndex] = useState(-1);
+  const {
+    searchQuery,
+    setSearchQuery,
+    searchResults,
+    isSearching,
+    searchOpen,
+    setSearchOpen,
+    selectedIndex,
+    setSelectedIndex
+  } = useGlobalSearch();
+
   const searchInputRef = useRef<HTMLInputElement>(null);
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
-  const debounceRef = useRef<NodeJS.Timeout | null>(null);
-
-  const performSearch = useCallback(async (query: string) => {
-    if (query.length < 2) {
-      setSearchResults([]);
-      setSearchOpen(false);
-      return;
-    }
-
-    setIsSearching(true);
-    const results: SearchResult[] = [];
-    const pattern = `%${query}%`;
-
-    try {
-      const [leadsRes, customersRes, professionalsRes, tasksRes, quotationsRes] = await Promise.all([
-        supabase.from("leads").select("id, name, phone, alternate_phone, email, status, address, site_location, construction_stage, firm_name, notes").or(`name.ilike.${pattern},phone.ilike.${pattern},alternate_phone.ilike.${pattern},email.ilike.${pattern},address.ilike.${pattern},site_location.ilike.${pattern},firm_name.ilike.${pattern},construction_stage.ilike.${pattern},notes.ilike.${pattern}`).limit(5),
-        supabase.from("customers").select("id, name, phone, alternate_phone, email, address, company_name, notes").or(`name.ilike.${pattern},phone.ilike.${pattern},alternate_phone.ilike.${pattern},email.ilike.${pattern},address.ilike.${pattern},company_name.ilike.${pattern},notes.ilike.${pattern}`).limit(5),
-        supabase.from("professionals").select("id, name, phone, alternate_phone, email, firm_name, address, notes").or(`name.ilike.${pattern},phone.ilike.${pattern},alternate_phone.ilike.${pattern},email.ilike.${pattern},firm_name.ilike.${pattern},address.ilike.${pattern},notes.ilike.${pattern}`).limit(5),
-        supabase.from("tasks").select("id, title, description, status, assigned_to, completion_notes, reschedule_reason").or(`title.ilike.${pattern},description.ilike.${pattern},completion_notes.ilike.${pattern},reschedule_reason.ilike.${pattern}`).limit(5),
-        supabase.from("quotations").select("id, quotation_number, client_name, status").or(`quotation_number.ilike.${pattern},client_name.ilike.${pattern}`).limit(5),
-      ]);
-
-      leadsRes.data?.forEach(l => {
-        const url = l.status === 'lost'
-          ? `/leads?archive=true&leadId=${l.id}`
-          : `/leads?view=${l.id}`;
-        results.push({ id: l.id, type: "lead", name: l.name, secondary: l.phone || l.email || "", url });
-      });
-      customersRes.data?.forEach(c => results.push({ id: c.id, type: "customer", name: c.name, secondary: c.phone || c.email || "", url: `/customers?view=${c.id}` }));
-      professionalsRes.data?.forEach(p => results.push({ id: p.id, type: "professional", name: p.name, secondary: p.firm_name || p.phone || "", url: `/professionals?view=${p.id}` }));
-      tasksRes.data?.forEach(t => results.push({ id: t.id, type: "task", name: t.title, secondary: t.status || "", url: `/tasks?view=${t.id}` }));
-      quotationsRes.data?.forEach(q => results.push({ id: q.id, type: "quotation", name: q.quotation_number, secondary: q.client_name || "", url: `/quotations?view=${q.id}` }));
-    } catch (err) {
-      console.error("Search error:", err);
-    }
-
-    setSearchResults(results);
-    setSearchOpen(results.length > 0);
-    setSelectedIndex(-1);
-    setIsSearching(false);
-  }, []);
-
-  useEffect(() => {
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => performSearch(searchQuery), 300);
-    return () => { if (debounceRef.current) clearTimeout(debounceRef.current); };
-  }, [searchQuery, performSearch]);
 
   useEffect(() => {
     if (mobileSearchOpen) {
