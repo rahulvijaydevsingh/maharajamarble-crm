@@ -85,13 +85,25 @@ Deno.serve(async (req) => {
     const staffEmail = profile?.email || user.email || "";
     const staffName = profile?.full_name || user.email || "Unknown";
 
+    // INVARIANT-04 (W1 / NEW-03): `assigned_to` and `created_by` must store a
+    // staff full_name string — never an email address or UUID. Validate the
+    // profile full_name and fall back to the approved "Staff" sentinel.
+    const rawStaffFullName = (profile?.full_name || "").trim();
+    const UUID_LIKE_REGEX =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const staffFullNameIsUsable =
+      rawStaffFullName.length > 0 &&
+      !rawStaffFullName.includes("@") &&
+      !UUID_LIKE_REGEX.test(rawStaffFullName);
+    const staffAttributionName = staffFullNameIsUsable ? rawStaffFullName : "Staff";
+
     const newProfessional = {
       name: name || "Unknown Professional",
       phone: normalizedPhone,
       firm_name: firm_name || null,
       professional_type: professional_type || "contractor",
-      assigned_to: staffEmail,
-      created_by: staffEmail,
+      assigned_to: staffAttributionName,
+      created_by: staffAttributionName,
       verified: false,
       added_by: user.id,
       added_via_lead_id: lead_id || null,
