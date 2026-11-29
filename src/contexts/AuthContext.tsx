@@ -1,7 +1,7 @@
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { User, Session } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
-import { keepSameProfile, keepSameSession, keepSameUser } from "@/lib/stableAuthState";
+import { clearUserLocalNotificationKeys, keepSameProfile, keepSameSession, keepSameUser } from "@/lib/stableAuthState";
 
 type AppRole = "super_admin" | "admin" | "manager" | "sales_user" | "sales_viewer" | "field_agent";
 
@@ -35,32 +35,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [role, setRole] = useState<AppRole | null>(null);
   const [loading, setLoading] = useState(true);
+  /** Mirrors the resolved `user` state so auth events can compare references without touching React internals. */
+  const userRef = useRef<User | null>(null);
 
   const fetchUserData = async (userId: string) => {
     try {
-      // Fetch profile - using type assertion since types may not be regenerated yet
-      const { data: profileData } = await (supabase
-        .from("profiles" as any)
+      const { data: profileData } = await supabase
+        .from("profiles")
         .select("*")
         .eq("id", userId)
-        .single() as any);
+        .single();
 
       if (profileData) {
-        setProfile((previous) => keepSameProfile(previous, profileData as Profile));
+        const nextProfile: Profile = {
+          id: profileData.id,
+          email: profileData.email,
+          full_name: profileData.full_name,
+          avatar_url: profileData.avatar_url,
+          phone: profileData.phone,
+          is_active: profileData.is_active ?? true,
+        };
+        setProfile((previous) => keepSameProfile(previous, nextProfile));
       }
 
       // Fetch role - try RPC first, fallback to direct query
-      const { data: roleData } = await (supabase.rpc as any)("get_user_role", { _user_id: userId });
+      const { data: roleData } = await supabase.rpc("get_user_role", { _user_id: userId });
 
       if (roleData) {
         setRole(roleData as AppRole);
       } else {
         // Fallback: direct query to user_roles table
-        const { data: roleRow } = await (supabase
-          .from("user_roles" as any)
+        const { data: roleRow } = await supabase
+          .from("user_roles")
           .select("role")
           .eq("user_id", userId)
-          .single() as any);
+          .single();
         if (roleRow?.role) {
           setRole(roleRow.role as AppRole);
         }
@@ -105,13 +114,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       (event, session) => {
         setSession((previous) => keepSameSession(previous, session));
         // Opening the tab again re-announces the same person: keep the same object so nothing reloads.
-        setUser((previous) => keepSameUser(previous, session?.user ?? null, event));
+        // A USER_UPDATED that only mirrors per-device bell state (notifications_cleared_at) keeps the
+        // previous reference too, so the 20+ hooks keyed on `user` do not re-fetch on a bell clear.
+        const incomingUser = session?.user ?? null;
+        const previousUser = userRef.current;
+        const resolvedUser = keepSameUser(previousUser, incomingUser, event);
+        userRef.current = resolvedUser;
+        setUser(resolvedUser);
 
         // Defer Supabase calls with setTimeout to prevent deadlock
         if (session?.user) {
-          setTimeout(() => {
-            fetchUserData(session.user.id);
-          }, 0);
+          // A USER_UPDATED that resolved to the exact same person (identity
+          // unchanged, only notifications_cleared_at moved) needs no refetch:
+          // the profile and role cannot have changed either.
+          const identityUnchanged = event === "USER_UPDATED" && resolvedUser === previousUser;
+          if (!identityUnchanged) {
+            setTimeout(() => {
+              fetchUserData(session.user.id);
+            }, 0);
+          }
           // Log daily login for session restores too
           if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED" || event === "INITIAL_SESSION") {
             setTimeout(() => logDailyLogin(session), 100);
@@ -122,6 +143,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (event === "SIGNED_OUT") {
+          // Shared phones: wipe the signing-out user's per-device bell keys so
+          // the next account starts from a spotless notification state.
+          clearUserLocalNotificationKeys(previousUser?.id ?? null);
           setProfile(null);
           setRole(null);
         }
@@ -131,7 +155,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // THEN check for existing session
     supabase.auth.getSession().then(({ data: { session } }) => {
       setSession((previous) => keepSameSession(previous, session));
-      setUser((previous) => keepSameUser(previous, session?.user ?? null));
+      const resolvedUser = keepSameUser(userRef.current, session?.user ?? null);
+      userRef.current = resolvedUser;
+      setUser(resolvedUser);
       
       if (session?.user) {
         fetchUserData(session.user.id);
@@ -172,6 +198,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signOut = async () => {
+    // Shared phones: the local bell keys are wiped before the auth event so the
+    // next sign-in on this device never inherits the previous account's state.
+    clearUserLocalNotificationKeys(userRef.current?.id ?? null);
     await supabase.auth.signOut();
   };
 
@@ -217,6 +246,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   const context = useContext(AuthContext);
   if (context === undefined) {

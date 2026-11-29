@@ -19,12 +19,19 @@ import {
   UserCheck,
   UserPlus,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 
 import { useMobileControlPanel } from '@/mobile/lib/controlPanelContext';
 import { useSystemSettings } from '@/hooks/useSystemSettings';
-import { useReminders } from '@/hooks/useReminders';
+import { useReminders, type Reminder } from '@/hooks/useReminders';
+import {
+  computeSnoozeUntil,
+  getEffectiveReminderTriggerMs,
+  partitionRemindersForBell,
+} from '@/lib/reminderBellState';
 import { useUnreadCounts } from '@/hooks/useChat';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { useAuth } from '@/contexts/AuthContext';
@@ -35,6 +42,7 @@ import { useNavigate } from 'react-router-dom';
 import { useWeakSignalOutbox } from '@/mobile/outbox/WeakSignalOutboxContext';
 import { useVersionCheck } from '@/mobile/hooks/useVersionCheck';
 import { buildMobileNotifications } from '@/mobile/lib/mobileNotifications';
+import { isAndroidDevice, useNow } from '@/mobile/lib/notificationAlerts';
 import { formatShortDateTime, toLocalDateInputValue, toLocalTimeInputValue } from '@/mobile/lib/format';
 import {
   filterEntityChoices,
@@ -194,14 +202,18 @@ export const SubHeader: React.FC<{
 export const PersistentTopBar: React.FC<{
   onOpenMessages: () => void;
   onOpenNotifications: () => void;
-}> = ({ onOpenMessages, onOpenNotifications }) => {
+  reminders: Reminder[];
+  clearedAt: string | null;
+}> = ({ onOpenMessages, onOpenNotifications, reminders, clearedAt }) => {
   const { data: unreadCounts } = useUnreadCounts();
-  const { reminders } = useReminders();
+  // The tick lives here in the leaf — re-rendering the whole /m tree every 30s
+  // for one badge number was the old behaviour.
+  const nowMs = useNow(30_000);
 
   const unreadMessagesCount = unreadCounts?.messages ?? 0;
   const unreadNotificationsCount = useMemo(
-    () => reminders.filter((reminder) => !reminder.is_dismissed).length,
-    [reminders],
+    () => partitionRemindersForBell(reminders, clearedAt, nowMs).newDue.length,
+    [clearedAt, nowMs, reminders],
   );
 
   return (
@@ -1133,12 +1145,43 @@ export const NotificationsDrawer: React.FC<{
   open: boolean;
   onClose: () => void;
   onNavigate: (route: MobileRoute) => void;
-}> = ({ open, onClose, onNavigate }) => {
-  const { reminders, dismissReminder } = useReminders();
+  reminders: Reminder[];
+  clearedAt: string | null;
+  clearAllNotifications: () => Promise<{ synced: boolean }>;
+  isClearing: boolean;
+  muted: boolean;
+  androidPermission: NotificationPermission | 'unsupported';
+  onToggleSound: () => void;
+  onEnableAndroidAlerts: () => void;
+  dismissReminder: (id: string) => Promise<void> | void;
+  snoozeReminder: (id: string, snoozeUntil: Date) => Promise<void> | void;
+  pendingIds: ReadonlySet<string>;
+}> = ({
+  open,
+  onClose,
+  onNavigate,
+  reminders,
+  clearedAt,
+  clearAllNotifications,
+  isClearing,
+  muted,
+  androidPermission,
+  onToggleSound,
+  onEnableAndroidAlerts,
+  dismissReminder,
+  snoozeReminder,
+  pendingIds,
+}) => {
   const { leads } = useLeads();
   const { customers } = useCustomers();
   const { professionals } = useProfessionals();
-  const [confirmDismissAll, setConfirmDismissAll] = useState(false);
+  const { tasks } = useTasks();
+  const { getOptionLabel } = useMobileControlPanel();
+  const { isOnline, enqueue } = useWeakSignalOutbox();
+  const { toast } = useToast();
+  // The tick lives here in the leaf, and it stays OUT of the entity-mapping
+  // memo below — entity names/roles only change with the data, not the clock.
+  const nowMs = useNow(30_000);
 
   const notifications = useMemo(
     () =>
@@ -1146,11 +1189,121 @@ export const NotificationsDrawer: React.FC<{
         leads: leads.map(toMobileLead),
         customers: customers.map(toMobileCustomer),
         professionals: professionals.map(toMobileProfessional),
+        tasks,
+        getOptionLabel,
+        customersLive: customers,
+        professionalsLive: professionals,
       }),
-    [reminders, leads, customers, professionals],
+    [customers, getOptionLabel, leads, professionals, reminders, tasks],
   );
+  const partition = useMemo(
+    () => partitionRemindersForBell(reminders, clearedAt, nowMs),
+    [clearedAt, nowMs, reminders],
+  );
+  const newItems = useMemo(() => {
+    const notificationByReminderId = new Map(
+      notifications.map((notification) => [notification.reminder_id, notification]),
+    );
+    return partition.newDue.flatMap((reminder) => {
+      const notification = notificationByReminderId.get(reminder.id);
+      return notification ? [notification] : [];
+    });
+  }, [notifications, partition.newDue]);
+  const activeItems = notifications;
+  // The tab is only chosen on mount; it never auto-switches afterwards, so
+  // reading Active Reminders can't yank the user back to New mid-tap.
+  const [activeTab, setActiveTab] = useState<'new' | 'active'>(() =>
+    newItems.length > 0 ? 'new' : 'active',
+  );
+  const visibleItems = activeTab === 'new' ? newItems : activeItems;
+
+  // Locally-queued offline mutations, keyed per reminder+action so repeated
+  // taps cannot enqueue duplicates and acted rows disable immediately.
+  const [offlineQueuedIds, setOfflineQueuedIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  const markOfflineQueued = (key: string) => {
+    setOfflineQueuedIds((previous) => {
+      if (previous.has(key)) return previous;
+      const next = new Set(previous);
+      next.add(key);
+      return next;
+    });
+  };
+
+  const handleSnooze = (reminder: Reminder, event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (pendingIds.has(reminder.id) || offlineQueuedIds.has(`snooze:${reminder.id}`)) return;
+    // The snooze target runs from the later of now and the reminder's trigger,
+    // so snoozing a still-future reminder never fires it early.
+    const snoozeUntil = computeSnoozeUntil(reminder);
+    if (!isOnline) {
+      markOfflineQueued(`snooze:${reminder.id}`);
+      enqueue({
+        kind: 'snooze_reminder',
+        clientMutationId: `snooze:${reminder.id}:${snoozeUntil.toISOString()}`,
+        label: `Snooze · ${reminder.title}`,
+        payload: { reminderId: reminder.id, snoozeUntil: snoozeUntil.toISOString() },
+      });
+      toast({
+        title: 'Saved offline',
+        description: 'This alarm is stored on the device and will sync automatically.',
+      });
+      return;
+    }
+    void snoozeReminder(reminder.id, snoozeUntil);
+  };
+
+  const handleDone = (reminder: Reminder, event: React.MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (pendingIds.has(reminder.id) || offlineQueuedIds.has(`done:${reminder.id}`)) return;
+    if (!isOnline) {
+      markOfflineQueued(`done:${reminder.id}`);
+      enqueue({
+        kind: 'done_reminder',
+        clientMutationId: `done:${reminder.id}`,
+        label: `Done · ${reminder.title}`,
+        payload: { reminderId: reminder.id },
+      });
+      toast({
+        title: 'Saved offline',
+        description: 'This alarm is stored on the device and will sync automatically.',
+      });
+      return;
+    }
+    void dismissReminder(reminder.id);
+  };
+
+  const handleClearAll = () => {
+    void clearAllNotifications().then((result) => {
+      if (result && result.synced === false) {
+        toast({ title: 'Cleared on this device — will sync when online' });
+      }
+    });
+  };
 
   if (!open) return null;
+
+  const showAndroidEnableButton = isAndroidDevice() && androidPermission === 'default';
+  const androidPermissionLabel = !isAndroidDevice()
+    ? null
+    : typeof Notification === 'undefined'
+      ? 'Android notifications unavailable'
+      : androidPermission === 'unsupported'
+        ? Notification.permission === 'default'
+          ? 'Android alerts not set up'
+          : Notification.permission === 'granted'
+            ? 'Android alerts enabled'
+            : 'Android alerts blocked'
+        : androidPermission === 'granted'
+          ? 'Android alerts enabled'
+          : androidPermission === 'denied'
+            ? 'Android alerts blocked'
+            : 'Android alerts not set up';
+
+  // The subtitle shows BOTH the Android alert state AND the local mute state —
+  // the old label hid the mute toggle behind the permission text.
+  const soundStateLabel = muted ? 'Sound muted' : 'Sound on';
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50">
@@ -1160,12 +1313,34 @@ export const NotificationsDrawer: React.FC<{
         aria-label="Notifications"
         className="w-full bg-white rounded-t-[20px] max-h-[85dvh] flex flex-col pb-[env(safe-area-inset-bottom)]"
       >
-        <div className="p-4 border-b border-[#E2E8F0] flex items-center justify-between">
-          <div>
+        <div className="p-4 border-b border-[#E2E8F0] flex items-center justify-between gap-2">
+          <div className="min-w-0">
             <h2 className="text-lg font-bold text-[#1A1A2E]">Notifications</h2>
-            <p className="text-xs text-[#47464C]">Reminders & follow-ups</p>
+            <p className="text-xs text-[#47464C]">Reminders &amp; follow-ups</p>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              {androidPermissionLabel ? `${androidPermissionLabel} · ` : ''}
+              {soundStateLabel}
+            </p>
+            {showAndroidEnableButton ? (
+              <button
+                type="button"
+                onClick={onEnableAndroidAlerts}
+                className="mt-1.5 min-h-[44px] px-3 rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold flex items-center justify-center"
+              >
+                Enable alerts
+              </button>
+            ) : null}
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={onToggleSound}
+              aria-label={muted ? 'Unmute sound alerts' : 'Mute sound alerts'}
+              title={muted ? 'Unmute sound alerts' : 'Mute sound alerts'}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[10px] text-[#47464C] hover:bg-[#F8F9FA]"
+            >
+              {muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
+            </button>
             <button
               type="button"
               onClick={onClose}
@@ -1177,92 +1352,128 @@ export const NotificationsDrawer: React.FC<{
           </div>
         </div>
 
+        <div role="tablist" aria-label="Reminder notifications" className="grid grid-cols-2 gap-2 p-3 border-b border-[#E2E8F0]">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'new'}
+            onClick={() => setActiveTab('new')}
+            className={`min-h-[44px] rounded-[10px] text-sm font-semibold ${activeTab === 'new' ? 'bg-[#1A1A2E] text-white' : 'bg-[#F8F9FA] text-[#47464C]'}`}
+          >
+            New ({newItems.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'active'}
+            onClick={() => setActiveTab('active')}
+            className={`min-h-[44px] rounded-[10px] text-sm font-semibold ${activeTab === 'active' ? 'bg-[#1A1A2E] text-white' : 'bg-[#F8F9FA] text-[#47464C]'}`}
+          >
+            Active Reminders ({activeItems.length})
+          </button>
+        </div>
+
         <div className="flex-1 overflow-y-auto divide-y divide-[#F1F5F9]">
-          {notifications.length === 0 ? (
-            <div className="p-8 text-center text-sm text-[#47464C]">No notifications yet.</div>
+          {visibleItems.length === 0 ? (
+            <div className="p-8 text-center text-sm text-[#47464C]">
+              {activeTab === 'new' ? 'No new reminders. Your bell is clear.' : 'No active reminders.'}
+            </div>
           ) : (
-            notifications.map((notification) => (
-              <button
-                key={notification.id}
-                type="button"
-                onClick={() => {
-                  if (notification.target_route) {
-                    onClose();
-                    onNavigate(notification.target_route);
-                  }
-                }}
-                className={`w-full text-left p-4 flex items-start gap-3 transition-colors ${
-                  notification.read ? 'bg-white' : 'bg-[#FFFBEB]/60'
-                }`}
-              >
-                <div className="w-9 h-9 rounded-[10px] flex items-center justify-center shrink-0 bg-[#FFFBEB] text-[#D97706]">
-                  <Bell className="w-4 h-4" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-[#1A1A2E]">
-                      {notification.title}
-                    </span>
-                    <span className="font-utility text-[11px] text-[#47464C] whitespace-nowrap shrink-0">
-                      {notification.time_label}
-                    </span>
+            visibleItems.map((notification) => {
+              const snoozeQueued = offlineQueuedIds.has(`snooze:${notification.reminder_id}`);
+              const doneQueued = offlineQueuedIds.has(`done:${notification.reminder_id}`);
+              const actedPending = pendingIds.has(notification.reminder_id);
+              // Live due state: the drawer's own 30s clock re-evaluates the
+              // effective trigger, so a reminder that crosses its due time
+              // while the drawer is open highlights without a refetch.
+              const triggerMs = getEffectiveReminderTriggerMs(notification.reminder);
+              const isDueNow = triggerMs !== null && triggerMs <= nowMs;
+              return (
+                <div
+                  key={notification.id}
+                  className={`p-3.5 transition-colors ${isDueNow && !notification.read ? 'bg-[#FFFBEB]/60' : 'bg-white'}`}
+                >
+                  <button
+                    type="button"
+                    disabled={!notification.target_route}
+                    onClick={() => {
+                      if (notification.target_route) {
+                        onClose();
+                        onNavigate(notification.target_route);
+                      }
+                    }}
+                    className="w-full text-left flex items-start gap-3 rounded-[10px] hover:bg-[#F8F9FA] disabled:cursor-default"
+                  >
+                    <div className="w-9 h-9 rounded-[10px] flex items-center justify-center shrink-0 bg-[#FFFBEB] text-[#D97706]">
+                      <Bell className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-sm font-semibold text-[#1A1A2E]">
+                          {notification.title}
+                        </span>
+                        <span className="font-utility text-[11px] text-[#47464C] whitespace-nowrap shrink-0">
+                          {notification.time_label}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#47464C] mt-0.5 leading-relaxed">
+                        {notification.entity_name}
+                        {notification.entity_role && notification.entity_role !== 'Customer'
+                          ? ` · ${notification.entity_role}`
+                          : ''}
+                      </p>
+                      {notification.reminder.description ? (
+                        <p className="text-xs text-[#64748B] mt-0.5 leading-relaxed">
+                          {notification.reminder.description}
+                        </p>
+                      ) : null}
+                    </div>
+                  </button>
+                  <div className="flex items-center justify-end gap-2 mt-2 pl-12">
+                    <button
+                      type="button"
+                      disabled={actedPending || snoozeQueued}
+                      onClick={(event) => handleSnooze(notification.reminder, event)}
+                      className="min-h-[44px] px-3 rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FA] text-xs font-semibold text-[#1A1A2E] flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Clock className="w-3.5 h-3.5 shrink-0" />
+                      {snoozeQueued ? 'Snooze queued' : 'Snooze +1 hr'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actedPending || doneQueued}
+                      onClick={(event) => handleDone(notification.reminder, event)}
+                      className="min-h-[44px] px-3 rounded-[10px] bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-semibold text-[#047857] flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Check className="w-3.5 h-3.5 shrink-0" />
+                      {doneQueued ? 'Done queued' : 'Done'}
+                    </button>
                   </div>
-                  <p className="text-xs text-[#47464C] mt-0.5 leading-relaxed">
-                    {notification.body}
-                  </p>
                 </div>
-              </button>
-            ))
+              );
+            })
           )}
         </div>
 
         <div className="p-4 border-t border-[#E2E8F0]">
-          {confirmDismissAll ? (
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-[#47464C]">
-                Dismiss all {notifications.length} alarm
-                {notifications.length === 1 ? '' : 's'}? This permanently clears them.
-              </p>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmDismissAll(false)}
-                  className="flex-1 min-h-[48px] rounded-[12px] border border-[#E2E8F0] bg-white text-[#1A1A2E] font-semibold text-base"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    notifications.forEach((notification) => {
-                      const reminderId = notification.id.replace('reminder-', '');
-                      void dismissReminder(reminderId);
-                    });
-                    setConfirmDismissAll(false);
-                  }}
-                  className="flex-1 min-h-[48px] rounded-[12px] bg-[#DC2626] text-white font-semibold text-base"
-                >
-                  Dismiss all
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmDismissAll(true)}
-              className="w-full min-h-[48px] rounded-[12px] border border-[#E2E8F0] bg-white text-[#1A1A2E] font-semibold text-base"
-            >
-              {/* "Mark all read" was misleading: this permanently dismissed
-                  every alarm instead of clearing a read flag. */}
-              Dismiss all alarms
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={newItems.length === 0 || isClearing}
+            onClick={handleClearAll}
+            className="w-full min-h-[48px] rounded-[12px] border border-[#E2E8F0] bg-white text-[#1A1A2E] font-semibold text-base disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {isClearing ? 'Clearing…' : 'Clear all notifications'}
+          </button>
+          {newItems.length === 0 ? (
+            <p className="text-xs text-center text-[#64748B] mt-2">
+              Bell cleared — active reminders remain in Today &amp; Active Reminders.
+            </p>
+          ) : null}
         </div>
       </div>
     </div>
   );
 };
-
 /* -------------------------------------------------------------------------- */
 /* Pending outbox drawer                                                      */
 /* -------------------------------------------------------------------------- */

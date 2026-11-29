@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { PhoneCall, Search, X } from 'lucide-react';
 
@@ -6,7 +6,8 @@ import { useLeads } from '@/hooks/useLeads';
 import { useCustomers } from '@/hooks/useCustomers';
 import { useProfessionals } from '@/hooks/useProfessionals';
 import { useTasks } from '@/hooks/useTasks';
-import { useReminders } from '@/hooks/useReminders';
+import { useReminders, type Reminder } from '@/hooks/useReminders';
+import { useNotificationClearSync } from '@/hooks/useNotificationClearSync';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
@@ -23,7 +24,15 @@ import {
   type CallIntentTarget,
 } from '@/mobile/hooks/useCallIntentWatcher';
 import { buildMobilePath, parseMobilePath } from '@/mobile/routing/workspacePreference';
-import { MobileControlPanelProvider } from '@/mobile/lib/controlPanelContext';
+import { useReminderFeed } from '@/hooks/useReminderFeed';
+import { resolveReminderTarget } from '@/mobile/lib/mobileNotifications';
+import { MobileControlPanelProvider, useMobileControlPanel } from '@/mobile/lib/controlPanelContext';
+import {
+  requestAndroidNotificationPermission,
+  unlockNotificationAudio,
+  useReminderAlertWatcher,
+} from '@/mobile/lib/notificationAlerts';
+import { toMobileCustomer, toMobileLead, toMobileProfessional } from '@/mobile/lib/mappers';
 import { ClockInOutModal } from '@/components/hr/ClockInOutModal';
 import { AttendancePromptGuard } from '@/mobile/components/AttendancePromptGuard';
 import { formatPhoneDisplay } from '@/mobile/lib/format';
@@ -195,11 +204,165 @@ const MobileWorkspaceController: React.FC = () => {
   const location = useLocation();
   const { toast } = useToast();
   const { user } = useAuth();
+  const { getOptionLabel } = useMobileControlPanel();
 
   const { leads } = useLeads();
   const { customers } = useCustomers();
   const { professionals } = useProfessionals();
   const { tasks, loading: tasksLoading } = useTasks();
+  const {
+    reminders: mobileReminders,
+    ready: mobileRemindersReady,
+    dismissReminder: feedDismissReminder,
+    snoozeReminder: feedSnoozeReminder,
+    pendingIds: feedPendingIds,
+  } = useReminderFeed();
+  const { clearedAt, clearAllNotifications, isClearing } = useNotificationClearSync();
+
+  /** Reads the stored mute preference without touching it — never throws. */
+  const readMutedPreference = useCallback((id?: string): boolean => {
+    if (!id || typeof window === 'undefined') return false;
+    try {
+      return window.localStorage.getItem(`mm_notification_muted_v1:${id}`) === 'true';
+    } catch {
+      return false;
+    }
+  }, []);
+
+  // Lazy init: the mute icon matches storage on the very first paint instead of
+  // flashing "unmuted" until an effect runs.
+  const [muted, setMuted] = useState<boolean>(() => readMutedPreference(user?.id));
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  useEffect(() => {
+    setMuted(readMutedPreference(user?.id));
+  }, [readMutedPreference, user?.id]);
+
+  // One-time app-level audio unlock: the AudioContext is only unlocked by a
+  // real user gesture (a later chime can never unlock it itself).
+  useEffect(() => {
+    const unlock = () => unlockNotificationAudio();
+    window.addEventListener('pointerdown', unlock, { once: true, passive: true, capture: true });
+    window.addEventListener('keydown', unlock, { once: true, passive: true, capture: true });
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') unlockNotificationAudio();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('pointerdown', unlock, true);
+      window.removeEventListener('keydown', unlock, true);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, []);
+
+  const mobileReminderLookups = useMemo(
+    () => ({
+      leads: leads.map(toMobileLead),
+      customers: customers.map(toMobileCustomer),
+      professionals: professionals.map(toMobileProfessional),
+      tasks,
+      getOptionLabel,
+      customersLive: customers,
+      professionalsLive: professionals,
+    }),
+    [customers, getOptionLabel, leads, professionals, tasks],
+  );
+  // resolveReminderTarget directly — building a whole notification entry per
+  // reminder per tick allocated far more than the watcher needed.
+  const resolveReminderBody = useCallback(
+    (reminder: Reminder) => resolveReminderTarget(reminder, mobileReminderLookups).entityName,
+    [mobileReminderLookups],
+  );
+  const resolveReminderUrl = useCallback(
+    (reminder: Reminder) => {
+      const targetRoute = resolveReminderTarget(reminder, mobileReminderLookups).route;
+      return targetRoute ? buildMobilePath(targetRoute) : buildMobilePath({ name: 'today' });
+    },
+    [mobileReminderLookups],
+  );
+  // Returns void on purpose: leaf components own their own useNow() clock, so
+  // the whole /m tree no longer re-renders every 30 seconds.
+  useReminderAlertWatcher({
+    reminders: mobileReminders,
+    clearedAt,
+    userId: user?.id,
+    muted,
+    ready: mobileRemindersReady,
+    resolveBody: resolveReminderBody,
+    resolveUrl: resolveReminderUrl,
+  });
+
+  // SPA navigation requested by the notification service worker: a tap on a
+  // system notification focuses the app and routes in place, never a full
+  // reload that would wipe unsaved forms.
+  const handleServiceWorkerRoute = useCallback(
+    (event: MessageEvent) => {
+      const data = event.data as { type?: string; url?: string } | null;
+      if (data?.type !== 'mm:open-route') return;
+      const route = parseMobilePath(data.url ?? '');
+      navigate(buildMobilePath(route ?? { name: 'today' }));
+    },
+    [navigate],
+  );
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.addEventListener('message', handleServiceWorkerRoute);
+    return () => navigator.serviceWorker.removeEventListener('message', handleServiceWorkerRoute);
+  }, [handleServiceWorkerRoute]);
+
+  // Reactively mirrors the Android notification permission, so the drawer's
+  // "Enable alerts" affordance disappears the moment it is granted elsewhere.
+  const [androidPermission, setAndroidPermission] = useState<NotificationPermission | 'unsupported'>(
+    () => (typeof Notification === 'undefined' ? 'unsupported' : Notification.permission),
+  );
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || typeof Notification === 'undefined') return;
+    const permissions = navigator.permissions;
+    if (!permissions?.query) return;
+    let status: PermissionStatus | null = null;
+    const onChange = () => setAndroidPermission(Notification.permission);
+    void permissions
+      .query({ name: 'notifications' as PermissionName })
+      .then((permissionStatus) => {
+        status = permissionStatus;
+        status.onchange = onChange;
+        setAndroidPermission(Notification.permission);
+      })
+      .catch(() => undefined);
+    return () => {
+      if (status) status.onchange = null;
+    };
+  }, []);
+
+  // Toggle ONLY mutes and persists — requesting the Android permission is a
+  // separate affordance, so the first tap on the sound icon can never silence
+  // chimes as a side effect of a permission prompt.
+  const handleToggleReminderSound = useCallback(() => {
+    unlockNotificationAudio();
+    const next = !mutedRef.current;
+    mutedRef.current = next;
+    setMuted(next);
+    if (user?.id) {
+      try {
+        window.localStorage.setItem(`mm_notification_muted_v1:${user.id}`, String(next));
+      } catch {
+        // The in-memory mute state still applies when local storage is unavailable.
+      }
+    }
+  }, [user?.id]);
+
+  const handleEnableAndroidAlerts = useCallback(() => {
+    void requestAndroidNotificationPermission().then((permission) => {
+      if (permission === 'unsupported') return;
+      setAndroidPermission(permission);
+      if (permission === 'denied') {
+        toast({
+          title: 'Android notifications blocked',
+          description: 'Allow notifications for this site in Android or Chrome settings.',
+        });
+      }
+    });
+  }, [toast]);
 
   const [clockModalOpen, setClockModalOpen] = useState(false);
   const [attendanceState, setAttendanceState] = useState<AttendanceUiState>({ status: 'loading', record: null });
@@ -477,6 +640,8 @@ const MobileWorkspaceController: React.FC = () => {
             <PersistentTopBar
               onOpenMessages={() => onNavigate({ name: 'messages' })}
               onOpenNotifications={() => setNotificationsOpen(true)}
+              reminders={mobileReminders}
+              clearedAt={clearedAt}
             />
             <VersionCheckBanner />
             <WeakSignalSyncStrip onOpenOutbox={() => setOutboxOpen(true)} />
@@ -497,6 +662,10 @@ const MobileWorkspaceController: React.FC = () => {
               onOpenCallOutcome={handleOpenCallOutcome}
               onOpenCompletionSheet={handleOpenCompletionSheet}
               onBeginCall={handleBeginCall}
+              reminders={mobileReminders}
+              dismissReminder={feedDismissReminder}
+              snoozeReminder={feedSnoozeReminder}
+              pendingIds={feedPendingIds}
               attendanceBanner={(
                 <AttendancePromptGuard
                   attendanceStatus={attendanceState.status}
@@ -630,6 +799,17 @@ const MobileWorkspaceController: React.FC = () => {
             open={notificationsOpen}
             onClose={() => setNotificationsOpen(false)}
             onNavigate={onNavigate}
+            reminders={mobileReminders}
+            clearedAt={clearedAt}
+            clearAllNotifications={clearAllNotifications}
+            isClearing={isClearing}
+            muted={muted}
+            androidPermission={androidPermission}
+            onToggleSound={handleToggleReminderSound}
+            onEnableAndroidAlerts={handleEnableAndroidAlerts}
+            dismissReminder={feedDismissReminder}
+            snoozeReminder={feedSnoozeReminder}
+            pendingIds={feedPendingIds}
           />
         ) : null}
 
