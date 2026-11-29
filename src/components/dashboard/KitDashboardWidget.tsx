@@ -23,6 +23,7 @@ export function KitDashboardWidget() {
   const [selectedTouch, setSelectedTouch] = useState<any>(null);
   const [completeDialogOpen, setCompleteDialogOpen] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [showAllUpcoming, setShowAllUpcoming] = useState(false);
 
   const handleTouchClick = (touch: any) => {
     // Navigate to entity profile with KIT tab
@@ -93,6 +94,7 @@ export function KitDashboardWidget() {
   const renderTouchItem = (touch: any) => {
     const MethodIcon = KIT_TOUCH_METHOD_ICONS[touch.method as KitTouchMethod];
     const methodColor = KIT_TOUCH_METHOD_COLORS[touch.method as KitTouchMethod];
+    const isSnoozed = touch.status === "snoozed";
     
     return (
       <div
@@ -105,8 +107,13 @@ export function KitDashboardWidget() {
         </div>
         
         <div className="flex-1 min-w-0">
-          <p className="font-medium text-sm truncate">
-            {touch.subscription.entity_name || "Unknown"}
+          <p className="font-medium text-sm truncate flex items-center gap-1.5">
+            <span className="truncate">{touch.subscription.entity_name || "Unknown"}</span>
+            {isSnoozed && (
+              <Badge variant="outline" className="h-4 shrink-0 px-1 text-[10px] font-normal text-muted-foreground">
+                Snoozed
+              </Badge>
+            )}
           </p>
           <p className="text-xs text-muted-foreground capitalize">
             {touch.method} • {touch.subscription.preset?.name || "Custom"}
@@ -262,7 +269,24 @@ export function KitDashboardWidget() {
                         No upcoming touches
                       </p>
                     ) : (
-                      data?.upcoming.map(renderTouchItem)
+                      <>
+                        {(showAllUpcoming
+                          ? data?.upcoming ?? []
+                          : (data?.upcoming ?? []).slice(0, 5)
+                        ).map(renderTouchItem)}
+                        {(data?.upcoming.length ?? 0) > 5 && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="w-full text-xs text-muted-foreground"
+                            onClick={() => setShowAllUpcoming((prev) => !prev)}
+                          >
+                            {showAllUpcoming
+                              ? "Show less"
+                              : `Show all (${data?.upcoming.length})`}
+                          </Button>
+                        )}
+                      </>
                     )}
                   </div>
                 </ScrollArea>
