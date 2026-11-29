@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
@@ -7,6 +7,8 @@ import { useToast } from '@/hooks/use-toast';
 import { logToStaffActivity } from '@/lib/staffActivityLogger';
 import type { Reminder } from '@/hooks/useReminders';
 import { getEffectiveReminderTriggerMs } from '@/lib/reminderBellState';
+import { getStaffAliases } from '@/lib/staffIdentity';
+import { fetchAllPages } from '@/lib/supabasePagination';
 
 function sortReminders(reminders: Reminder[]): Reminder[] {
   return [...reminders].sort((left, right) => {
@@ -16,19 +18,38 @@ function sortReminders(reminders: Reminder[]): Reminder[] {
   });
 }
 
-/** Hard cap for the personal feed query — the bell never scans the whole table. */
-const FEED_QUERY_LIMIT = 500;
+/**
+ * CF-05 / NEW-18: safe paging ceiling for the personal feed — 500 rows per
+ * page × 6 pages = 3,000 rows maximum, replacing the hard `.limit(500)` that
+ * silently dropped newer reminders. Ordering stays `reminder_datetime` ASC
+ * (with `id` ASC as tiebreaker) so the oldest overdue reminders always come
+ * first — never descending.
+ */
+const FEED_PAGE_SIZE = 500;
+const FEED_MAX_PAGES = 6;
 /** Focus / visibility refetches are throttled so a tab return fires one query, not two. */
 const REFETCH_THROTTLE_MS = 10_000;
 /** Catch-up poll for reminders that became due while no realtime event arrived. */
 const POLL_INTERVAL_MS = 60_000;
 
 /**
+ * Safely extracts a message string from an unknown PostgREST error value.
+ */
+function getQueryErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'object' && error !== null && 'message' in error) {
+    return String((error as { message: unknown }).message);
+  }
+  return '';
+}
+
+/**
  * The single personal reminder feed shared by the mobile shell (TodayPage,
  * PersistentTopBar, NotificationsDrawer) and the Desktop notification dropdown.
  *
- * - The query is always scoped to the signed-in user's `profile.full_name`, so
- *   an admin never sees the whole team's reminders in the bell.
+ * - The query is scoped to every alias of the signed-in user (profile.full_name,
+ *   email, auth id) so reminders assigned by email or UUID are still picked up,
+ *   while the feed can never widen to another user's reminders.
  * - `loading` stays true and `ready` stays false until the first successful
  *   scoped query lands, so downstream alert watchers can never mistake an
  *   empty feed for "no reminders" and chime-storm when real data arrives.
@@ -41,8 +62,21 @@ export function useReminderFeed() {
   const { user, profile, loading: authLoading } = useAuth();
   const channel = useRemindersChannel();
   const { toast } = useToast();
-  const assignedTo = profile?.full_name?.trim() || '';
   const userId = user?.id;
+
+  // CF-05: resolve every read-side alias of the signed-in user — full_name,
+  // email and auth id — so legacy rows assigned to an email address or UUID
+  // still surface. The alias set contains ONLY this user's identifiers, so the
+  // feed is never widened to anyone else.
+  const userAliases = useMemo(
+    () =>
+      getStaffAliases({
+        id: user?.id,
+        full_name: profile?.full_name,
+        email: profile?.email,
+      }),
+    [user?.id, profile?.full_name, profile?.email],
+  );
 
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
@@ -70,32 +104,44 @@ export function useReminderFeed() {
 
   const fetchReminders = useCallback(
     async (options?: { force?: boolean }) => {
-      if (authLoading || !userId || !assignedTo) return;
+      if (authLoading || !userId || userAliases.length === 0) return;
       const now = Date.now();
       if (!options?.force && now - lastFetchAtRef.current < REFETCH_THROTTLE_MS) return;
       lastFetchAtRef.current = now;
 
       const gen = ++requestGenRef.current;
-      const buildQuery = () =>
-        supabase
-          .from('reminders')
-          .select('*')
-          .eq('assigned_to', assignedTo)
-          .eq('is_dismissed', false)
-          .order('reminder_datetime', { ascending: true })
-          .limit(FEED_QUERY_LIMIT);
+      // NEW-18: page through the scoped reminders (ascending only) instead of
+      // a hard `.limit(500)` so newer reminders are never silently dropped.
+      const fetchPaged = () =>
+        fetchAllPages<Reminder>(
+          async (from, to) => {
+            const result = await supabase
+              .from('reminders')
+              .select('*')
+              .in('assigned_to', userAliases)
+              .eq('is_dismissed', false)
+              .order('reminder_datetime', { ascending: true })
+              .order('id', { ascending: true })
+              .range(from, to);
+            return {
+              data: (result.data ?? []) as unknown as Reminder[],
+              error: result.error,
+            };
+          },
+          { pageSize: FEED_PAGE_SIZE, maxPages: FEED_MAX_PAGES },
+        );
 
       try {
-        let { data, error } = await buildQuery();
+        let { data, error } = await fetchPaged();
 
         // A stale access token can occasionally be rejected by PostgREST when
         // its issued-at time is ahead of the database clock. Refreshing creates
         // a new token, then the original request is retried once without
         // surfacing a misleading error to the user.
-        if (error?.message.toLowerCase().includes('jwt issued at future')) {
+        if (getQueryErrorMessage(error).toLowerCase().includes('jwt issued at future')) {
           const { error: refreshError } = await supabase.auth.refreshSession();
           if (!refreshError) {
-            ({ data, error } = await buildQuery());
+            ({ data, error } = await fetchPaged());
           }
         }
 
@@ -112,7 +158,7 @@ export function useReminderFeed() {
         console.warn('[reminder feed] Could not refresh the reminder feed.', error);
       }
     },
-    [assignedTo, authLoading, userId],
+    [authLoading, userId, userAliases],
   );
 
   const dismissReminder = useCallback(
@@ -216,7 +262,7 @@ export function useReminderFeed() {
 
   useEffect(() => {
     if (authLoading) return;
-    if (!userId || !assignedTo) {
+    if (!userId || userAliases.length === 0) {
       // Shared phone: the previous account's rows must never linger in the
       // bell. The feed is explicitly emptied and reset to "not loaded" so the
       // next account starts from a spotless state.
@@ -240,7 +286,8 @@ export function useReminderFeed() {
 
       const updated = payload.new as unknown as Reminder;
       if (!updated?.id) return;
-      if (updated.assigned_to !== assignedTo || updated.is_dismissed) {
+      const assignedAlias = (updated.assigned_to ?? '').trim();
+      if (!userAliases.includes(assignedAlias) || updated.is_dismissed) {
         setReminders((previous) => previous.filter((reminder) => reminder.id !== updated.id));
         return;
       }
@@ -275,7 +322,7 @@ export function useReminderFeed() {
       window.removeEventListener('focus', onVisible);
       channel?.removeListener(onPayload);
     };
-  }, [assignedTo, authLoading, channel, fetchReminders, userId]);
+  }, [authLoading, channel, fetchReminders, userAliases, userId]);
 
   return {
     reminders,
