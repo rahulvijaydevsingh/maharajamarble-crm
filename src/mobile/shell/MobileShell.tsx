@@ -221,7 +221,7 @@ export const PersistentTopBar: React.FC<{
 
   return (
     <header className="sticky top-0 z-30 h-14 bg-[#1A1A2E] text-white px-4 flex items-center justify-between gap-3 shrink-0">
-      <div className="min-w-0">
+      <div className="min-w-0 truncate">
         <div className="text-base font-bold tracking-tight text-white leading-tight whitespace-nowrap">
           Maharaja Marble
         </div>
@@ -236,6 +236,7 @@ export const PersistentTopBar: React.FC<{
             onClick={onToggleSearch}
             aria-label={searchExpanded ? "Close search" : "Open search"}
             aria-expanded={searchExpanded}
+            aria-controls="mobile-global-search-panel"
             title={searchExpanded ? "Close search" : "Search"}
             className="h-11 w-11 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[10px] text-white hover:bg-white/10 active:bg-white/15"
           >

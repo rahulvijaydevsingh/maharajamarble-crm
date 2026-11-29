@@ -23,8 +23,9 @@ import {
   useCallIntentWatcher,
   type CallIntentTarget,
 } from '@/mobile/hooks/useCallIntentWatcher';
-import { buildMobilePath, parseMobilePath } from '@/mobile/routing/workspacePreference';
+import { buildMobilePath, parseMobilePath, writeWorkspacePreference } from '@/mobile/routing/workspacePreference';
 import { resolveMobileSearchDestination } from '@/mobile/routing/mobileSearchRouting';
+import { openFullCrmRoute } from '@/mobile/routing/handoffHelper';
 import { buildEntityProfileTaskUrl, readEntityProfileTaskId } from '@/mobile/lib/entityProfileTaskRouting';
 import { MobileGlobalSearchBar } from '@/mobile/components/MobileGlobalSearchBar';
 import { useReminderFeed } from '@/hooks/useReminderFeed';
@@ -455,12 +456,14 @@ const MobileWorkspaceController: React.FC = () => {
   const profileTaskId = route.name === 'entity_profile' ? readEntityProfileTaskId(location.search) : null;
 
   const openEntityProfileTask = useCallback((taskId: string) => {
-    navigate(buildEntityProfileTaskUrl(location.pathname, location.search, taskId));
-  }, [location.pathname, location.search, navigate]);
+    navigate(buildEntityProfileTaskUrl(location.pathname, location.search, taskId), { state: { taskOverlay: true } });
+  }, [location.pathname, location.search, location.state, navigate]);
 
   const closeEntityProfileTask = useCallback(() => {
-    navigate(buildEntityProfileTaskUrl(location.pathname, location.search, null), { replace: true });
-  }, [location.pathname, location.search, navigate]);
+    const taskOverlay = (location.state as { taskOverlay?: boolean } | null)?.taskOverlay;
+    if (taskOverlay) navigate(-1);
+    else navigate(buildEntityProfileTaskUrl(location.pathname, location.search, null), { replace: true });
+  }, [location.pathname, location.search, location.state, navigate]);
 
   // Search exists only on Today and Work; any route transition collapses it.
   useEffect(() => {
@@ -545,17 +548,13 @@ const MobileWorkspaceController: React.FC = () => {
    * empty sheet — bounce back to the work list.
    */
   useEffect(() => {
-    if (!workTaskId) return;
-    if (tasksLoading) return;
-    if (tasks.some((task) => task.id === workTaskId)) return;
-
-    toast({
-      title: 'Task not found',
-      description: 'This task is no longer available.',
-      variant: 'destructive',
-    });
-    navigate(buildMobilePath({ name: 'work' }), { replace: true });
-  }, [navigate, tasks, tasksLoading, toast, workTaskId]);
+    const missingWorkTask = Boolean(workTaskId) && !tasksLoading && !tasks.some((task) => task.id === workTaskId);
+    const missingProfileTask = Boolean(profileTaskId) && !tasksLoading && !tasks.some((task) => task.id === profileTaskId);
+    if (!missingWorkTask && !missingProfileTask) return;
+    toast({ title: 'Task not found', description: 'This task is no longer available.', variant: 'destructive' });
+    if (missingProfileTask) closeEntityProfileTask();
+    else navigate(buildMobilePath({ name: 'work' }), { replace: true });
+  }, [closeEntityProfileTask, navigate, profileTaskId, tasks, tasksLoading, toast, workTaskId]);
 
   const allContactsForCallLog = useMemo<CallLogContact[]>(
     () => [
@@ -636,8 +635,12 @@ const MobileWorkspaceController: React.FC = () => {
   const handleLeadLifecycleAction = useCallback((action: 'convert' | 'lost', leadId: string, handoff?: PendingTaskCompletionHandoff) => {
     setPendingLeadLifecycle({ leadId, action });
     setPendingTaskCompletion(handoff ? { handoff, ready: false } : null);
+    if (route.name === 'entity_profile' && route.entityType === 'lead' && route.entityId === leadId && profileTaskId) {
+      closeEntityProfileTask();
+      return;
+    }
     navigate(buildMobilePath({ name: 'entity_profile', entityType: 'lead', entityId: leadId, initialTab: 'overview' }));
-  }, [navigate]);
+  }, [closeEntityProfileTask, navigate, profileTaskId, route]);
 
   const handleLeadActionHandled = useCallback(() => {
     setPendingLeadLifecycle(null);
@@ -673,7 +676,13 @@ const MobileWorkspaceController: React.FC = () => {
                 onClose={() => setMobileSearchOpen(false)}
                 onSelect={(result) => {
                   setMobileSearchOpen(false);
-                  navigate(resolveMobileSearchDestination(result.url));
+                  const destination = resolveMobileSearchDestination(result.url);
+                  if (destination.kind === 'desktop_handoff') {
+                    writeWorkspacePreference('desktop');
+                    openFullCrmRoute(destination.targetCode, navigate);
+                  } else {
+                    navigate(destination.path);
+                  }
                 }}
               />
             ) : null}

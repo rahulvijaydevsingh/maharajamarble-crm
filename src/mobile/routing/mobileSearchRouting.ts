@@ -1,91 +1,23 @@
-import { buildHandoffRoute, FULL_CRM_TARGETS } from "@/mobile/routing/handoffHelper";
-import { buildMobilePath, mapDesktopPathToMobile } from "@/mobile/routing/workspacePreference";
-
-const MOBILE_SEARCH_FALLBACK = "/m/today";
-const INTERNAL_URL_BASE = "https://mobile-search.invalid";
-
-const DESKTOP_ONLY_TARGET_CODES: Record<string, string> = {
-  [FULL_CRM_TARGETS.quotations.path]: "quotations",
-  [FULL_CRM_TARGETS.calendar.path]: "calendar",
-  [FULL_CRM_TARGETS.todoLists.path]: "todo-lists",
-  [FULL_CRM_TARGETS.settings.path]: "settings",
-  [FULL_CRM_TARGETS.automation.path]: "automation",
-  [FULL_CRM_TARGETS.attendance.path]: "attendance",
-  [FULL_CRM_TARGETS.performance.path]: "performance",
-  [FULL_CRM_TARGETS.apiDocs.path]: "api-docs"
-};
-
-function isSafeRecordId(value: string | null): boolean {
-  return value === null || (
-    value.length > 0 &&
-    value !== "." &&
-    value !== ".." &&
-    !value.includes("/") &&
-    !value.includes("\\") &&
-    !Array.from(value).some((character) => {
-      const code = character.charCodeAt(0);
-      return code < 32 || code === 127;
-    })
-  );
-}
-
-function containsUnsafeSegments(rawPathname: string): boolean {
-  return rawPathname.split("/").some((segment) => {
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(segment);
-    } catch {
-      return true;
-    }
-    return decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\");
-  });
-}
-
-/** Resolves Desktop Global Search destinations without accepting arbitrary URLs. */
-export function resolveMobileSearchDestination(desktopPath: string): string {
-  if (
-    typeof desktopPath !== "string" ||
-    !desktopPath.startsWith("/") ||
-    desktopPath.startsWith("//") ||
-    desktopPath.includes("\\")
-  ) {
-    return MOBILE_SEARCH_FALLBACK;
-  }
-
-  const rawPathname = desktopPath.split(/[?#]/, 1)[0];
-  if (containsUnsafeSegments(rawPathname)) return MOBILE_SEARCH_FALLBACK;
-
-  let parsed: URL;
-  try {
-    parsed = new URL(desktopPath, INTERNAL_URL_BASE);
-  } catch {
-    return MOBILE_SEARCH_FALLBACK;
-  }
-
-  if (parsed.origin !== INTERNAL_URL_BASE || !parsed.pathname.startsWith("/")) {
-    return MOBILE_SEARCH_FALLBACK;
-  }
-
-  const normalizedPath = parsed.pathname.replace(/\/+$/, "") || "/";
-  const nativePath = mapDesktopPathToMobile(normalizedPath, parsed.search);
-  const params = new URLSearchParams(parsed.search);
-
-  // IDs become URL path segments in the native mapper. Reject dot segments,
-  // slashes and control characters before using any mapped destination.
-  if (!isSafeRecordId(params.get("view"))) return MOBILE_SEARCH_FALLBACK;
-  if (normalizedPath === "/leads" && params.get("archive") === "true" &&
-      !isSafeRecordId(params.get("leadId"))) return MOBILE_SEARCH_FALLBACK;
-
-  // The Desktop search links lost leads through the archive query; preserve
-  // their selected-record destination on the native mobile profile.
-  if (normalizedPath === "/leads" && params.get("archive") === "true" && params.get("leadId")) {
-    return "/m/people/lead/" + encodeURIComponent(params.get("leadId") as string);
-  }
-
-  if (nativePath) return nativePath;
-
-  const targetCode = DESKTOP_ONLY_TARGET_CODES[normalizedPath];
-  if (!targetCode) return MOBILE_SEARCH_FALLBACK;
-
-  return buildMobilePath(buildHandoffRoute(targetCode));
+import {FULL_CRM_TARGETS} from "@/mobile/routing/handoffHelper";
+import {mapDesktopPathToMobile} from "@/mobile/routing/workspacePreference";
+const FALLBACK="/m/today",BASE="https://mobile-search.invalid";
+export type MobileSearchDestination={kind:"mobile";path:string}|{kind:"desktop_handoff";targetCode:string};
+function safeId(v:string|null){return v===null||(v.length>0&&v!=="."&&v!==".."&&!v.includes("/")&&!v.includes("\\")&&!Array.from(v).some(c=>{const n=c.charCodeAt(0);return n<32||n===127;}));}
+function unsafeSegments(path:string){return path.split("/").some(s=>{let v:string;try{v=decodeURIComponent(s);}catch{return true;}return v==="."||v===".."||v.includes("/")||v.includes("\\")||Array.from(v).some(c=>{const n=c.charCodeAt(0);return n<32||n===127;});});}
+export function resolveMobileSearchDestination(desktopPath:string):MobileSearchDestination{
+ const fallback:MobileSearchDestination={kind:"mobile",path:FALLBACK};
+ if(typeof desktopPath!=="string"||!desktopPath.startsWith("/")||desktopPath.startsWith("//")||desktopPath.includes("\\"))return fallback;
+ const raw=desktopPath.split(/[?#]/,1)[0];if(unsafeSegments(raw))return fallback;
+ let url:URL;try{url=new URL(desktopPath,BASE);}catch{return fallback;}
+ if(url.origin!==BASE||!url.pathname.startsWith("/"))return fallback;
+ const pathname=url.pathname.replace(/\/+$/,"")||"/",params=new URLSearchParams(url.search);
+ const native=mapDesktopPathToMobile(pathname,url.search);
+ if(!safeId(params.get("view")))return fallback;
+ if(pathname==="/leads"&&params.get("archive")==="true"&&!safeId(params.get("leadId")))return fallback;
+ if(pathname==="/leads"&&params.get("archive")==="true"&&params.get("leadId"))return {kind:"mobile",path:"/m/people/lead/"+encodeURIComponent(params.get("leadId") as string)};
+ if(native)return {kind:"mobile",path:native};
+ const entry=Object.entries(FULL_CRM_TARGETS).find(([key,target])=>key!=="workspace"&&target.path===pathname);
+ if(!entry)return fallback;
+ const targetCode=entry[0].replace(/[A-Z]/g,letter=>"-"+letter.toLowerCase());
+ return {kind:"desktop_handoff",targetCode};
 }

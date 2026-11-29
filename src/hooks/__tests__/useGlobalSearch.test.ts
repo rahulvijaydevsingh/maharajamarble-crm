@@ -1,81 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const { fromMock } = vi.hoisted(() => ({ fromMock: vi.fn() }));
-vi.mock("@/integrations/supabase/client", () => ({ supabase: { from: fromMock } }));
-
-import { performGlobalSearch, shouldRunGlobalSearch } from "@/hooks/useGlobalSearch";
-
-const rows: Record<string, Array<Record<string, any>>> = {
-  leads: [{ id: "lead-1", name: "Nipun", phone: "9876543210", alternate_phone: "9123456789", email: "lead@example.com", status: "new" }],
-  customers: [{ id: "customer-1", name: "Ruchi", phone: "9876500000", email: null }],
-  professionals: [{ id: "pro-1", name: "Architect", phone: "9876511111", firm_name: "Studio" }],
-  tasks: [{ id: "task-1", title: "Call Nipun", status: "Pending" }],
-  quotations: [{ id: "quote-1", quotation_number: "Q-001", client_name: "Nipun" }]
-};
-
-let filters: Record<string, string>;
-
-function queryBuilder(table: string) {
-  const builder: Record<string, any> = {};
-  builder.select = vi.fn(() => builder);
-  builder.or = vi.fn((filter: string) => {
-    filters[table] = filter;
-    return builder;
-  });
-  builder.limit = vi.fn().mockResolvedValue({ data: rows[table] });
-  return builder;
-}
-
-beforeEach(() => {
-  filters = {};
-  fromMock.mockReset();
-  fromMock.mockImplementation((table: string) => queryBuilder(table));
-});
-
-describe("shared Desktop/Mobile Global Search", () => {
-  it("matches leads, customers, professionals, tasks and phones using Desktop fields and ordering", async () => {
-    const results = await performGlobalSearch("987");
-
-    expect(fromMock.mock.calls.map(([table]) => table)).toEqual([
-      "leads", "customers", "professionals", "tasks", "quotations"
-    ]);
-    expect(results.map((result) => result.type)).toEqual([
-      "lead", "customer", "professional", "task", "quotation"
-    ]);
-    expect(results[0]).toMatchObject({
-      id: "lead-1",
-      secondary: "9876543210",
-      url: "/leads?view=lead-1"
-    });
-    expect(results[3]).toMatchObject({ id: "task-1", url: "/tasks?view=task-1" });
-
-    expect(filters.leads).toContain("name.ilike.%987%");
-    expect(filters.leads).toContain("phone.ilike.%987%");
-    expect(filters.leads).toContain("alternate_phone.ilike.%987%");
-    expect(filters.customers).toContain("phone.ilike.%987%");
-    expect(filters.professionals).toContain("alternate_phone.ilike.%987%");
-    expect(filters.tasks).toContain("title.ilike.%987%");
-    expect(filters.tasks).toContain("description.ilike.%987%");
-  });
-
-  it("preserves Desktop's lost-lead archive destination", async () => {
-    rows.leads[0].status = "lost";
-    const results = await performGlobalSearch("Nipun");
-    expect(results[0].url).toBe("/leads?archive=true&leadId=lead-1");
-    rows.leads[0].status = "new";
-  });
-
-  it("returns empty and performs no Supabase work while disabled", async () => {
-    expect(shouldRunGlobalSearch(false, "Nipun")).toBe(false);
-    await expect(performGlobalSearch("Nipun", false)).resolves.toEqual([]);
-    expect(fromMock).not.toHaveBeenCalled();
-  });
-
-  it("returns empty without queries for blank or one-character queries", async () => {
-    expect(shouldRunGlobalSearch(true, "")).toBe(false);
-    expect(shouldRunGlobalSearch(true, "N")).toBe(false);
-    await expect(performGlobalSearch("")).resolves.toEqual([]);
-    await expect(performGlobalSearch("N")).resolves.toEqual([]);
-    expect(fromMock).not.toHaveBeenCalled();
-  });
+import {beforeEach,describe,expect,it,vi} from "vitest";
+const {fromMock}=vi.hoisted(()=>({fromMock:vi.fn()}));vi.mock("@/integrations/supabase/client",()=>({supabase:{from:fromMock}}));
+import {performGlobalSearch,shouldRunGlobalSearch,resolveGlobalSearchViewState} from "@/hooks/useGlobalSearch";
+function fixture(){const rows:Record<string,any[]>={leads:[{id:"l1",name:"Nipun",phone:"9876543210",status:"new"}],customers:[{id:"c1",name:"Ruchi",phone:"9876500000"}],professionals:[{id:"p1",name:"Architect",firm_name:"Studio"}],tasks:[{id:"t1",title:"Call Nipun",status:"Pending"}],quotations:[{id:"q1",quotation_number:"Q-1",client_name:"Nipun"}]};const filters:Record<string,string>={};const mock=vi.fn((table:string)=>{const b:any={select:()=>b,or:(f:string)=>{filters[table]=f;return b;},limit:async()=>({data:rows[table],error:null})};return b;});return {rows,filters,mock};}
+beforeEach(()=>fromMock.mockReset());
+describe("shared Global Search",()=>{
+it("matches desktop result categories and ordering",async()=>{const f=fixture();fromMock.mockImplementation(f.mock);const r=await performGlobalSearch("987");expect(r.hadError).toBe(false);expect(r.results.map(x=>x.type)).toEqual(["lead","customer","professional","task","quotation"]);expect(r.results[0]).toMatchObject({id:"l1",secondary:"9876543210",url:"/leads?view=l1"});});
+it("trims whitespace and makes zero calls for whitespace-only input",async()=>{expect(shouldRunGlobalSearch(true,"  ")).toBe(false);await expect(performGlobalSearch("  ")).resolves.toEqual({results:[],hadError:false});expect(fromMock).not.toHaveBeenCalled();});
+it.each(["Sharma, Rajesh","(987) 654"])("quotes query so leads .or contains exactly nine conditions for %s",async(q)=>{const f=fixture();fromMock.mockImplementation(f.mock);await performGlobalSearch(q);expect(f.filters.leads.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)).toHaveLength(9);expect(f.filters.leads).toContain('ilike."%'+q+'%"');});
+it("escapes quote and backslash in filter values",async()=>{const f=fixture();fromMock.mockImplementation(f.mock);await performGlobalSearch('A "quoted" \\ name');expect(f.filters.leads).toContain('ilike."%A \\"quoted\\" \\\\ name%"');});
+it("surfaces PostgREST response errors",async()=>{const f=fixture();fromMock.mockImplementation((table:string)=>{const b:any={select:()=>b,or:()=>b,limit:async()=>table==="leads"?{data:null,error:{message:"boom"}}:{data:f.rows[table],error:null}};return b;});expect((await performGlobalSearch("Nipun")).hadError).toBe(true);});
+it("surfaces thrown network errors",async()=>{const f=fixture();fromMock.mockImplementation((table:string)=>{const b:any={select:()=>b,or:()=>b,limit:()=>table==="leads"?Promise.reject(new Error("offline")):Promise.resolve({data:f.rows[table],error:null})};return b;});await expect(performGlobalSearch("Nipun")).resolves.toMatchObject({hadError:true});});
+it("does not query quotations when includeQuotations is false",async()=>{const f=fixture();fromMock.mockImplementation(f.mock);const r=await performGlobalSearch("Nipun",true,false);expect(fromMock.mock.calls.map(c=>c[0])).toEqual(["leads","customers","professionals","tasks"]);expect(r.results.some(x=>x.type==="quotation")).toBe(false);});
+it("skips disabled and short queries",async()=>{expect(shouldRunGlobalSearch(false,"Nipun")).toBe(false);expect(shouldRunGlobalSearch(true,"N")).toBe(false);await expect(performGlobalSearch("Nipun",false)).resolves.toEqual({results:[],hadError:false});await expect(performGlobalSearch("N")).resolves.toEqual({results:[],hadError:false});expect(fromMock).not.toHaveBeenCalled();});
+it("enters searching synchronously for valid queries without no-results flash",()=>{expect(resolveGlobalSearchViewState(true,"Nipun",false,0)).toEqual({shouldSearch:true,isSearching:true,showNoResults:false});expect(resolveGlobalSearchViewState(true,"  ",false,0)).toEqual({shouldSearch:false,isSearching:false,showNoResults:false});});
+it("keeps the desktop lost-lead destination",async()=>{const f=fixture();f.rows.leads[0].status="lost";fromMock.mockImplementation(f.mock);expect((await performGlobalSearch("Nipun")).results[0].url).toBe("/leads?archive=true&leadId=l1");});
 });

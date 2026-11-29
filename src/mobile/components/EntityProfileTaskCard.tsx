@@ -36,7 +36,7 @@ export const EntityProfileTaskCard: React.FC<{
           <span className="font-utility text-xs text-[#47464C]">{formatShortDateTime(task.due_at)}</span>
         </div>
         <div className="flex items-center justify-between gap-2">
-          <span className="min-w-0 text-sm font-bold text-[#1A1A2E]">{task.title}</span>
+          <span className="min-w-0 break-words text-sm font-bold text-[#1A1A2E]">{task.title}</span>
           <ChevronRight className="w-4 h-4 text-[#94A3B8] shrink-0" />
         </div>
         {task.description ? <p className="text-xs text-[#47464C] leading-relaxed">{task.description}</p> : null}
