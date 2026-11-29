@@ -32,6 +32,7 @@ import {
 import { isProfessionalDesignation, mapDesignationToProfessionalType, normalizePhone } from "@/lib/professionalResolver";
 import { buildReferralLinkInsert, getPreservedProfessionalIds } from "@/lib/professionalLeadAssociations";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
+import { resolveToFullName } from "@/lib/staffIdentity";
 import { useAuth } from "@/contexts/AuthContext";
 import { Lead } from "@/hooks/useLeads";
 
@@ -53,7 +54,7 @@ interface EditSmartLeadFormProps {
 export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormProps) {
   const { toast } = useToast();
   const { staffMembers } = useActiveStaff();
-  const { profile, user } = useAuth();
+  const { profile } = useAuth();
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Derive initial priority mode from lead data
@@ -250,7 +251,9 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
       const primaryContact = contacts[0];
       const assignedMember = staffMembers.find(m => m.id === assignedTo);
       const assignedToName = assignedMember?.name || assignedTo;
-      const staffFullName = profile?.full_name || user?.email || assignedToName;
+      // W8 (NEW-15): INVARIANT-04 — created_by stores the signed-in staff's
+      // full_name (or the "Staff" sentinel); never the user's email address.
+      const staffFullName = resolveToFullName(profile?.full_name, staffMembers, "Staff");
 
       // Calculate priority
       const finalPriority = useManualPriority 
