@@ -457,7 +457,7 @@ const MobileWorkspaceController: React.FC = () => {
 
   const openEntityProfileTask = useCallback((taskId: string) => {
     navigate(buildEntityProfileTaskUrl(location.pathname, location.search, taskId), { state: { taskOverlay: true } });
-  }, [location.pathname, location.search, location.state, navigate]);
+  }, [location.pathname, location.search, navigate]);
 
   const closeEntityProfileTask = useCallback(() => {
     const taskOverlay = (location.state as { taskOverlay?: boolean } | null)?.taskOverlay;
