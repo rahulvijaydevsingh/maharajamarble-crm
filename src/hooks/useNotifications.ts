@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
 import { Notification } from "@/types/automation";
-import { useEffect, createContext, useContext } from "react";
+import { useEffect, useMemo, useState, useCallback, createContext, useContext } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import React from "react";
 
@@ -121,11 +121,21 @@ function useNotificationsContext() {
   return context;
 }
 
-// Fetch notifications for a user
+// Fetch notifications for a user.
+// CF-01: the fixed `.limit(50)` cap silently truncated the feed. Notifications
+// are now fetched page-by-page (offset pagination with deterministic
+// `created_at DESC, id DESC` ordering) and callers can load more on demand.
+export const NOTIFICATIONS_PAGE_SIZE = 50;
+
 export const useNotifications = (userId: string, unreadOnly = false, userEmail?: string) => {
   const { isRealtimeConnected } = useNotificationsContext();
-  
-  return useQuery({
+
+  const [olderPages, setOlderPages] = useState<Notification[]>([]);
+  const [pagesLoaded, setPagesLoaded] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  const pageQuery = useQuery({
     queryKey: ["notifications", userId, userEmail, unreadOnly],
     queryFn: async () => {
       // Query by both UUID and email to catch legacy + new notifications
@@ -138,21 +148,109 @@ export const useNotifications = (userId: string, unreadOnly = false, userEmail?:
         .or(orFilter)
         .eq("is_dismissed", false)
         .order("created_at", { ascending: false })
-        .limit(50);
-      
+        .order("id", { ascending: false })
+        .range(0, NOTIFICATIONS_PAGE_SIZE - 1);
+
       if (unreadOnly) {
         query = query.eq("is_read", false);
       }
-      
+
       const { data, error } = await query;
-      
+
       if (error) throw error;
-      
+
       return data as Notification[];
     },
     enabled: !!userId,
     refetchInterval: isRealtimeConnected ? false : 30000,
   });
+
+  const firstPage = useMemo(() => pageQuery.data ?? [], [pageQuery.data]);
+
+  // Reset accumulated pages when the feed identity changes so a new user /
+  // filter never inherits another feed's older pages.
+  useEffect(() => {
+    setOlderPages([]);
+    setPagesLoaded(1);
+    setHasMore(true);
+    setLoadingMore(false);
+  }, [userId, userEmail, unreadOnly]);
+
+  // Deduplicate by `id`: the freshly refetched first page always wins, so a
+  // realtime refresh never produces duplicate notification IDs while the
+  // previously loaded older pages (the loaded page count) are preserved.
+  const dedupedOlderPages = useMemo(() => {
+    const seen = new Set(firstPage.map((n) => n.id));
+    const out: Notification[] = [];
+    for (const notification of olderPages) {
+      if (seen.has(notification.id)) continue;
+      seen.add(notification.id);
+      out.push(notification);
+    }
+    return out;
+  }, [firstPage, olderPages]);
+
+  // A short first page means the whole feed fits on one page — no point
+  // offering "Load more".
+  useEffect(() => {
+    if (firstPage.length > 0 && firstPage.length < NOTIFICATIONS_PAGE_SIZE) {
+      setHasMore(false);
+    }
+  }, [firstPage]);
+
+  const loadMoreNotifications = useCallback(async () => {
+    if (!userId || loadingMore || !hasMore) return;
+    setLoadingMore(true);
+    try {
+      const orFilter = userEmail
+        ? `user_id.eq.${userId},user_id.eq.${userEmail}`
+        : `user_id.eq.${userId}`;
+      const offset = pagesLoaded * NOTIFICATIONS_PAGE_SIZE;
+      let query = supabase
+        .from("notifications")
+        .select("*")
+        .or(orFilter)
+        .eq("is_dismissed", false)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(offset, offset + NOTIFICATIONS_PAGE_SIZE - 1);
+
+      if (unreadOnly) {
+        query = query.eq("is_read", false);
+      }
+
+      const { data, error } = await query;
+      if (error) throw error;
+
+      const rows = (data ?? []) as Notification[];
+      setOlderPages((prev) => {
+        const seen = new Set(
+          [...firstPage.map((n) => n.id), ...prev.map((n) => n.id)],
+        );
+        const fresh = rows.filter((n) => !seen.has(n.id));
+        return [...prev, ...fresh];
+      });
+      setPagesLoaded((page) => page + 1);
+      if (rows.length < NOTIFICATIONS_PAGE_SIZE) {
+        setHasMore(false);
+      }
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [userId, userEmail, unreadOnly, loadingMore, hasMore, pagesLoaded, firstPage]);
+
+  const data = useMemo(
+    () => [...firstPage, ...dedupedOlderPages],
+    [firstPage, dedupedOlderPages],
+  );
+
+  return {
+    ...pageQuery,
+    data,
+    hasMore,
+    loadingMore,
+    loadMoreNotifications,
+  };
 };
 
 // Get unread count
