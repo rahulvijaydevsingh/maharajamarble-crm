@@ -131,6 +131,82 @@ function compareValues(actual: string, expected: string, operator: string): bool
   }
 }
 
+// ---------------------------------------------------------------------------
+// W2 (NEW-12): IST calendar-day helpers.
+// The old UTC `new Date().toISOString().split("T")[0]` produced the wrong
+// calendar date around the IST (UTC+05:30) midnight boundary (e.g. a task
+// created at 02:00 IST landed on the previous UTC day). All automated task
+// due dates are now computed with pure IST calendar-day arithmetic.
+// ---------------------------------------------------------------------------
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const DATE_ONLY_REGEX = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Calendar date (YYYY-MM-DD) of an instant in Asia/Kolkata, host-TZ independent. */
+function getIstDateString(now: Date = new Date()): string {
+  return new Date(now.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** Timezone-independent calendar day arithmetic on a YYYY-MM-DD string. */
+function addDaysToIstDateString(dateOnly: string, deltaDays: number): string {
+  const match = DATE_ONLY_REGEX.exec(dateOnly.trim());
+  if (!match) {
+    throw new Error(`Invalid YYYY-MM-DD date string: ${dateOnly}`);
+  }
+  const utcMs = Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]) + deltaDays,
+  );
+  return new Date(utcMs).toISOString().slice(0, 10);
+}
+
+// ---------------------------------------------------------------------------
+// W3 (NEW-12): INVARIANT-04 staff-attribution resolver for automation writes.
+// Any raw identifier (UUID, email, or name) is resolved against
+// public.profiles (id, email, full_name) so tasks/reminders created by
+// automations store the canonical staff full_name — never a raw email or
+// UUID. Approved sentinels ("system") pass through; unresolvable
+// email/UUID values fall back to "Unassigned".
+// ---------------------------------------------------------------------------
+type AutomationSupabaseClient = {
+  from: (table: string) => any;
+};
+
+const UUID_LIKE_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function resolveAutomationStaffFullName(
+  supabase: AutomationSupabaseClient,
+  raw: string,
+  fallback = "Unassigned",
+): Promise<string> {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return fallback;
+
+  // Plain staff names (and approved sentinels like "system") are already
+  // INVARIANT-04-safe — keep them exactly as configured.
+  if (!trimmed.includes("@") && !UUID_LIKE_REGEX.test(trimmed)) {
+    return trimmed;
+  }
+
+  const { data: profile } = await supabase
+    .from("profiles")
+    .select("id, email, full_name")
+    .or(
+      `id.eq.${trimmed},email.ilike.${trimmed},full_name.eq.${trimmed}`,
+    )
+    .limit(1)
+    .maybeSingle();
+
+  const fullName = String(profile?.full_name || "").trim();
+  if (fullName && !fullName.includes("@") && !UUID_LIKE_REGEX.test(fullName)) {
+    return fullName;
+  }
+
+  // Never write a raw email or UUID into assigned_to/created_by.
+  return fallback;
+}
+
 function evaluateAllConditions(
   conditions: TriggerCondition[],
   logic: string,
@@ -296,21 +372,27 @@ async function executeAction(
           assignedTo = String(newRow.assigned_to || newRow.created_by || newRow.user_email || "system");
         }
 
-        // Calculate due date
-        let dueDate = new Date().toISOString().split("T")[0];
+        // W3 (NEW-12): canonicalize the assignee per INVARIANT-04 before any
+        // write — emails/UUIDs become the profile full_name, never raw.
+        assignedTo = await resolveAutomationStaffFullName(supabase, assignedTo);
+
+        // Calculate due date — W2 (NEW-12): pure IST calendar-day arithmetic
+        // instead of UTC toISOString slicing, so a task created around the
+        // IST midnight boundary lands on the correct calendar day.
+        let dueDate = getIstDateString(new Date());
         const dueDateType = config.due_date_type as string;
         if (dueDateType === "tomorrow") {
-          const d = new Date();
-          d.setDate(d.getDate() + 1);
-          dueDate = d.toISOString().split("T")[0];
+          dueDate = addDaysToIstDateString(dueDate, 1);
         } else if (dueDateType === "relative" && config.due_date_offset) {
-          const d = new Date();
           const unit = config.due_date_offset_unit || "days";
           const offset = Number(config.due_date_offset);
-          if (unit === "hours") d.setHours(d.getHours() + offset);
-          else if (unit === "weeks") d.setDate(d.getDate() + offset * 7);
-          else d.setDate(d.getDate() + offset);
-          dueDate = d.toISOString().split("T")[0];
+          if (unit === "hours") {
+            dueDate = getIstDateString(new Date(Date.now() + offset * 60 * 60 * 1000));
+          } else if (unit === "weeks") {
+            dueDate = addDaysToIstDateString(dueDate, offset * 7);
+          } else {
+            dueDate = addDaysToIstDateString(dueDate, offset);
+          }
         }
 
         const taskData: Record<string, unknown> = {
@@ -372,6 +454,10 @@ async function executeAction(
         if (!assignedTo) {
           assignedTo = String(newRow.assigned_to || newRow.created_by || newRow.user_email || "system");
         }
+
+        // W3 (NEW-12): canonicalize the assignee per INVARIANT-04 before any
+        // write — emails/UUIDs become the profile full_name, never raw.
+        assignedTo = await resolveAutomationStaffFullName(supabase, assignedTo);
 
         // Calculate reminder datetime
         let reminderDatetime = new Date();
