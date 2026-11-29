@@ -78,6 +78,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 
 import { SecureAttachmentUploader } from '@/components/customers/SecureAttachmentUploader';
 import { EntityProfileTaskCard } from '@/mobile/components/EntityProfileTaskCard';
+import { resolveEntityProfileTab } from '@/mobile/lib/entityProfileTaskRouting';
 
 import { supabase } from '@/integrations/supabase/client';
 import { normalizePhone10 } from '@/lib/phone';
@@ -641,7 +642,7 @@ export const EntityProfilePage: React.FC<{
   // A task deep link presents its sheet over the Tasks tab. Removing the query
   // leaves this tab selected so close and browser Back return to the same view.
   useEffect(() => {
-    if (openTaskId) setActiveTab('tasks');
+    setActiveTab((currentTab) => resolveEntityProfileTab(currentTab, openTaskId));
   }, [openTaskId]);
 
   /* --- live data ------------------------------------------------------- */

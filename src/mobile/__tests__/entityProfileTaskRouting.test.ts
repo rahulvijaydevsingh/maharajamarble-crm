@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildEntityProfileTaskUrl,
-  readEntityProfileTaskId
+  readEntityProfileTaskId,
+  resolveEntityProfileTab
 } from "@/mobile/lib/entityProfileTaskRouting";
 
 describe("entity profile task overlay routing", () => {
@@ -28,5 +29,13 @@ describe("entity profile task overlay routing", () => {
 
   it("does not attach a task query to non-profile routes", () => {
     expect(buildEntityProfileTaskUrl("/m/work", "", "t1")).toBe("/m/work");
+  });
+});
+
+describe("entity profile tab retention for task overlays", () => {
+  it("selects Tasks while a task is open and preserves Tasks after close or Back", () => {
+    const profileTab = resolveEntityProfileTab("overview", "task-1");
+    expect(profileTab).toBe("tasks");
+    expect(resolveEntityProfileTab(profileTab, null)).toBe("tasks");
   });
 });

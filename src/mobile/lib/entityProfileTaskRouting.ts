@@ -1,3 +1,5 @@
+import type { EntityProfileTab } from "@/mobile/types/crmTypes";
+
 const ENTITY_PROFILE_PATH = /^\/m\/people\/(lead|customer|professional)\/[^/]+$/;
 
 function getParams(search: string): URLSearchParams {
@@ -19,4 +21,12 @@ export function buildEntityProfileTaskUrl(pathname: string, search: string, task
 export function readEntityProfileTaskId(search: string): string | null {
   const taskId = getParams(search).get("task");
   return taskId && taskId.trim() ? taskId : null;
+}
+
+/** Keep the profile's current tab when a task overlay query is removed. */
+export function resolveEntityProfileTab(
+  currentTab: EntityProfileTab,
+  openTaskId: string | null,
+): EntityProfileTab {
+  return openTaskId ? "tasks" : currentTab;
 }

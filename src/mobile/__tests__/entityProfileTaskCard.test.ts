@@ -59,7 +59,7 @@ describe("EntityProfilePage task card interactions", () => {
       canComplete: true,
       onOpen: () => navigate("/m/people/lead/entity-1?task=task-1"),
       onComplete: complete
-    });
+    }) as React.ReactElement;
     const [, completeButton] = cardButtons(element);
     const stopPropagation = vi.fn();
 
