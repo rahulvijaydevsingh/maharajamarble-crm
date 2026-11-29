@@ -28,6 +28,54 @@ describe("keepSameUser", () => {
     const first = user("u1");
     expect(keepSameUser(null, first, "INITIAL_SESSION")).toBe(first);
   });
+
+  it("keeps the previous object when USER_UPDATED only moved notifications_cleared_at", () => {
+    // Clearing the notification bell writes notifications_cleared_at through
+    // updateUser and fires USER_UPDATED — that must not re-fetch the whole app.
+    const previous = user("u1", {
+      email: "asha@example.com",
+      user_metadata: {
+        full_name: "Asha",
+        notifications_cleared_at: "2026-01-01T00:00:00.000Z",
+      },
+    });
+    const clearedAgain = user("u1", {
+      email: "asha@example.com",
+      user_metadata: {
+        full_name: "Asha",
+        notifications_cleared_at: "2026-06-01T12:00:00.000Z",
+      },
+    });
+    expect(keepSameUser(previous, clearedAgain, "USER_UPDATED")).toBe(previous);
+  });
+
+  it("takes the new object when USER_UPDATED changed the email or another metadata key", () => {
+    const previous = user("u1", {
+      email: "asha@example.com",
+      user_metadata: {
+        full_name: "Asha",
+        notifications_cleared_at: "2026-06-01T12:00:00.000Z",
+      },
+    });
+    // A genuinely new email address is an identity change.
+    const newEmail = user("u1", {
+      email: "asha.rao@example.com",
+      user_metadata: {
+        full_name: "Asha",
+        notifications_cleared_at: "2026-06-01T12:00:00.000Z",
+      },
+    });
+    expect(keepSameUser(previous, newEmail, "USER_UPDATED")).toBe(newEmail);
+    // Any other user_metadata key is an identity change too.
+    const renamed = user("u1", {
+      email: "asha@example.com",
+      user_metadata: {
+        full_name: "Asha Rao",
+        notifications_cleared_at: "2026-06-01T12:00:00.000Z",
+      },
+    });
+    expect(keepSameUser(previous, renamed, "USER_UPDATED")).toBe(renamed);
+  });
 });
 
 describe("keepSameSession", () => {

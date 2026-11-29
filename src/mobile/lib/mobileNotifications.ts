@@ -5,9 +5,16 @@
 
 import type { Reminder } from '@/hooks/useReminders';
 import type { Task } from '@/hooks/useTasks';
+import type { Customer as LiveCustomer } from '@/hooks/useCustomers';
+import type { Professional as LiveProfessional } from '@/hooks/useProfessionals';
 import type { Customer, EntityKind, Lead, MobileRoute, NotificationItem, Professional } from '@/mobile/types/crmTypes';
 import { formatShortDateTime } from '@/mobile/lib/format';
 import { getEffectiveReminderTriggerMs } from '@/lib/reminderBellState';
+import {
+  isProfessionalDesignation,
+  resolveProfessionalForProfessionalLead,
+  type ProfessionalLeadCandidate,
+} from '@/lib/professionalResolver';
 
 export interface MobileNotificationLookups {
   leads: Lead[];
@@ -15,6 +22,13 @@ export interface MobileNotificationLookups {
   professionals: Professional[];
   tasks?: Task[];
   getOptionLabel?: (moduleName: string, fieldName: string, value: string) => string;
+  /**
+   * Optional live table rows for fields the mobile view models drop:
+   * a customer's `profession`/`customer_type` role badge and the live
+   * professional phone/status used to resolve a lead's linked professional.
+   */
+  customersLive?: LiveCustomer[];
+  professionalsLive?: LiveProfessional[];
 }
 
 export interface ResolvedReminderTarget {
@@ -36,42 +50,127 @@ export interface MobileNotificationEntry extends NotificationItem {
   trigger_label: string;
 }
 
+/** Mobile customers may carry the live role fields when callers extend the row. */
+type CustomerWithRoleFields = Customer & {
+  profession?: string | null;
+  customer_type?: string | null;
+};
+
+/**
+ * Id-keyed index built ONCE per lookups object instead of one `.find()` scan
+ * per reminder. The WeakMap cache keeps `resolveReminderTarget(reminder,
+ * lookups)` O(1) after the first call with the same memoised lookups.
+ */
+interface ResolutionIndex {
+  leadsById: Map<string, Lead>;
+  customersById: Map<string, CustomerWithRoleFields>;
+  liveCustomersById: Map<string, LiveCustomer>;
+  professionalsById: Map<string, Professional>;
+  tasksById: Map<string, Task>;
+  professionalCandidates: ProfessionalLeadCandidate[];
+}
+
+const resolutionIndexCache = new WeakMap<MobileNotificationLookups, ResolutionIndex>();
+
+function getResolutionIndex(lookups: MobileNotificationLookups): ResolutionIndex {
+  const cached = resolutionIndexCache.get(lookups);
+  if (cached) return cached;
+
+  const index: ResolutionIndex = {
+    leadsById: new Map(lookups.leads.map((lead) => [lead.id, lead])),
+    customersById: new Map(
+      lookups.customers.map((customer) => [customer.id, customer as CustomerWithRoleFields]),
+    ),
+    liveCustomersById: new Map((lookups.customersLive ?? []).map((customer) => [customer.id, customer])),
+    professionalsById: new Map(lookups.professionals.map((professional) => [professional.id, professional])),
+    tasksById: new Map((lookups.tasks ?? []).map((task) => [task.id, task])),
+    professionalCandidates:
+      lookups.professionalsLive ?? (lookups.professionals as ProfessionalLeadCandidate[]),
+  };
+  resolutionIndexCache.set(lookups, index);
+  return index;
+}
+
+/**
+ * Resolves the professional profile a lead represents via phone + designation
+ * — never `lead.professional_id`, which the mobile mapper does not populate.
+ */
+function resolveLeadProfessional(
+  designation: string,
+  phone: string,
+  index: ResolutionIndex,
+): Professional | null {
+  if (!isProfessionalDesignation(designation)) return null;
+  const professionalId = resolveProfessionalForProfessionalLead(
+    designation,
+    phone,
+    index.professionalCandidates,
+  );
+  if (!professionalId) return null;
+  return index.professionalsById.get(professionalId) ?? null;
+}
+
+/** The badge role for a lead: professional type, designation label, or homeowner. */
+function roleForLead(
+  designation: string,
+  professional: Professional | null,
+  lookups: MobileNotificationLookups,
+): string {
+  if (professional?.professional_type) {
+    const type = professional.professional_type;
+    return lookups.getOptionLabel?.('professionals', 'professional_type', type) || type;
+  }
+
+  const normalized = designation.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (!normalized) return 'Homeowner';
+  if (normalized === 'owner' || normalized === 'family_member' || normalized === 'other') {
+    return 'Homeowner';
+  }
+
+  const label = lookups.getOptionLabel?.('leads', 'designation', designation.trim());
+  return label || designation.trim();
+}
+
 function findDirectEntity(
   entityType: string,
   entityId: string,
   lookups: MobileNotificationLookups,
+  index: ResolutionIndex,
 ): Omit<ResolvedReminderTarget, 'route'> & { route: MobileRoute } | null {
   if (entityType === 'lead') {
-    const lead = lookups.leads.find((item) => item.id === entityId);
-    const professional = lead?.professional_id
-      ? lookups.professionals.find((item) => item.id === lead.professional_id)
-      : undefined;
-    const designation = lead?.designation?.trim() ?? '';
-    const role = professional?.professional_type
-      ? lookups.getOptionLabel?.('professionals', 'professional_type', professional.professional_type) || professional.professional_type
-      : designation
-        ? lookups.getOptionLabel?.('leads', 'designation', designation) || designation
-        : 'Homeowner';
+    const lead = index.leadsById.get(entityId);
+    const designation = lead?.designation ?? '';
+    const phone = lead?.phone ?? '';
+    const professional = resolveLeadProfessional(designation, phone, index);
     return {
       entityName: lead?.full_name || 'Lead',
-      entityRole: role,
+      entityRole: roleForLead(designation, professional, lookups),
       entityKind: 'lead',
       route: { name: 'entity_profile', entityType: 'lead', entityId, initialTab: 'overview' },
     };
   }
 
   if (entityType === 'customer') {
-    const customer = lookups.customers.find((item) => item.id === entityId);
+    const customer = index.customersById.get(entityId);
+    const liveCustomer = index.liveCustomersById.get(entityId);
+    // The specific customer role badge (profession / customer_type) survives
+    // instead of collapsing everything to the generic "Customer".
+    const role =
+      liveCustomer?.profession?.trim() ||
+      liveCustomer?.customer_type?.trim() ||
+      customer?.profession?.trim() ||
+      customer?.customer_type?.trim() ||
+      'Customer';
     return {
       entityName: customer?.full_name || 'Customer',
-      entityRole: 'Customer',
+      entityRole: role,
       entityKind: 'customer',
       route: { name: 'entity_profile', entityType: 'customer', entityId, initialTab: 'overview' },
     };
   }
 
   if (entityType === 'professional') {
-    const professional = lookups.professionals.find((item) => item.id === entityId);
+    const professional = index.professionalsById.get(entityId);
     const type = professional?.professional_type?.trim() ?? '';
     return {
       entityName: professional?.full_name || 'Professional',
@@ -91,7 +190,8 @@ export function resolveReminderTarget(
   reminder: Reminder,
   lookups: MobileNotificationLookups,
 ): ResolvedReminderTarget {
-  const direct = findDirectEntity(reminder.entity_type, reminder.entity_id, lookups);
+  const index = getResolutionIndex(lookups);
+  const direct = findDirectEntity(reminder.entity_type, reminder.entity_id, lookups, index);
   if (direct) return direct;
 
   if (reminder.entity_type !== 'task') {
@@ -102,7 +202,7 @@ export function resolveReminderTarget(
     };
   }
 
-  const task = lookups.tasks?.find((item) => item.id === reminder.entity_id);
+  const task = index.tasksById.get(reminder.entity_id);
   if (!task) {
     return {
       entityName: reminder.description?.trim() || reminder.title || 'Task follow-up',
@@ -114,7 +214,7 @@ export function resolveReminderTarget(
 
   const linkedType = task.lead_id ? 'lead' : task.related_entity_type;
   const linkedId = task.lead_id || task.related_entity_id || '';
-  const linked = linkedId ? findDirectEntity(linkedType || '', linkedId, lookups) : null;
+  const linked = linkedId ? findDirectEntity(linkedType || '', linkedId, lookups, index) : null;
 
   return {
     entityName: linked?.entityName || task.lead?.name || task.title || 'Task follow-up',
@@ -135,6 +235,8 @@ export function buildMobileNotifications(
   nowMs: number = Date.now(),
 ): MobileNotificationEntry[] {
   if (!Array.isArray(reminders)) return [];
+
+  const index = getResolutionIndex(lookups);
 
   return reminders
     .filter((reminder) => !reminder.is_dismissed)

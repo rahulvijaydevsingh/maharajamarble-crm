@@ -49,8 +49,11 @@ import { useCustomers } from '@/hooks/useCustomers';
 import { useLeads } from '@/hooks/useLeads';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useProfessionals } from '@/hooks/useProfessionals';
-import { useReminders } from '@/hooks/useReminders';
-import { REMINDER_SNOOZE_PRESETS } from '@/lib/reminderBellState';
+import { useReminders, type Reminder } from '@/hooks/useReminders';
+import {
+  computeSnoozeUntil,
+  getEffectiveReminderTriggerMs,
+} from '@/lib/reminderBellState';
 import { resolveReminderTarget } from '@/mobile/lib/mobileNotifications';
 import { useSystemSettings } from '@/hooks/useSystemSettings';
 import { useTasks } from '@/hooks/useTasks';
@@ -749,6 +752,11 @@ export const TodayPage: React.FC<{
    * `onOpenCallOutcome` is reserved for a manual "Log" tap.
    */
   onBeginCall?: (target: MobileCallTarget) => void;
+  /** The shared personal reminder feed — the same rows the bell drawer shows. */
+  reminders: Reminder[];
+  dismissReminder: (id: string) => Promise<void> | void;
+  snoozeReminder: (id: string, snoozeUntil: Date) => Promise<void> | void;
+  pendingIds: ReadonlySet<string>;
   attendanceBanner?: React.ReactNode;
   attendanceState: AttendanceUiState;
   onRetryAttendance: () => void | Promise<void>;
@@ -758,6 +766,10 @@ export const TodayPage: React.FC<{
   onOpenCallOutcome,
   onOpenCompletionSheet,
   onBeginCall,
+  reminders,
+  dismissReminder,
+  snoozeReminder,
+  pendingIds,
   attendanceBanner,
   attendanceState,
   onRetryAttendance,
@@ -768,7 +780,6 @@ export const TodayPage: React.FC<{
   const { leads } = useLeads();
   const { customers } = useCustomers();
   const { professionals } = useProfessionals();
-  const { reminders, snoozeReminder, dismissReminder } = useReminders();
   const { profile, role } = useAuth();
   const { hasPermission } = usePermissions();
   const control = useControlPanelView();
@@ -822,9 +833,25 @@ export const TodayPage: React.FC<{
       professionals: professionals.map(toMobileProfessional),
       tasks,
       getOptionLabel: control.getOptionLabel,
+      customersLive: customers,
+      professionalsLive: professionals,
     }),
     [control.getOptionLabel, customers, leads, professionals, tasks],
   );
+
+  // Locally-queued offline mutations, keyed per reminder+action so repeated
+  // taps cannot enqueue duplicates and acted rows disable immediately.
+  const [offlineQueuedIds, setOfflineQueuedIds] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  const markOfflineQueued = (key: string) => {
+    setOfflineQueuedIds((previous) => {
+      if (previous.has(key)) return previous;
+      const next = new Set(previous);
+      next.add(key);
+      return next;
+    });
+  };
 
   /** Every Done tap enters the completion sheet, never a silent status update. */
   const handleCompleteTask = (task: CrmTask) => {
@@ -1016,10 +1043,14 @@ export const TodayPage: React.FC<{
           <div className="space-y-2.5">
             {activeReminders.map((reminder) => {
               const target = resolveReminderTarget(reminder, reminderLookups);
+              // The effective trigger — the later of the schedule and any
+              // snooze — is what actually fires the alarm.
+              const triggerMs = getEffectiveReminderTriggerMs(reminder);
               const reminderTriggerAt =
-                reminder.is_snoozed && reminder.snooze_until
-                  ? reminder.snooze_until
-                  : reminder.reminder_datetime;
+                triggerMs === null ? reminder.reminder_datetime : new Date(triggerMs).toISOString();
+              const snoozeQueued = offlineQueuedIds.has(`snooze:${reminder.id}`);
+              const doneQueued = offlineQueuedIds.has(`done:${reminder.id}`);
+              const actedPending = pendingIds.has(reminder.id);
               return (
                 <div
                   key={reminder.id}
@@ -1056,12 +1087,18 @@ export const TodayPage: React.FC<{
                   <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[#F1F5F9]">
                     <button
                       type="button"
+                      disabled={actedPending || snoozeQueued}
                       onClick={(event) => {
                         event.stopPropagation();
-                        const snoozeUntil = REMINDER_SNOOZE_PRESETS[0].getSnoozeUntil();
+                        if (actedPending || snoozeQueued) return;
+                        // Snooze +1 hr runs from the later of now and the
+                        // reminder's trigger — a future reminder never fires early.
+                        const snoozeUntil = computeSnoozeUntil(reminder);
                         if (!isOnline) {
+                          markOfflineQueued(`snooze:${reminder.id}`);
                           enqueue({
                             kind: 'snooze_reminder',
+                            clientMutationId: `snooze:${reminder.id}:${snoozeUntil.toISOString()}`,
                             label: `Snooze · ${reminder.title}`,
                             payload: {
                               reminderId: reminder.id,
@@ -1077,18 +1114,22 @@ export const TodayPage: React.FC<{
                         }
                         void snoozeReminder(reminder.id, snoozeUntil);
                       }}
-                      className="min-h-[44px] rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FA] text-xs font-semibold text-[#1A1A2E] flex items-center justify-center gap-1.5"
+                      className="min-h-[44px] rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FA] text-xs font-semibold text-[#1A1A2E] flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <Clock className="w-3.5 h-3.5 shrink-0" />
-                      <span>Snooze +1 hr</span>
+                      <span>{snoozeQueued ? 'Snooze queued' : 'Snooze +1 hr'}</span>
                     </button>
                     <button
                       type="button"
+                      disabled={actedPending || doneQueued}
                       onClick={(event) => {
                         event.stopPropagation();
+                        if (actedPending || doneQueued) return;
                         if (!isOnline) {
+                          markOfflineQueued(`done:${reminder.id}`);
                           enqueue({
                             kind: 'done_reminder',
+                            clientMutationId: `done:${reminder.id}`,
                             label: `Dismiss · ${reminder.title}`,
                             payload: { reminderId: reminder.id },
                           });
@@ -1101,10 +1142,10 @@ export const TodayPage: React.FC<{
                         }
                         void dismissReminder(reminder.id);
                       }}
-                      className="min-h-[44px] rounded-[10px] bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-semibold text-[#059669] flex items-center justify-center gap-1.5"
+                      className="min-h-[44px] rounded-[10px] bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-semibold text-[#047857] flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       <Check className="w-3.5 h-3.5 shrink-0" />
-                      <span>Done</span>
+                      <span>{doneQueued ? 'Done queued' : 'Done'}</span>
                     </button>
                   </div>
                 </div>

@@ -1,19 +1,22 @@
 import type { Reminder } from '@/hooks/useReminders';
 
+/** A reminder's effective due state: the later of its schedule and its snooze target. */
+export type ReminderTriggerFields = Pick<
+  Reminder,
+  'reminder_datetime' | 'is_snoozed' | 'snooze_until'
+>;
+
+/** A phone clock running minutes fast must never permanently poison the bell. */
+export const MAX_CLEAR_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
 export interface SnoozePreset {
   label: string;
   shortLabel: string;
-  getSnoozeUntil: (nowMs?: number) => Date;
+  getSnoozeUntil: (
+    nowMs?: number,
+    reminder?: ReminderTriggerFields | null,
+  ) => Date;
 }
-
-/** Desktop currently exposes exactly one snooze action: one hour. */
-export const REMINDER_SNOOZE_PRESETS: readonly SnoozePreset[] = [
-  {
-    label: '1 hour',
-    shortLabel: '+1h',
-    getSnoozeUntil: (nowMs = Date.now()) => new Date(nowMs + 60 * 60 * 1000),
-  },
-];
 
 function parseIsoMs(iso?: string | null): number | null {
   if (!iso) return null;
@@ -21,16 +24,61 @@ function parseIsoMs(iso?: string | null): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-/** The timestamp at which this reminder most recently became due. */
-export function getEffectiveReminderTriggerMs(
-  reminder: Pick<Reminder, 'reminder_datetime' | 'is_snoozed' | 'snooze_until'>,
-): number | null {
-  if (reminder.is_snoozed && reminder.snooze_until) {
-    const snoozeMs = parseIsoMs(reminder.snooze_until);
-    if (snoozeMs !== null) return snoozeMs;
-  }
-  return parseIsoMs(reminder.reminder_datetime);
+/**
+ * The timestamp at which this reminder most recently became due.
+ *
+ * A reminder is due at the LATER of `reminder_datetime` and `snooze_until`:
+ * snoozing a still-future reminder must never make it fire early (matching the
+ * legacy `useReminders.ts` window filter). An invalid or missing snooze value
+ * falls back to the scheduled time.
+ */
+export function getEffectiveReminderTriggerMs(reminder: ReminderTriggerFields): number | null {
+  const scheduled = parseIsoMs(reminder.reminder_datetime);
+  const snoozed = reminder.is_snoozed ? parseIsoMs(reminder.snooze_until) : null;
+  if (scheduled === null) return snoozed;
+  return snoozed === null ? scheduled : Math.max(scheduled, snoozed);
 }
+
+/**
+ * Computes the snooze target. The +1h runs from the LATER of now and the
+ * reminder's effective trigger, so snoozing a future reminder never moves it
+ * earlier, and snoozing an overdue one runs from now.
+ */
+export function computeSnoozeUntil(
+  reminder?: ReminderTriggerFields | null,
+  nowMs: number = Date.now(),
+  durationMs: number = 60 * 60 * 1000,
+): Date {
+  const triggerMs = reminder ? getEffectiveReminderTriggerMs(reminder) : null;
+  const baseMs = triggerMs !== null ? Math.max(nowMs, triggerMs) : nowMs;
+  return new Date(baseMs + durationMs);
+}
+
+/**
+ * Accepts only a valid ISO timestamp that is not more than
+ * {@link MAX_CLEAR_FUTURE_SKEW_MS} in the future, so a skewed phone clock can
+ * never write a "cleared at" that silences the bell for months.
+ */
+export function sanitizeClearedAtIso(
+  iso: string | null | undefined,
+  nowMs: number = Date.now(),
+): string | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  if (ms > nowMs + MAX_CLEAR_FUTURE_SKEW_MS) return null;
+  return iso;
+}
+
+/** Desktop currently exposes exactly one snooze action: one hour. */
+export const REMINDER_SNOOZE_PRESETS: readonly SnoozePreset[] = [
+  {
+    label: '1 hour',
+    shortLabel: '+1h',
+    getSnoozeUntil: (nowMs = Date.now(), reminder = null) =>
+      computeSnoozeUntil(reminder, nowMs, 60 * 60 * 1000),
+  },
+];
 
 /**
  * A due reminder is new to the bell when it fired after the user's last clear,
@@ -48,7 +96,9 @@ export function isReminderDueAndUncleared(
   const triggerMs = getEffectiveReminderTriggerMs(reminder);
   if (triggerMs === null || triggerMs > nowMs) return false;
 
-  const clearedAtMs = parseIsoMs(clearedAtIso);
+  // A cleared-at timestamp far in the future (skewed phone clock) is ignored
+  // entirely instead of silently hiding every reminder until it elapses.
+  const clearedAtMs = parseIsoMs(sanitizeClearedAtIso(clearedAtIso, nowMs));
   if (clearedAtMs === null) return true;
 
   const createdMs = parseIsoMs(reminder.created_at) ?? 0;

@@ -11,11 +11,16 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { format, parseISO, isPast, isToday, formatDistanceToNow } from "date-fns";
-import { useReminders } from "@/hooks/useReminders";
+import { format, isPast, isToday, formatDistanceToNow, parseISO } from "date-fns";
+import { useReminderFeed } from "@/hooks/useReminderFeed";
 import { useNotificationClearSync } from "@/hooks/useNotificationClearSync";
-import { countDueUnclearedReminders } from "@/lib/reminderBellState";
-import { useMobileReminderFeed } from "@/mobile/hooks/useMobileReminderFeed";
+import {
+  computeSnoozeUntil,
+  countDueUnclearedReminders,
+  getEffectiveReminderTriggerMs,
+} from "@/lib/reminderBellState";
+import type { Reminder } from "@/hooks/useReminders";
+import type { Notification } from "@/types/automation";
 import { 
   useNotifications, 
   useUnreadNotificationCount, 
@@ -29,7 +34,7 @@ import { cn } from "@/lib/utils";
 import { useTaskDetailModal } from "@/contexts/TaskDetailModalContext";
 
 export function NotificationDropdown() {
-  const { user, profile, loading: authLoading } = useAuth();
+  const { user } = useAuth();
   const navigate = useNavigate();
   const { openTask } = useTaskDetailModal();
   const [open, setOpen] = useState(false);
@@ -41,18 +46,18 @@ export function NotificationDropdown() {
     return () => clearInterval(interval);
   }, []);
   
-  // The bell is always personal. Do not issue an unfiltered request while the
-  // profile is loading, otherwise admins temporarily receive every reminder.
-  const reminderAssignee = profile?.full_name || "__profile_pending__";
-  const { dismissReminder, snoozeReminder } = useReminders(undefined, undefined, reminderAssignee);
-  const { reminders: reminderFeed } = useMobileReminderFeed();
+  // ONE shared personal feed: the query is already scoped to the signed-in
+  // user's profile.full_name and dismiss/snooze mutate that same feed, so a
+  // Done tap updates this popover immediately (no duplicate fetches, and no
+  // `@/mobile` code pulled into the Desktop bundle).
+  const {
+    reminders: activeReminders,
+    dismissReminder,
+    snoozeReminder,
+    pendingIds,
+  } = useReminderFeed();
   const { clearedAt } = useNotificationClearSync();
   const now = new Date();
-  const activeReminders = authLoading || !profile?.full_name
-    ? []
-    : reminderFeed.filter((reminder) =>
-        reminder.assigned_to === profile.full_name && !reminder.is_dismissed
-      );
   
   // Notifications - query by email since automation engine stores email as user_id
   const userEmail = user?.email || "";
@@ -73,8 +78,18 @@ export function NotificationDropdown() {
   const reminderUnreadCount = countDueUnclearedReminders(activeReminders, clearedAt, now.getTime());
   const totalUnread = unreadCount + unreadMessagesCount + reminderUnreadCount;
 
-  const getTimeLabel = (datetime: string) => {
-    const date = parseISO(datetime);
+  /** The reminder's effective due time — the later of schedule and snooze. */
+  const getTriggerMs = (reminder: Reminder): number | null => {
+    const triggerMs = getEffectiveReminderTriggerMs(reminder);
+    return triggerMs !== null && Number.isFinite(triggerMs) ? triggerMs : null;
+  };
+
+  const getTimeLabel = (triggerMs: number | null) => {
+    // An invalid/missing date renders as an em dash instead of throwing a
+    // RangeError from date-fns.
+    if (triggerMs === null) return "—";
+    const date = new Date(triggerMs);
+    if (Number.isNaN(date.getTime())) return "—";
     if (isPast(date)) return "Overdue";
     if (isToday(date)) return `Today at ${format(date, "h:mm a")}`;
     return format(date, "MMM d, h:mm a");
@@ -85,14 +100,15 @@ export function NotificationDropdown() {
     await dismissReminder(id);
   };
 
-  const handleSnoozeReminder = async (id: string, e: React.MouseEvent) => {
+  const handleSnoozeReminder = async (reminder: Reminder, e: React.MouseEvent) => {
     e.stopPropagation();
-    const snoozeUntil = new Date();
-    snoozeUntil.setHours(snoozeUntil.getHours() + 1);
-    await snoozeReminder(id, snoozeUntil);
+    // Snoozing a still-future reminder moves it +1h from its trigger, never
+    // earlier than the reminder was already due.
+    const snoozeUntil = computeSnoozeUntil(reminder);
+    await snoozeReminder(reminder.id, snoozeUntil);
   };
 
-  const handleReminderClick = (reminder: any) => {
+  const handleReminderClick = (reminder: Reminder) => {
     setOpen(false);
     const type = reminder.entity_type?.toLowerCase();
     if (type === 'lead') {
@@ -106,7 +122,7 @@ export function NotificationDropdown() {
     }
   };
 
-  const handleNotificationClick = (notification: any) => {
+  const handleNotificationClick = (notification: Notification) => {
     // Always mark as read + close dropdown
     if (!notification.is_read) {
       markAsRead.mutate(notification.id);
@@ -302,11 +318,9 @@ export function NotificationDropdown() {
               ) : (
                 <div className="divide-y">
                   {activeReminders.map((reminder) => {
-                    const triggerAt =
-                      reminder.is_snoozed && reminder.snooze_until
-                        ? reminder.snooze_until
-                        : reminder.reminder_datetime;
-                    const isOverdue = isPast(parseISO(triggerAt));
+                    const triggerMs = getTriggerMs(reminder);
+                    const isOverdue = triggerMs !== null && triggerMs <= now.getTime();
+                    const actedPending = pendingIds.has(reminder.id);
                     return (
                     <div
                       key={reminder.id}
@@ -319,8 +333,8 @@ export function NotificationDropdown() {
                       <div className="flex items-start gap-3">
                         <div className={cn(
                           "mt-0.5 p-1.5 rounded-full",
-                          isOverdue 
-                            ? "bg-destructive/10 text-destructive" 
+                          isOverdue
+                            ? "bg-destructive/10 text-destructive"
                             : "bg-primary/10 text-primary"
                         )}>
                           {isOverdue ? (
@@ -343,14 +357,15 @@ export function NotificationDropdown() {
                                 ? "text-destructive"
                                 : "text-muted-foreground"
                             )}>
-                              {getTimeLabel(triggerAt)}
+                              {getTimeLabel(triggerMs)}
                             </p>
                             <div className="flex items-center gap-2 shrink-0">
                               <Button
                                 variant="outline"
                                 size="sm"
                                 className="h-8 px-2.5 text-xs"
-                                onClick={(e) => handleSnoozeReminder(reminder.id, e)}
+                                disabled={actedPending}
+                                onClick={(e) => handleSnoozeReminder(reminder, e)}
                                 title="Snooze 1 hour"
                               >
                                 <Clock className="h-3.5 w-3.5 mr-1" />
@@ -360,6 +375,7 @@ export function NotificationDropdown() {
                                 variant="secondary"
                                 size="sm"
                                 className="h-8 px-2.5 text-xs"
+                                disabled={actedPending}
                                 onClick={(e) => handleDismissReminder(reminder.id, e)}
                                 title="Done"
                               >
