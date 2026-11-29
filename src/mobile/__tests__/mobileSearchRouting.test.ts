@@ -44,7 +44,10 @@ describe("mobile Global Search destinations", () => {
       "//evil.example/path",
       "https://evil.example/leads",
       "javascript:alert(1)",
-      "/\\\\evil.example"
+      "/\\\\evil.example",
+      "/leads?view=..",
+      "/leads?view=evil%2Fsegment",
+      "/leads?archive=true&leadId=.."
     ]) {
       expect(resolveMobileSearchDestination(path)).toBe("/m/today");
     }

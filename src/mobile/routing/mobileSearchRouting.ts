@@ -15,6 +15,15 @@ const DESKTOP_ONLY_TARGET_CODES: Record<string, string> = {
   [FULL_CRM_TARGETS.apiDocs.path]: "api-docs"
 };
 
+function isSafeRecordId(value: string | null): boolean {
+  return value === null || (
+    value.length > 0 &&
+    value !== "." &&
+    value !== ".." &&
+    !/[\\/\u0000-\u001f]/.test(value)
+  );
+}
+
 function containsUnsafeSegments(rawPathname: string): boolean {
   return rawPathname.split("/").some((segment) => {
     let decoded: string;
@@ -55,6 +64,12 @@ export function resolveMobileSearchDestination(desktopPath: string): string {
   const normalizedPath = parsed.pathname.replace(/\/+$/, "") || "/";
   const nativePath = mapDesktopPathToMobile(normalizedPath, parsed.search);
   const params = new URLSearchParams(parsed.search);
+
+  // IDs become URL path segments in the native mapper. Reject dot segments,
+  // slashes and control characters before using any mapped destination.
+  if (!isSafeRecordId(params.get("view"))) return MOBILE_SEARCH_FALLBACK;
+  if (normalizedPath === "/leads" && params.get("archive") === "true" &&
+      !isSafeRecordId(params.get("leadId"))) return MOBILE_SEARCH_FALLBACK;
 
   // The Desktop search links lost leads through the archive query; preserve
   // their selected-record destination on the native mobile profile.
