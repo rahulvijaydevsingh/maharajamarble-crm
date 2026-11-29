@@ -189,14 +189,15 @@ async function resolveAutomationStaffFullName(
     return trimmed;
   }
 
-  const { data: profile } = await supabase
-    .from("profiles")
-    .select("id, email, full_name")
-    .or(
-      `id.eq.${trimmed},email.ilike.${trimmed},full_name.eq.${trimmed}`,
-    )
-    .limit(1)
-    .maybeSingle();
+  // Branch explicitly on identifier shape. A shared
+  // `.or("id.eq...,email.ilike...")` filter makes PostgREST cast the `id`
+  // column to UUID for every lookup, so any email value fails with
+  // PostgreSQL 22P02 (invalid UUID input). UUID-like values resolve by id;
+  // everything else (emails) resolves by case-insensitive email match.
+  const baseQuery = supabase.from("profiles").select("id, email, full_name").limit(1);
+  const { data: profile } = UUID_LIKE_REGEX.test(trimmed)
+    ? await baseQuery.eq("id", trimmed).maybeSingle()
+    : await baseQuery.ilike("email", trimmed).maybeSingle();
 
   const fullName = String(profile?.full_name || "").trim();
   if (fullName && !fullName.includes("@") && !UUID_LIKE_REGEX.test(fullName)) {
