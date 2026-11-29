@@ -53,6 +53,7 @@ export function resolveMobileSearchDestination(desktopPath: string): string {
   }
 
   const normalizedPath = parsed.pathname.replace(/\/+$/, "") || "/";
+  const nativePath = mapDesktopPathToMobile(normalizedPath, parsed.search);
   const params = new URLSearchParams(parsed.search);
 
   // The Desktop search links lost leads through the archive query; preserve
@@ -61,7 +62,6 @@ export function resolveMobileSearchDestination(desktopPath: string): string {
     return "/m/people/lead/" + encodeURIComponent(params.get("leadId") as string);
   }
 
-  const nativePath = mapDesktopPathToMobile(normalizedPath, parsed.search);
   if (nativePath) return nativePath;
 
   const targetCode = DESKTOP_ONLY_TARGET_CODES[normalizedPath];
