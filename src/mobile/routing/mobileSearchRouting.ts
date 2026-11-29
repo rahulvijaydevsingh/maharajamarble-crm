@@ -20,7 +20,12 @@ function isSafeRecordId(value: string | null): boolean {
     value.length > 0 &&
     value !== "." &&
     value !== ".." &&
-    !/[\\/\u0000-\u001f]/.test(value)
+    !value.includes("/") &&
+    !value.includes("\\") &&
+    !Array.from(value).some((character) => {
+      const code = character.charCodeAt(0);
+      return code < 32 || code === 127;
+    })
   );
 }
 
