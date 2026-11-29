@@ -84,6 +84,7 @@ import {
   type ColumnMapping,
 } from "@/lib/bulkUploadColumnDetector";
 import { normalizeDropdownValue, normalizeEmail, normalizeIdentityText, normalizePhone, normalizePriorityValue, toSnakeCase } from "@/lib/bulkUploadResolvers";
+import { resolveToFullName } from "@/lib/staffIdentity";
 
 interface BulkUploadDialogProps {
   open: boolean;
@@ -615,13 +616,18 @@ export function BulkUploadDialog({
           warnings.push("Invalid email format");
         }
 
-        // Resolve assigned staff name/email input to a stored full name
+        // W6 (NEW-13): resolve the imported assignee through the shared
+        // identity resolver per INVARIANT-04 — spreadsheet emails/UUIDs are
+        // mapped to a real active staff full_name or safely defaulted, never
+        // written raw into assigned_to. Imported source values are already
+        // canonicalized case-insensitively against the active Control Panel
+        // options (value or label) by normalizeDropdownValue above.
         const assignedToRaw = mappedValue(row, mapping, "assigned_to");
-        const matchedStaff = staffMembers.find(m =>
-          m.name?.toLowerCase() === assignedToRaw?.toLowerCase() ||
-          m.email?.toLowerCase() === assignedToRaw?.toLowerCase()
+        const assignedToName = resolveToFullName(
+          assignedToRaw,
+          staffMembers,
+          staffMembers[0]?.name || "Unassigned",
         );
-        const assignedToName = matchedStaff?.name || assignedToRaw || staffMembers[0]?.name || "Unassigned";
 
         const notes = mappedInitialNote(row, mapping);
 
