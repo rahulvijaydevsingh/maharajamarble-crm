@@ -67,15 +67,25 @@ export function useReminderFeed() {
   // CF-05: resolve every read-side alias of the signed-in user — full_name,
   // email and auth id — so legacy rows assigned to an email address or UUID
   // still surface. The alias set contains ONLY this user's identifiers, so the
-  // feed is never widened to anyone else.
+  // feed is never widened to anyone else. The auth user's email is a valid
+  // alias too, because automation writes may address rows to either the
+  // profile email or the auth email.
   const userAliases = useMemo(
     () =>
       getStaffAliases({
         id: user?.id,
         full_name: profile?.full_name,
-        email: profile?.email,
+        email: profile?.email || user?.email,
       }),
-    [user?.id, profile?.full_name, profile?.email],
+    [user?.id, user?.email, profile?.full_name, profile?.email],
+  );
+
+  // Realtime payloads can carry `assigned_to` in ANY casing (e.g. "Dr. Rao"
+  // vs "dr. rao"), so membership is matched against a memoized lowercase
+  // alias set instead of a case-sensitive array `includes`.
+  const userAliasSet = useMemo(
+    () => new Set(userAliases.map((alias) => alias.trim().toLowerCase())),
+    [userAliases],
   );
 
   const [reminders, setReminders] = useState<Reminder[]>([]);
@@ -286,8 +296,8 @@ export function useReminderFeed() {
 
       const updated = payload.new as unknown as Reminder;
       if (!updated?.id) return;
-      const assignedAlias = (updated.assigned_to ?? '').trim();
-      if (!userAliases.includes(assignedAlias) || updated.is_dismissed) {
+      const assignedAlias = (updated.assigned_to ?? '').trim().toLowerCase();
+      if (!userAliasSet.has(assignedAlias) || updated.is_dismissed) {
         setReminders((previous) => previous.filter((reminder) => reminder.id !== updated.id));
         return;
       }
@@ -322,7 +332,7 @@ export function useReminderFeed() {
       window.removeEventListener('focus', onVisible);
       channel?.removeListener(onPayload);
     };
-  }, [authLoading, channel, fetchReminders, userAliases, userId]);
+  }, [authLoading, channel, fetchReminders, userAliasSet, userId]);
 
   return {
     reminders,

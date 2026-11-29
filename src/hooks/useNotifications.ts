@@ -1,8 +1,8 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
 import { Notification } from "@/types/automation";
-import { useEffect, useMemo, useState, useCallback, createContext, useContext } from "react";
+import { useEffect, useMemo, useCallback, createContext, useContext } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import React from "react";
 
@@ -130,82 +130,20 @@ export const NOTIFICATIONS_PAGE_SIZE = 50;
 export const useNotifications = (userId: string, unreadOnly = false, userEmail?: string) => {
   const { isRealtimeConnected } = useNotificationsContext();
 
-  const [olderPages, setOlderPages] = useState<Notification[]>([]);
-  const [pagesLoaded, setPagesLoaded] = useState(1);
-  const [hasMore, setHasMore] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-
-  const pageQuery = useQuery({
+  // CF-01: a single infinite query owns the whole feed. Every page uses the
+  // same deterministic `created_at DESC, id DESC` ordering and offset
+  // pagination, and TanStack Query holds the page state — so an
+  // `invalidateQueries({ queryKey: ["notifications"] })` from markAllAsRead /
+  // dismissNotification / Realtime refetches ALL loaded pages, not just page 0.
+  const infiniteQuery = useInfiniteQuery({
     queryKey: ["notifications", userId, userEmail, unreadOnly],
-    queryFn: async () => {
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) => {
+      const offset = pageParam;
       // Query by both UUID and email to catch legacy + new notifications
       const orFilter = userEmail
         ? `user_id.eq.${userId},user_id.eq.${userEmail}`
         : `user_id.eq.${userId}`;
-      let query = supabase
-        .from("notifications")
-        .select("*")
-        .or(orFilter)
-        .eq("is_dismissed", false)
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: false })
-        .range(0, NOTIFICATIONS_PAGE_SIZE - 1);
-
-      if (unreadOnly) {
-        query = query.eq("is_read", false);
-      }
-
-      const { data, error } = await query;
-
-      if (error) throw error;
-
-      return data as Notification[];
-    },
-    enabled: !!userId,
-    refetchInterval: isRealtimeConnected ? false : 30000,
-  });
-
-  const firstPage = useMemo(() => pageQuery.data ?? [], [pageQuery.data]);
-
-  // Reset accumulated pages when the feed identity changes so a new user /
-  // filter never inherits another feed's older pages.
-  useEffect(() => {
-    setOlderPages([]);
-    setPagesLoaded(1);
-    setHasMore(true);
-    setLoadingMore(false);
-  }, [userId, userEmail, unreadOnly]);
-
-  // Deduplicate by `id`: the freshly refetched first page always wins, so a
-  // realtime refresh never produces duplicate notification IDs while the
-  // previously loaded older pages (the loaded page count) are preserved.
-  const dedupedOlderPages = useMemo(() => {
-    const seen = new Set(firstPage.map((n) => n.id));
-    const out: Notification[] = [];
-    for (const notification of olderPages) {
-      if (seen.has(notification.id)) continue;
-      seen.add(notification.id);
-      out.push(notification);
-    }
-    return out;
-  }, [firstPage, olderPages]);
-
-  // A short first page means the whole feed fits on one page — no point
-  // offering "Load more".
-  useEffect(() => {
-    if (firstPage.length > 0 && firstPage.length < NOTIFICATIONS_PAGE_SIZE) {
-      setHasMore(false);
-    }
-  }, [firstPage]);
-
-  const loadMoreNotifications = useCallback(async () => {
-    if (!userId || loadingMore || !hasMore) return;
-    setLoadingMore(true);
-    try {
-      const orFilter = userEmail
-        ? `user_id.eq.${userId},user_id.eq.${userEmail}`
-        : `user_id.eq.${userId}`;
-      const offset = pagesLoaded * NOTIFICATIONS_PAGE_SIZE;
       let query = supabase
         .from("notifications")
         .select("*")
@@ -222,33 +160,46 @@ export const useNotifications = (userId: string, unreadOnly = false, userEmail?:
       const { data, error } = await query;
       if (error) throw error;
 
-      const rows = (data ?? []) as Notification[];
-      setOlderPages((prev) => {
-        const seen = new Set(
-          [...firstPage.map((n) => n.id), ...prev.map((n) => n.id)],
-        );
-        const fresh = rows.filter((n) => !seen.has(n.id));
-        return [...prev, ...fresh];
-      });
-      setPagesLoaded((page) => page + 1);
-      if (rows.length < NOTIFICATIONS_PAGE_SIZE) {
-        setHasMore(false);
-      }
-    } finally {
-      setLoadingMore(false);
-    }
-  }, [userId, userEmail, unreadOnly, loadingMore, hasMore, pagesLoaded, firstPage]);
+      return data as Notification[];
+    },
+    getNextPageParam: (lastPage, allPages) =>
+      lastPage.length < NOTIFICATIONS_PAGE_SIZE
+        ? undefined
+        : allPages.length * NOTIFICATIONS_PAGE_SIZE,
+    enabled: !!userId,
+    refetchInterval: isRealtimeConnected ? false : 30000,
+  });
 
-  const data = useMemo(
-    () => [...firstPage, ...dedupedOlderPages],
-    [firstPage, dedupedOlderPages],
-  );
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = infiniteQuery;
+
+  // Flatten & deduplicate pages by `id`: a realtime refetch re-runs page 0 and
+  // can shift rows across page boundaries, so the earliest (freshest) page
+  // always wins and no notification ID ever appears twice.
+  const data = useMemo(() => {
+    const pages = infiniteQuery.data?.pages ?? [];
+    const seen = new Set<string>();
+    const out: Notification[] = [];
+    for (const page of pages) {
+      for (const notification of page) {
+        if (seen.has(notification.id)) continue;
+        seen.add(notification.id);
+        out.push(notification);
+      }
+    }
+    return out;
+  }, [infiniteQuery.data]);
+
+  const loadMoreNotifications = useCallback(() => {
+    if (hasNextPage && !isFetchingNextPage) {
+      void fetchNextPage();
+    }
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   return {
-    ...pageQuery,
+    ...infiniteQuery,
     data,
-    hasMore,
-    loadingMore,
+    hasMore: Boolean(hasNextPage),
+    loadingMore: isFetchingNextPage,
     loadMoreNotifications,
   };
 };

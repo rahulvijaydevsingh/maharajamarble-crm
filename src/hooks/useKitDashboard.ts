@@ -48,12 +48,16 @@ const ENTITY_TABLES: Array<{
 /**
  * Effective due date (YYYY-MM-DD calendar day) of a touch. Snoozed touches are
  * due when their snooze ends, not on the original schedule: use
- * `snoozed_until` when present, falling back to `scheduled_date`. Date-only
- * strings are already calendar days; full timestamps are converted to their
- * IST (Asia/Kolkata) calendar date via getIstDateString().
+ * `snoozed_until` ONLY while the touch is actually snoozed, falling back to
+ * `scheduled_date`. A stale `snoozed_until` on a pending touch must never
+ * override the real schedule. Date-only strings are already calendar days;
+ * full timestamps are converted to their IST (Asia/Kolkata) calendar date via
+ * getIstDateString().
  */
 function getTouchEffectiveDueDate(touch: KitTouch): string | null {
-  const raw = (touch.snoozed_until ?? '').trim() || (touch.scheduled_date ?? '').trim();
+  const raw =
+    (touch.status === 'snoozed' ? (touch.snoozed_until ?? '').trim() : '') ||
+    (touch.scheduled_date ?? '').trim();
   if (!raw) return null;
 
   const dateOnlyMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
@@ -88,7 +92,10 @@ export function useKitDashboard(assignedTo?: string) {
             `,
             )
             .in('status', ['pending', 'snoozed'])
-            .eq('kit_subscriptions.status', 'active')
+            // Filter by the embed alias, not the raw table name: the select
+            // renames `kit_subscriptions!inner(...)` to `subscription`, so
+            // PostgREST rejects `kit_subscriptions.status` (PGRST108).
+            .eq('subscription.status', 'active')
             .order('scheduled_date', { ascending: true })
             .order('id', { ascending: true })
             .range(from, to);
