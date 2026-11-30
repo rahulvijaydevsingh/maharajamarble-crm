@@ -83,7 +83,7 @@ export function Header() {
         window.removeEventListener("popstate", handlePopState);
       };
     }
-  }, [mobileSearchOpen]);
+  }, [mobileSearchOpen, setSearchOpen, setSearchQuery]);
 
   const handleSearchKeyDown = (e: React.KeyboardEvent) => {
     if (!searchOpen || searchResults.length === 0) return;
