@@ -478,8 +478,8 @@ export function TaskDetailView({
           <VisuallyHidden>
             <DialogTitle>{task?.title || "Task Details"}</DialogTitle>
           </VisuallyHidden>
-          <div className="flex items-start justify-between gap-4 px-6 py-4 border-b">
-            <div className="min-w-0">
+          <div className="flex flex-wrap items-start gap-x-4 gap-y-3 px-6 py-4 border-b">
+            <div className="min-w-0 flex-1">
               <h2 className="text-xl font-semibold truncate">
                 {task?.title || (loading ? "Loading…" : "Task")}
               </h2>
@@ -492,102 +492,9 @@ export function TaskDetailView({
                 </div>
               )}
 
-              {task && (
-                <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                  <span className="text-muted-foreground">Related:</span>
-                  {task.lead_id ? (
-                    <>
-                      <Button
-                        type="button"
-                        variant="link"
-                        className="h-auto p-0"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void openLeadDetailById(task.lead_id!);
-                        }}
-                      >
-                        {task.lead?.name || leads.find(l => l.id === task.lead_id)?.name || 'View Lead'}
-                      </Button>
-                      <span className="text-muted-foreground">•</span>
-                      <PhoneLink
-                        phone={task.lead?.phone || leads.find(l => l.id === task.lead_id)?.phone || null}
-                        onClick={(e) => e.stopPropagation()}
-                        log={{
-                          relatedEntityType: "lead",
-                          relatedEntityId: task.lead_id!,
-                        }}
-                      />
-                      {task.related_entity_type === 'professional' && task.related_entity_id && (
-                        <>
-                          <span className="text-muted-foreground">• Professional:</span>
-                          {(() => {
-                            const linkedProfessional = professionals.find((p) => p.id === task.related_entity_id);
-                            const professionalTypeLabel = linkedProfessional?.professional_type
-                              ? getOptionLabel('professionals', 'professional_type', linkedProfessional.professional_type)
-                              : null;
-
-                            return (
-                              <>
-                                <Button
-                                  type="button"
-                                  variant="link"
-                                  className="h-auto p-0 text-primary hover:text-primary font-medium"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    const relatedEntityId = task.related_entity_id;
-                                    if (!relatedEntityId) return;
-                                    void openProfessionalDetailById(relatedEntityId);
-                                  }}
-                                >
-                                  {linkedProfessional?.name || 'View Professional'}
-                                </Button>
-                                {professionalTypeLabel && (
-                                  <Badge variant="outline" className="text-[10px] px-2 py-0 h-5">
-                                    {professionalTypeLabel}
-                                  </Badge>
-                                )}
-                              </>
-                            );
-                          })()}
-                        </>
-                      )}
-                    </>
-                  ) : related ? (
-                    <>
-                      <Button
-                        type="button"
-                        variant="link"
-                        className="h-auto p-0"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenRelated();
-                        }}
-                      >
-                        {related.name}
-                      </Button>
-                      {related.type === 'professional' && related.professional_type && (
-                        <Badge variant="outline" className="text-[10px] px-2 py-0 h-5">
-                          {getOptionLabel('professionals', 'professional_type', related.professional_type)}
-                        </Badge>
-                      )}
-                      <span className="text-muted-foreground">•</span>
-                      <PhoneLink
-                        phone={related.phone}
-                        onClick={(e) => e.stopPropagation()}
-                        log={{
-                          relatedEntityType: related.type,
-                          relatedEntityId: related.id,
-                        }}
-                      />
-                    </>
-                  ) : (
-                    <span className="text-muted-foreground">—</span>
-                  )}
-                </div>
-              )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
               <Button
                 variant="outline"
                 size="sm"
@@ -630,6 +537,101 @@ export function TaskDetailView({
                 <X className="h-4 w-4" />
               </Button>
             </div>
+
+            {task && (
+              <div className="flex basis-full flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                <span className="text-muted-foreground">Related:</span>
+                {task.lead_id ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="link"
+                      className="h-auto p-0"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void openLeadDetailById(task.lead_id!);
+                      }}
+                    >
+                      {task.lead?.name || leads.find(l => l.id === task.lead_id)?.name || 'View Lead'}
+                    </Button>
+                    <span className="text-muted-foreground">•</span>
+                    <PhoneLink
+                      phone={task.lead?.phone || leads.find(l => l.id === task.lead_id)?.phone || null}
+                      onClick={(e) => e.stopPropagation()}
+                      log={{
+                        relatedEntityType: "lead",
+                        relatedEntityId: task.lead_id!,
+                      }}
+                    />
+                    {task.related_entity_type === 'professional' && task.related_entity_id && (
+                      <>
+                        <span className="text-muted-foreground">•</span>
+                        {(() => {
+                          const linkedProfessional = professionals.find((p) => p.id === task.related_entity_id);
+                          const professionalTypeLabel = linkedProfessional?.professional_type
+                            ? getOptionLabel('professionals', 'professional_type', linkedProfessional.professional_type)
+                            : null;
+
+                          return (
+                            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                              <span className="text-muted-foreground">Professional:</span>
+                              <Button
+                                type="button"
+                                variant="link"
+                                className="h-auto p-0 text-primary hover:text-primary font-medium"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const relatedEntityId = task.related_entity_id;
+                                  if (!relatedEntityId) return;
+                                  void openProfessionalDetailById(relatedEntityId);
+                                }}
+                              >
+                                {linkedProfessional?.name || 'View Professional'}
+                              </Button>
+                              {professionalTypeLabel && (
+                                <Badge variant="outline" className="h-5 px-2 py-0 text-[10px]">
+                                  {professionalTypeLabel}
+                                </Badge>
+                              )}
+                            </span>
+                          );
+                        })()}
+                      </>
+                    )}
+                  </>
+                ) : related ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="link"
+                      className="h-auto p-0"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenRelated();
+                      }}
+                    >
+                      {related.name}
+                    </Button>
+                    {related.type === 'professional' && related.professional_type && (
+                      <Badge variant="outline" className="text-[10px] px-2 py-0 h-5">
+                        {getOptionLabel('professionals', 'professional_type', related.professional_type)}
+                      </Badge>
+                    )}
+                    <span className="text-muted-foreground">•</span>
+                    <PhoneLink
+                      phone={related.phone}
+                      onClick={(e) => e.stopPropagation()}
+                      log={{
+                        relatedEntityType: related.type,
+                        relatedEntityId: related.id,
+                      }}
+                    />
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">—</span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto p-6">
