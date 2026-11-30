@@ -85,6 +85,7 @@ export interface Task {
     name: string;
     phone: string;
     site_plus_code?: string | null;
+    site_location?: string | null;
     status?: string | null;
   } | null;
   // Computed fields
@@ -374,7 +375,7 @@ function useTasksStore() {
           .from("tasks")
           .select(`
           *,
-          lead:leads(id, name, phone, site_plus_code, status)
+          lead:leads(id, name, phone, site_plus_code, site_location, status)
         `)
           .order("due_date", { ascending: true })
           .order("id", { ascending: true })
@@ -1059,7 +1060,7 @@ function useTasksStore() {
         p_due_time: newDueTime,
         p_hours_added: hoursToAdd,
         p_user_id: user?.id || null,
-        p_user_name: profile?.full_name || user?.email?.split("@")[0] || "System",
+        p_user_name: profile?.full_name?.trim() || "System",
         p_lead_id: task.lead_id || null,
         p_related_entity_type: task.related_entity_type || null,
         p_related_entity_id: task.related_entity_id || null,

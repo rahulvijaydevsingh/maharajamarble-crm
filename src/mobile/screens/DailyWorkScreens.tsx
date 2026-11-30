@@ -13,8 +13,8 @@
  *  - task types and configured completion outcomes come from the live Control Panel;
  *    completion outcomes fall back to the shared six-option constant while the
  *    configured field has no active values, and `KIT*` task types are excluded,
- *  - task reschedules use `useTasks().updateTask()`, whose canonical reminder
- *    mirror DELETEs and INSERTs one task-scoped row with `is_dismissed=false`.
+ *  - task reschedules use `useTasks().updateTask()`; the Postgres task trigger
+ *    owns the task-scoped reminder lifecycle and updates only auto-synced rows.
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -49,7 +49,7 @@ import { useCustomers } from '@/hooks/useCustomers';
 import { useLeads } from '@/hooks/useLeads';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useProfessionals } from '@/hooks/useProfessionals';
-import { useReminders, type Reminder } from '@/hooks/useReminders';
+import type { Reminder } from '@/hooks/useReminders';
 import {
   computeSnoozeUntil,
   getEffectiveReminderTriggerMs,
@@ -57,6 +57,16 @@ import {
 import { resolveReminderTarget } from '@/mobile/lib/mobileNotifications';
 import { useSystemSettings } from '@/hooks/useSystemSettings';
 import { useTasks } from '@/hooks/useTasks';
+import { useWhatsAppSettings } from '@/hooks/useWhatsAppSettings';
+import { useWhatsAppSession } from '@/hooks/useWhatsAppSession';
+import { SendWhatsAppDialog } from '@/components/whatsapp/SendWhatsAppDialog';
+import { SnoozeMenu } from '@/components/tasks/form/SnoozeMenu';
+import { isTerminalTaskStatus } from '@/lib/taskTerminal';
+import {
+  buildNativeWhatsAppUrl,
+  resolveMobileWhatsAppMode,
+  resolveTaskDirectionsUrl,
+} from '@/mobile/lib/taskQuickActions';
 import { useActiveStaffOptions } from '@/hooks/useActiveStaff';
 
 import { normalizePhone10 } from '@/lib/phone';
@@ -156,9 +166,25 @@ interface TaskEntityInfo {
   plusCode: string | null;
   /** The specific role shown on the entity badge ("Architect", "Homeowner"…). */
   role: string;
+  whatsappOptOut: boolean;
+  whatsappOptOutKnown: boolean;
 }
 
 type OptionLabelFn = (moduleName: string, fieldName: string, value: string) => string;
+
+function getWhatsAppOptOutState(value: unknown): {
+  whatsappOptOut: boolean;
+  whatsappOptOutKnown: boolean;
+} {
+  if (!value || typeof value !== 'object') {
+    return { whatsappOptOut: false, whatsappOptOutKnown: false };
+  }
+  const flag = (value as { whatsapp_opt_out?: unknown }).whatsapp_opt_out;
+  return {
+    whatsappOptOut: flag === true,
+    whatsappOptOutKnown: typeof flag === 'boolean',
+  };
+}
 
 const TASK_STATUS_COMPLETED = 'Completed';
 const TASK_STATUS_CANCELLED = 'Cancelled';
@@ -302,10 +328,52 @@ function resolveTaskEntity(
   professionalCandidates: ProfessionalLeadCandidate[],
   getOptionLabel: OptionLabelFn,
 ): TaskEntityInfo {
-  // A task that points at a lead is a lead task even when the joined lead
-  // snapshot is missing — the snapshot is only a convenience.
-  if (task.lead_id) {
-    const liveLead = leads.get(task.lead_id) ?? null;
+  const relatedType = (task.related_entity_type ?? '').trim().toLowerCase();
+  const relatedId = task.related_entity_id ?? null;
+
+  // Converted Customer/Professional tasks can retain their original lead_id.
+  // Prefer the explicit current related entity and use that lead only as a
+  // fallback for directions or a genuinely lead-linked task.
+  const customerId = relatedType === 'customer' ? relatedId : task.customer_id;
+  if (customerId) {
+    const customer = customers.get(customerId) ?? null;
+    const phone = customer?.phone ?? '';
+    return {
+      entityType: 'customer',
+      entityId: customerId,
+      name: customer?.name || task.customer?.full_name || 'Customer',
+      phone,
+      phone10: normalizePhone10(phone),
+      location: customer?.address ?? task.customer?.address ?? null,
+      plusCode: customer?.site_plus_code ?? null,
+      role: customer?.profession?.trim() || customer?.customer_type?.trim() || 'Customer',
+      ...getWhatsAppOptOutState(customer),
+    };
+  }
+
+  const professionalId = relatedType === 'professional' ? relatedId : task.professional_id;
+  if (professionalId) {
+    const professional = professionals.get(professionalId) ?? null;
+    const phone = professional?.phone ?? '';
+    const type = professional?.professional_type ?? task.professional?.professional_type ?? '';
+    return {
+      entityType: 'professional',
+      entityId: professionalId,
+      name: professional?.name || task.professional?.full_name || 'Professional',
+      phone,
+      phone10: normalizePhone10(phone),
+      location: professional?.address ?? task.professional?.office_location ?? null,
+      plusCode: professional?.site_plus_code ?? null,
+      role: type
+        ? getOptionLabel('professionals', 'professional_type', type) || type
+        : 'Professional',
+      ...getWhatsAppOptOutState(professional),
+    };
+  }
+
+  const leadId = relatedType === 'lead' ? relatedId : task.lead_id;
+  if (leadId) {
+    const liveLead = leads.get(leadId) ?? null;
     const designation = liveLead?.designation ?? task.lead?.designation ?? '';
     const phone = liveLead?.phone ?? task.lead?.phone ?? '';
     const professional = resolveLeadProfessional(
@@ -314,61 +382,35 @@ function resolveTaskEntity(
       professionalCandidates,
       professionals,
     );
+    const linkedLeadSnapshot = task.lead as
+      | (NonNullable<CrmTask['lead']> & { site_plus_code?: string | null })
+      | null
+      | undefined;
 
     return {
       entityType: 'lead',
-      entityId: task.lead_id,
+      entityId: leadId,
       name: liveLead?.name || task.lead?.full_name || 'Lead',
       phone,
       phone10: normalizePhone10(phone),
-      location: liveLead?.site_location ?? task.lead?.site_location ?? null,
-      plusCode: liveLead?.site_plus_code ?? null,
+      location: liveLead?.site_location ?? linkedLeadSnapshot?.site_location ?? null,
+      plusCode: liveLead?.site_plus_code ?? linkedLeadSnapshot?.site_plus_code ?? null,
       role: roleForLead(designation, professional, getOptionLabel),
-    };
-  }
-
-  if (task.customer_id) {
-    const customer = customers.get(task.customer_id) ?? null;
-    const phone = customer?.phone ?? '';
-    return {
-      entityType: 'customer',
-      entityId: task.customer_id,
-      name: customer?.name || 'Customer',
-      phone,
-      phone10: normalizePhone10(phone),
-      location: customer?.address ?? null,
-      plusCode: customer?.site_plus_code ?? null,
-      role: customer?.profession?.trim() || customer?.customer_type?.trim() || 'Customer',
-    };
-  }
-
-  if (task.professional_id) {
-    const professional = professionals.get(task.professional_id) ?? null;
-    const phone = professional?.phone ?? '';
-    const type = professional?.professional_type ?? '';
-    return {
-      entityType: 'professional',
-      entityId: task.professional_id,
-      name: professional?.name || 'Professional',
-      phone,
-      phone10: normalizePhone10(phone),
-      location: professional?.address ?? null,
-      plusCode: professional?.site_plus_code ?? null,
-      role: type
-        ? getOptionLabel('professionals', 'professional_type', type) || type
-        : 'Professional',
+      ...getWhatsAppOptOutState(liveLead ?? task.lead),
     };
   }
 
   return {
     entityType: 'lead',
-    entityId: task.lead_id ?? '',
+    entityId: '',
     name: 'Unassigned Task',
     phone: '',
     phone10: null,
     location: null,
     plusCode: null,
     role: 'Follow-up',
+    whatsappOptOut: false,
+    whatsappOptOutKnown: false,
   };
 }
 
@@ -1451,12 +1493,14 @@ export const TaskDetailSheet: React.FC<{
   onBeginCall?: (target: MobileCallTarget) => void;
   onTaskClosed?: (taskId: string) => void;
 }> = ({ open, taskId, onClose, onNavigate, onOpenCallOutcome, onOpenCompletionSheet, onBeginCall, onTaskClosed }) => {
-  const { tasks, updateTask, createNextRecurringInstance } = useTasks();
+  const { tasks, updateTask, createNextRecurringInstance, snoozeTask } = useTasks();
+  const {
+    settings: whatsappSettings,
+    slotStatus: whatsappSlotStatus,
+    isGatewayOnline,
+  } = useWhatsAppSettings();
+  const { sessionsBySlot } = useWhatsAppSession();
   const { defaultRemindersEnabled } = useSystemSettings();
-  const { dismissReminder, reminders } = useReminders(
-    taskId ? 'task' : undefined,
-    taskId ?? undefined,
-  );
   const { profile, user } = useAuth();
   const { hasPermission } = usePermissions();
   const { logActivity } = useLogActivity();
@@ -1470,6 +1514,7 @@ export const TaskDetailSheet: React.FC<{
   const [busy, setBusy] = useState(false);
   /** The last failure of a sheet action — shown inline, the sheet stays open. */
   const [actionError, setActionError] = useState<string | null>(null);
+  const [waDialogOpen, setWaDialogOpen] = useState(false);
   /** Writing a task needs `tasks.edit` — a read-only role gets no CTAs. */
   const canEditTasks = hasPermission('tasks.edit');
 
@@ -1495,9 +1540,92 @@ export const TaskDetailSheet: React.FC<{
     setActionError(null);
   }, [open, task]);
 
+  useEffect(() => {
+    setWaDialogOpen(false);
+  }, [open, taskId]);
+
   if (!open || !task) return null;
 
   const entity = resolveEntity(task);
+  const directionsUrl = resolveTaskDirectionsUrl({
+    primaryEntity: {
+      site_plus_code: entity.plusCode,
+      plus_code: entity.plusCode,
+      site_location: entity.location,
+      address: entity.location,
+    },
+    linkedLead: liveTask?.lead
+      ? {
+          site_plus_code: liveTask.lead.site_plus_code ?? null,
+          site_location: liveTask.lead.site_location ?? null,
+        }
+      : null,
+  });
+  const whatsappSessions = Object.values(sessionsBySlot);
+  const whatsappSlotSummaries = Object.values(
+    (whatsappSlotStatus?.slots ?? {}) as Record<string, { paused?: boolean; status?: string }>,
+  );
+  const isWhatsAppSafetyPaused =
+    whatsappSessions.some((session) => session?.paused === true || session?.status === 'paused_safety') ||
+    whatsappSlotSummaries.some((slot) => slot.paused === true || slot.status === 'paused_safety');
+  const hasUsableWhatsAppSlot = whatsappSessions.some(
+    (session) =>
+      session?.status === 'connected' &&
+      session.paused !== true &&
+      session.can_send !== false,
+  );
+  const callTarget: MobileCallTarget = {
+    entityType: entity.entityType,
+    entityId: entity.entityId,
+    entityName: entity.name,
+    phone: entity.phone,
+    taskId: task.id,
+  };
+  const handleMobileCall = () => {
+    if (!entity.phone10) return;
+    if (onBeginCall) {
+      onBeginCall(callTarget);
+    } else {
+      onOpenCallOutcome(callTarget);
+    }
+  };
+  const handleMobileWhatsApp = () => {
+    if (!entity.phone10) return;
+    if (!entity.whatsappOptOutKnown) {
+      toast({
+        title: 'WhatsApp opt-out status cannot be verified',
+        description: 'This contact cannot be messaged until its opt-out status is available.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
+    const mode = resolveMobileWhatsAppMode({
+      phone: entity.phone,
+      optedOut: entity.whatsappOptOut,
+      moduleEnabled: whatsappSettings?.module_enabled === true,
+      killSwitch: whatsappSettings?.kill_switch === true,
+      isGatewayOnline,
+      isSafetyPaused: isWhatsAppSafetyPaused,
+      hasUsableConnectedSlot: hasUsableWhatsAppSlot,
+    });
+
+    if (mode === 'crm_dialog') {
+      setWaDialogOpen(true);
+      return;
+    }
+    if (mode === 'native_fallback') {
+      const nativeUrl = buildNativeWhatsAppUrl(entity.phone);
+      if (nativeUrl) window.location.assign(nativeUrl);
+      return;
+    }
+    if (mode === 'opted_out') {
+      toast({
+        title: 'This contact has opted out of WhatsApp messages.',
+        variant: 'destructive',
+      });
+    }
+  };
   const urgency = getTaskUrgency(task);
   const typeLabel = taskTypeLabel(task.task_type, control.typeLabelMap);
   const staffName = requireSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null);
@@ -1506,8 +1634,6 @@ export const TaskDetailSheet: React.FC<{
   const taskActionDeps: TaskActionDeps = {
     updateTask,
     createNextRecurringInstance,
-    dismissReminder,
-    reminders,
     onError: (message: string) => setActionError(message),
   };
 
@@ -1593,8 +1719,7 @@ export const TaskDetailSheet: React.FC<{
         return;
       }
 
-      // useTasks.updateTask owns the canonical task-scoped reminder mirror:
-      // it DELETEs old rows and INSERTs one new row with is_dismissed=false.
+      // The Postgres task trigger owns the task-scoped reminder lifecycle.
       await updateTask(task.id, updates);
       await recordReschedule(liveTask.due_date ?? null, dateStr);
       onClose();
@@ -1663,6 +1788,7 @@ export const TaskDetailSheet: React.FC<{
   };
 
   return (
+    <>
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50">
       <div
         role="dialog"
@@ -1748,6 +1874,67 @@ export const TaskDetailSheet: React.FC<{
               {task.assigned_to || 'Unassigned'}
             </span>
           </div>
+        </div>
+
+        <div className="grid grid-cols-4 gap-2" aria-label="Task quick actions">
+          <a
+            href={entity.phone10 ? buildTelUrl(entity.phone10) : undefined}
+            aria-disabled={!entity.phone10}
+            tabIndex={entity.phone10 ? 0 : -1}
+            onClick={(event) => {
+              if (!entity.phone10) {
+                event.preventDefault();
+                return;
+              }
+              handleMobileCall();
+            }}
+            className={entity.phone10
+              ? "min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#EEF2F6] text-[#1A1A2E] flex flex-col items-center justify-center gap-0.5 hover:bg-[#E2E8F0] active:scale-[0.98] transition-transform"
+              : "min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#F3F4F6] text-[#8A8A94] flex flex-col items-center justify-center gap-0.5 cursor-not-allowed"}
+          >
+            <Phone className="w-4 h-4 shrink-0" />
+            <span className="font-utility text-[11px] font-semibold whitespace-nowrap">Call</span>
+          </a>
+
+          <button
+            type="button"
+            disabled={!entity.phone10}
+            onClick={handleMobileWhatsApp}
+            className="min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#ECFDF5] text-[#059669] flex flex-col items-center justify-center gap-0.5 hover:bg-[#D1FAE5] active:scale-[0.98] transition-transform disabled:opacity-45 disabled:cursor-not-allowed"
+            aria-label="Open WhatsApp"
+          >
+            <MessageCircle className="w-4 h-4 shrink-0" />
+            <span className="font-utility text-[11px] font-semibold whitespace-nowrap">WA</span>
+          </button>
+
+          <a
+            href={directionsUrl ?? undefined}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Open Directions"
+            aria-disabled={!directionsUrl}
+            tabIndex={directionsUrl ? 0 : -1}
+            onClick={(event) => {
+              if (!directionsUrl) event.preventDefault();
+            }}
+            className={directionsUrl
+              ? "min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#F8F9FA] border border-[#E2E8F0] text-[#1A1A2E] flex flex-col items-center justify-center gap-0.5 hover:bg-[#EEF2F6] active:scale-[0.98] transition-transform"
+              : "min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#F8F9FA] border border-[#E2E8F0] text-[#8A8A94] flex flex-col items-center justify-center gap-0.5 cursor-not-allowed"}
+          >
+            <Navigation className="w-4 h-4 shrink-0" />
+          </a>
+
+          <SnoozeMenu
+            variant="button"
+            triggerClassName="w-full min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#1A1A2E] text-white flex flex-col items-center justify-center gap-0.5 hover:bg-[#2E3148] active:scale-[0.98] transition-transform"
+            contentClassName="z-[200]"
+            disabled={!canEditTasks || isTerminalTaskStatus(liveTask?.status)}
+            onSnooze={(hours, options) => {
+              if (!liveTask) return;
+              void snoozeTask(liveTask.id, hours, options);
+            }}
+          />
+
         </div>
 
         <button
@@ -1898,6 +2085,25 @@ export const TaskDetailSheet: React.FC<{
         </div>
       </div>
     </div>
+      {waDialogOpen && entity.whatsappOptOutKnown && !entity.whatsappOptOut ? (
+        <SendWhatsAppDialog
+          open={waDialogOpen}
+          onOpenChange={setWaDialogOpen}
+          recipientName={entity.name}
+          recipientPhone={entity.phone}
+          leadId={entity.entityType === 'lead' ? entity.entityId : undefined}
+          customerId={entity.entityType === 'customer' ? entity.entityId : undefined}
+          professionalId={entity.entityType === 'professional' ? entity.entityId : undefined}
+          sitePlusCode={entity.plusCode ?? undefined}
+          siteLocation={entity.location ?? undefined}
+          firmName={whatsappSettings?.showroom_name ?? undefined}
+          assignedTo={task.assigned_to}
+          contentClassName="z-[200]"
+          relatedEntityType={entity.entityType}
+          relatedEntityId={entity.entityId}
+        />
+      ) : null}
+    </>
   );
 };
 
@@ -1927,11 +2133,6 @@ export const CallOutcomeSheet: React.FC<{
   const staffName = requireSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null);
   const { hasPermission } = usePermissions();
   const control = useControlPanelView();
-
-  const { dismissReminder, reminders } = useReminders(
-    target?.taskId ? 'task' : undefined,
-    target?.taskId ?? undefined,
-  );
 
   /** Writing a task needs `tasks.edit` — a read-only role never writes one. */
   const canEditTasks = hasPermission('tasks.edit');
@@ -2273,8 +2474,8 @@ export const CallOutcomeSheet: React.FC<{
         steps.add('task_update');
       }
 
-      // 2 — complete or cancel the task through the shared helper, so a
-      //     recurring task rolls forward and the task's alarm is dismissed.
+      // 2 — complete or cancel the task through the shared helper. The
+      //     Postgres task trigger dismisses linked reminders transactionally.
       if (
         target.taskId &&
         canEditTasks &&
@@ -2286,8 +2487,6 @@ export const CallOutcomeSheet: React.FC<{
         const actionDeps: TaskActionDeps = {
           updateTask,
           createNextRecurringInstance,
-          dismissReminder,
-          reminders,
           onError: (message: string) => {
             actionOutcome.error = message;
           },

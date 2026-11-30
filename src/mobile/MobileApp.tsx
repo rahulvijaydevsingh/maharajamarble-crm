@@ -6,7 +6,7 @@ import { useLeads } from '@/hooks/useLeads';
 import { useCustomers } from '@/hooks/useCustomers';
 import { useProfessionals } from '@/hooks/useProfessionals';
 import { useTasks } from '@/hooks/useTasks';
-import { useReminders, type Reminder } from '@/hooks/useReminders';
+import type { Reminder } from '@/hooks/useReminders';
 import { useNotificationClearSync } from '@/hooks/useNotificationClearSync';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { useAuth } from '@/contexts/AuthContext';
@@ -86,14 +86,13 @@ import type { EntityKind, MainTab, MobileRoute, PendingTaskCompletionHandoff } f
 
 /**
  * Completes the source task only after Convert / Mark Lost has saved.
- * The task-scoped reminder hook supplies the exact reminders to dismiss.
+ * The Postgres task trigger dismisses linked reminders with the task status write.
  */
 const PendingTaskCompletionRunner: React.FC<{
   handoff: PendingTaskCompletionHandoff;
   onFinished: () => void;
 }> = ({ handoff, onFinished }) => {
   const { updateTask, createNextRecurringInstance } = useTasks();
-  const { reminders, dismissReminder, loading: remindersLoading } = useReminders('task', handoff.taskId);
   const { logActivity } = useLogActivity();
   const { profile, user } = useAuth();
   const { toast } = useToast();
@@ -101,7 +100,6 @@ const PendingTaskCompletionRunner: React.FC<{
   const staffName = requireSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null);
 
   useEffect(() => {
-    if (remindersLoading) return;
     if (startedTaskIdRef.current === handoff.taskId) return;
     startedTaskIdRef.current = handoff.taskId;
     void (async () => {
@@ -123,8 +121,6 @@ const PendingTaskCompletionRunner: React.FC<{
               updated_by: staffName,
             }),
             createNextRecurringInstance,
-            dismissReminder,
-            reminders,
           },
         );
         if (!result.ok) {
@@ -197,7 +193,7 @@ const PendingTaskCompletionRunner: React.FC<{
   }, [
     handoff.taskId, handoff.taskTitle, handoff.isRecurring, handoff.leadId, handoff.lifecycleAction,
     handoff.outcome, handoff.outcomeLabel, handoff.notes, handoff.completionStatus, handoff.attemptCount,
-    remindersLoading, updateTask, createNextRecurringInstance, dismissReminder, reminders,
+    updateTask, createNextRecurringInstance,
     logActivity, user?.id, staffName, toast, onFinished,
   ]);
   return null;

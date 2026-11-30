@@ -15,6 +15,8 @@ interface SnoozeMenuProps {
   onCustomSnooze?: () => void;
   disabled?: boolean;
   variant?: "icon" | "button";
+  triggerClassName?: string;
+  contentClassName?: string;
 }
 
 // "Tomorrow Morning" snoozes to a fixed clock time (10:00 AM the next
@@ -33,6 +35,8 @@ export function SnoozeMenu({
   onCustomSnooze,
   disabled = false,
   variant = "button",
+  triggerClassName,
+  contentClassName,
 }: SnoozeMenuProps) {
   const quickActions = SNOOZE_PRESETS.filter((p) =>
     ["later_today", "tomorrow", "2_days", "4_days_task_time", "next_week"].includes(p.value)
@@ -49,13 +53,30 @@ export function SnoozeMenu({
             <Clock className="h-4 w-4" />
           </Button>
         ) : (
-          <Button variant="outline" size="sm" disabled={disabled}>
-            <Clock className="h-4 w-4 mr-2" />
-            Snooze
+          <Button
+            variant={triggerClassName ? "ghost" : "outline"}
+            size="sm"
+            className={triggerClassName}
+            disabled={disabled}
+          >
+            {triggerClassName ? (
+              <>
+                <Clock className="w-4 h-4 shrink-0 text-[#C9A84C]" />
+                <span className="font-utility text-[11px] font-semibold whitespace-nowrap">Snooze</span>
+              </>
+            ) : (
+              <>
+                <Clock className="h-4 w-4 mr-2" />
+                Snooze
+              </>
+            )}
           </Button>
         )}
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48 z-[130]">
+      <DropdownMenuContent
+        align="end"
+        className={contentClassName ? `w-48 ${contentClassName}` : "w-48 z-[130]"}
+      >
         {quickActions.map((preset) => (
           <DropdownMenuItem
             key={preset.value}

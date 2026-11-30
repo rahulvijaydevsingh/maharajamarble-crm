@@ -201,6 +201,7 @@ export interface CrmTask {
     full_name: string;
     phone: string;
     site_location?: string | null;
+    site_plus_code?: string | null;
     designation?: string | null;
     status?: string | null;
   } | null;

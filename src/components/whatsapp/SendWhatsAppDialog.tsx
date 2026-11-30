@@ -54,6 +54,7 @@ interface SendWhatsAppDialogProps {
   validUntil?: string;
   relatedEntityType?: string;
   relatedEntityId?: string;
+  contentClassName?: string;
 }
 
 const placeholders = [
@@ -89,6 +90,7 @@ export function SendWhatsAppDialog({
   validUntil,
   relatedEntityType,
   relatedEntityId,
+  contentClassName,
 }: SendWhatsAppDialogProps) {
   const [slot, setSlot] = useState<"main" | "personal">("main");
   const [message, setMessage] = useState(defaultMessage);
@@ -309,7 +311,11 @@ export function SendWhatsAppDialog({
         }
       }}
     >
-      <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
+      <DialogContent
+        className={contentClassName
+          ? `sm:max-w-xl max-h-[90vh] overflow-y-auto ${contentClassName}`
+          : "sm:max-w-xl max-h-[90vh] overflow-y-auto"}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MessageCircle className="h-5 w-5 text-green-600" />
