@@ -79,7 +79,7 @@ const CalendarPage = () => {
     filters,
     setFilters,
     refetch,
-  } = useCalendarEvents();
+  } = useCalendarEvents(staffMembers);
 
   const staffList = staffMembers.map((s) => ({
     id: s.id,
