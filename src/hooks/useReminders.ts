@@ -40,7 +40,7 @@ export interface ReminderInsert {
   assigned_to: string;
 }
 
-export function useReminders(entityType?: string, entityId?: string, assignedTo?: string) {
+export function useReminders(entityType?: string, entityId?: string, assignedTo?: string | string[]) {
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
   const { toast } = useToast();
@@ -71,6 +71,12 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
       }
 
       query = query.order("reminder_datetime", { ascending: true });
+      if (Array.isArray(assignedTo)) {
+        return query.in(
+          "assigned_to",
+          assignedTo.length > 0 ? assignedTo : ["__no_matching_staff_alias__"],
+        );
+      }
       return assignedTo ? query.eq("assigned_to", assignedTo) : query;
     };
 

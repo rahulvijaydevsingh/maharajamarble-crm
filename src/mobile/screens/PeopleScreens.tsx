@@ -82,10 +82,11 @@ import { resolveEntityProfileTab } from '@/mobile/lib/entityProfileTaskRouting';
 
 import { supabase } from '@/integrations/supabase/client';
 import { normalizePhone10 } from '@/lib/phone';
+import { isEntityTypeMatch } from '@/lib/entityType';
 import { getLeadConversionAction, isLeadConverted } from '@/lib/leadConversionEligibility';
 import type { LeadConversionState } from '@/lib/leadConversionEligibility';
 import { getProfessionalLeadRoleBadges } from '@/lib/professionalLeadAssociations';
-import { resolveProfessionalForProfessionalLead } from '@/lib/professionalResolver';
+import { isProfessionalDesignation, normalizePhone, resolveProfessionalForProfessionalLead } from '@/lib/professionalResolver';
 import { extractReferredBy } from '@/lib/referredBy';
 
 import { EntityBadge, StatusBadge, SubHeader } from '@/mobile/shell/MobileShell';
@@ -634,6 +635,7 @@ export const EntityProfilePage: React.FC<{
       contact_designation: string | null;
     }>
   >([]);
+  const [primaryProfessionalId, setPrimaryProfessionalId] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -760,6 +762,83 @@ export const EntityProfilePage: React.FC<{
             humanizeToken(professional?.professional_type),
         );
 
+  /* --- lead task identity guard ----------------------------------------- */
+
+  useEffect(() => {
+    let cancelled = false;
+    setPrimaryProfessionalId(null);
+
+    if (entityType !== 'lead' || !lead) return undefined;
+
+    const linkedProfessionalId = lead.professional_id ?? null;
+    const resolvePrimaryProfessional = async () => {
+      // Mirror desktop LeadTasksTab: without an explicit professional_id,
+      // the lead itself must be a professional designation before any
+      // junction/origin lookup is allowed. This prevents homeowner task leaks.
+      if (!linkedProfessionalId && !isProfessionalDesignation(lead.designation)) {
+        if (!cancelled) setPrimaryProfessionalId(null);
+        return;
+      }
+
+      if (linkedProfessionalId) {
+        if (!cancelled) setPrimaryProfessionalId(linkedProfessionalId);
+        return;
+      }
+
+      const { data: primaryLink, error: linkError } = await supabase
+        .from('lead_professionals')
+        .select('professional_id')
+        .eq('lead_id', lead.id)
+        .eq('is_primary_contact', true)
+        .limit(1)
+        .maybeSingle();
+
+      if (linkError) {
+        console.warn('[mobile lead tasks] failed to resolve primary lead_professionals link', linkError);
+      } else if (primaryLink?.professional_id) {
+        if (!cancelled) setPrimaryProfessionalId(primaryLink.professional_id);
+        return;
+      }
+
+      const { data: sourceProfessionals, error: sourceError } = await supabase
+        .from('professionals')
+        .select('id, phone')
+        .eq('added_via_lead_id', lead.id);
+
+      if (sourceError) throw sourceError;
+
+      const leadPhone = normalizePhone(lead.phone);
+      const matchingProfessional =
+        (leadPhone
+          ? (sourceProfessionals || []).find((candidate) => {
+              const candidatePhone = normalizePhone(candidate.phone);
+              return candidatePhone !== '' && candidatePhone === leadPhone;
+            })
+          : undefined) ||
+        (leadPhone
+          ? professionals.find((candidate) => {
+              const candidatePhone = normalizePhone(candidate.phone);
+              return candidatePhone !== '' && candidatePhone === leadPhone;
+            })
+          : undefined) ||
+        (sourceProfessionals || [])[0];
+
+      // The origin-link match (added_via_lead_id) is sufficient on its own;
+      // otherwise a normalized phone match is also accepted. Both paths stay
+      // behind the professional-designation guard above.
+      if (!cancelled) setPrimaryProfessionalId(matchingProfessional?.id ?? null);
+    };
+
+    void resolvePrimaryProfessional().catch((error) => {
+      console.warn('[mobile lead tasks] failed to resolve linked professional', error);
+      if (!cancelled) setPrimaryProfessionalId(null);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [entityType, lead?.id, lead?.designation, lead?.phone, lead?.professional_id, professionals]);
+
   /* --- the lead <-> professional junction ------------------------------- */
 
   useEffect(() => {
@@ -884,18 +963,25 @@ export const EntityProfilePage: React.FC<{
     const mapped = tasks.map((task) => toMobileTask(task)).filter(isTaskActiveAndNotOrphan);
     const filteredTasks = mapped.filter((task) => {
       if (entityType === 'lead') {
-        return (
+        const leadTask =
           task.lead_id === entityId ||
-          (task.related_entity_type === 'lead' && task.related_entity_id === entityId)
-        );
+          (isEntityTypeMatch(task.related_entity_type, 'lead') && task.related_entity_id === entityId);
+        const primaryProfessionalTask =
+          !!primaryProfessionalId &&
+          isEntityTypeMatch(task.related_entity_type, 'professional') &&
+          task.related_entity_id === primaryProfessionalId;
+        return leadTask || primaryProfessionalTask;
       }
       if (entityType === 'customer') {
-        return task.related_entity_type === 'customer' && task.related_entity_id === entityId;
+        return isEntityTypeMatch(task.related_entity_type, 'customer') && task.related_entity_id === entityId;
       }
-      return task.related_entity_type === 'professional' && task.related_entity_id === entityId;
+      return isEntityTypeMatch(task.related_entity_type, 'professional') && task.related_entity_id === entityId;
     });
-    return sortTasksByUrgency(filteredTasks);
-  }, [tasks, entityType, entityId]);
+
+    const tasksById = new Map<string, CrmTask>();
+    filteredTasks.forEach((task) => tasksById.set(task.id, task));
+    return sortTasksByUrgency(Array.from(tasksById.values()));
+  }, [tasks, entityType, entityId, primaryProfessionalId]);
 
   /* --- handlers --------------------------------------------------------- */
 

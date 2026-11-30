@@ -780,7 +780,7 @@ export const TodayPage: React.FC<{
   const { leads } = useLeads();
   const { customers } = useCustomers();
   const { professionals } = useProfessionals();
-  const { profile, role } = useAuth();
+  const { user, profile, role } = useAuth();
   const { hasPermission } = usePermissions();
   const control = useControlPanelView();
   const resolveEntity = useTaskEntityResolver(control.getOptionLabel);
@@ -797,8 +797,12 @@ export const TodayPage: React.FC<{
   const mobileTasks = useMemo(() => tasks.map(toMobileTask), [tasks]);
 
   const scopedTasks = useMemo(
-    () => filterTasksByScope(mobileTasks, scope, profile?.full_name),
-    [mobileTasks, scope, profile?.full_name],
+    () => filterTasksByScope(mobileTasks, scope, {
+      id: user?.id,
+      full_name: profile?.full_name,
+      email: profile?.email || user?.email,
+    }),
+    [mobileTasks, scope, user?.id, user?.email, profile?.full_name, profile?.email],
   );
 
   const activeTasks = useMemo(
@@ -1232,7 +1236,7 @@ export const WorkPage: React.FC<{
   attendanceBanner?: React.ReactNode;
 }> = ({ initialFilter = 'today', onNavigate, onOpenCallOutcome, onOpenCompletionSheet, onBeginCall, attendanceBanner }) => {
   const { tasks } = useTasks();
-  const { profile, role } = useAuth();
+  const { user, profile, role } = useAuth();
   const { hasPermission } = usePermissions();
   const canEditTasks = hasPermission('tasks.edit');
   const control = useControlPanelView();
@@ -1257,8 +1261,12 @@ export const WorkPage: React.FC<{
   const mobileTasks = useMemo(() => tasks.map(toMobileTask), [tasks]);
 
   const scopedTasks = useMemo(
-    () => filterTasksByScope(mobileTasks, scope, profile?.full_name),
-    [mobileTasks, scope, profile?.full_name],
+    () => filterTasksByScope(mobileTasks, scope, {
+      id: user?.id,
+      full_name: profile?.full_name,
+      email: profile?.email || user?.email,
+    }),
+    [mobileTasks, scope, user?.id, user?.email, profile?.full_name, profile?.email],
   );
 
   /** The orphan-safe universe: deleted-lead orphans and cancelled tasks are out. */

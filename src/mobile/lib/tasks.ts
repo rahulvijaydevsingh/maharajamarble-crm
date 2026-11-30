@@ -15,6 +15,8 @@
 import type { CrmTask } from '@/mobile/types/crmTypes';
 import { isSameLocalDay } from '@/mobile/lib/format';
 import { isDesktopHandoffRole } from '@/mobile/lib/roleGating';
+import { isEntityTypeMatch, normalizeEntityType } from '@/lib/entityType';
+import { getStaffAliases, matchesStaffAssignment, type StaffIdentityRecord } from '@/lib/staffIdentity';
 
 export type TaskUrgency = 'overdue' | 'due_today' | 'upcoming' | 'completed' | 'cancelled';
 
@@ -164,19 +166,18 @@ export function taskTypeLabel(value?: string | null, labelMap?: Record<string, s
 export function filterTasksByScope(
   tasks: CrmTask[],
   scope: TaskScope,
-  currentUserFullName?: string | null,
+  currentUser?: StaffIdentityRecord | string | null,
+  staffMembers: StaffIdentityRecord[] = [],
 ): CrmTask[] {
   if (!Array.isArray(tasks)) return [];
   if (scope === 'team') return tasks;
 
-  const target = (currentUserFullName ?? '').trim().toLowerCase();
-  if (!target) return [];
+  const userAliases = getStaffAliases(currentUser, staffMembers);
+  if (userAliases.length === 0) return [];
 
-  return tasks.filter((task) => {
-    if (!task) return false;
-    const assignee = (task.assigned_to ?? '').trim().toLowerCase();
-    return !!assignee && assignee === target;
-  });
+  return tasks.filter((task) =>
+    !!task && matchesStaffAssignment(task.assigned_to, userAliases, staffMembers)
+  );
 }
 
 /**
@@ -198,8 +199,9 @@ export function taskEntityKind(task: CrmTask): 'lead' | 'customer' | 'profession
   if (task.lead_id) return 'lead';
   if (task.customer_id) return 'customer';
   if (task.professional_id) return 'professional';
-  if (task.related_entity_type === 'customer') return 'customer';
-  if (task.related_entity_type === 'professional') return 'professional';
-  if (task.related_entity_type === 'lead') return 'lead';
+  const relatedEntityType = normalizeEntityType(task.related_entity_type);
+  if (relatedEntityType === 'customer' || isEntityTypeMatch(task.related_entity_type, 'customer')) return 'customer';
+  if (relatedEntityType === 'professional' || isEntityTypeMatch(task.related_entity_type, 'professional')) return 'professional';
+  if (relatedEntityType === 'lead' || isEntityTypeMatch(task.related_entity_type, 'lead')) return 'lead';
   return null;
 }

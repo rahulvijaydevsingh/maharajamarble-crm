@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, createContext, useContext } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import React from "react";
+import { getEntityTypeVariants } from "@/lib/entityType";
 
 export interface PendingTaskInfo {
   id: string;
@@ -43,7 +44,7 @@ function usePendingTasksByCustomerStore() {
         .from("tasks")
         .select("id, title, due_date, due_time, assigned_to, priority, status, related_entity_id, related_entity_type")
         .in("status", ["Pending", "In Progress", "Not Started"])
-        .eq("related_entity_type", "customer");
+        .in("related_entity_type", getEntityTypeVariants("customer"));
 
       if (error) throw error;
       setTasks(data || []);

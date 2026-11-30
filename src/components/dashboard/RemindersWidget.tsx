@@ -12,12 +12,25 @@ import { useNavigate } from "react-router-dom";
 import { useTaskDetailModal } from "@/contexts/TaskDetailModalContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useActiveStaffOptions } from "@/hooks/useActiveStaff";
+import { getStaffAliases } from "@/lib/staffIdentity";
 import { cn } from "@/lib/utils";
 
 export function RemindersWidget() {
-  const { profile, isAdmin } = useAuth();
+  const { user, profile, isAdmin } = useAuth();
   const admin = isAdmin();
   const { options: staffOptions } = useActiveStaffOptions();
+  const userAliases = useMemo(
+    () => getStaffAliases({
+      id: user?.id,
+      full_name: profile?.full_name,
+      email: profile?.email || user?.email,
+    }),
+    [user?.id, user?.email, profile?.full_name, profile?.email],
+  );
+  const userAliasSet = useMemo(
+    () => new Set(userAliases.map((alias) => alias.trim().toLowerCase())),
+    [userAliases],
+  );
 
   // Admin can pick multiple staff (empty = all); non-admins are locked to self.
   const [selectedStaff, setSelectedStaff] = useState<string[]>([]);
@@ -26,24 +39,30 @@ export function RemindersWidget() {
 
   // When admin selects exactly one staff, query layer can filter directly.
   // For multi-select (>1), fetch all and post-filter in memory.
-  const effectiveAssignee = admin
+  const effectiveAssignee: string | string[] | undefined = admin
     ? selectedStaff.length === 1
       ? selectedStaff[0]
       : undefined
-    : profile?.full_name || undefined;
+    : userAliases;
 
   const { reminders, loading, dismissReminder } = useReminders(undefined, undefined, effectiveAssignee);
   const navigate = useNavigate();
   const { openTask } = useTaskDetailModal();
 
   const activeReminders = useMemo(() => {
-    let list = reminders.filter((r) => !r.is_dismissed);
-    if (admin && selectedStaff.length > 1) {
-      const set = new Set(selectedStaff);
-      list = list.filter((r) => set.has(r.assigned_to));
+    let list = reminders.filter((reminder) => !reminder.is_dismissed);
+    if (admin && selectedStaff.length > 0) {
+      const selectedAliases = new Set(selectedStaff.map((name) => name.trim().toLowerCase()));
+      list = list.filter((reminder) =>
+        selectedAliases.has((reminder.assigned_to ?? '').trim().toLowerCase())
+      );
+    } else if (!admin) {
+      list = list.filter((reminder) =>
+        userAliasSet.has((reminder.assigned_to ?? '').trim().toLowerCase())
+      );
     }
     return list;
-  }, [reminders, admin, selectedStaff]);
+  }, [reminders, admin, selectedStaff, userAliasSet]);
 
   const sortedReminders = useMemo(
     () =>

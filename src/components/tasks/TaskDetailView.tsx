@@ -8,6 +8,7 @@ import { useCustomers, Customer } from "@/hooks/useCustomers";
 import { useToast } from "@/hooks/use-toast";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
+import { normalizeEntityType } from "@/lib/entityType";
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -233,7 +234,7 @@ export function TaskDetailView({
       }
 
       if (task.related_entity_type && task.related_entity_id) {
-        const relType = task.related_entity_type as "customer" | "professional" | "lead";
+        const relType = normalizeEntityType(task.related_entity_type);
         const relId = task.related_entity_id;
 
         if (relType === "lead") {
