@@ -346,93 +346,7 @@ export const resolveToFullName = async (value: string | null | undefined): Promi
   }
 };
 
-/**
- * Mirror a task's reminder fields into the `reminders` table so the bell can fire.
- * - reminder=true & open & future fire time → upsert one row keyed by (entity_type='task', entity_id=task.id)
- * - otherwise (disabled, completed, cancelled, past) → delete any matching row(s)
- *
- * `overrides.fireAt` lets snoozeTask provide an explicit fire time and title.
- */
-const syncTaskReminder = async (
-  task: {
-    id: string;
-    title: string;
-    status?: string | null;
-    reminder?: boolean | null;
-    reminder_time?: string | null;
-    custom_reminder_at?: string | null;
-    due_date?: string | null;
-    due_time?: string | null;
-    assigned_to?: string | null;
-    created_by?: string | null;
-    lead_id?: string | null;
-    related_entity_type?: string | null;
-    related_entity_id?: string | null;
-  },
-  overrides?: { fireAt?: string; title?: string; description?: string }
-) => {
-  if (!task?.id) return;
 
-  const isClosed = task.status === 'Completed' || task.status === 'Cancelled';
-  const wantsReminder = !!task.reminder && !isClosed;
-
-  const customFireAt = task.custom_reminder_at
-    ? new Date(task.custom_reminder_at).toISOString()
-    : null;
-  const fireAt = overrides?.fireAt || (wantsReminder ? customFireAt || computeTaskReminderFireAt(task) : null);
-  const isFuture = fireAt ? new Date(fireAt).getTime() > Date.now() : false;
-
-  try {
-    if ((wantsReminder || overrides?.fireAt) && fireAt && isFuture) {
-      // Build description with linked entity name so the bell card shows context
-      let description: string | null = overrides?.description ?? null;
-      if (description == null) {
-        try {
-          if (task.lead_id) {
-            const { data: l } = await supabase.from('leads').select('name').eq('id', task.lead_id).maybeSingle();
-            if (l?.name) description = `Lead: ${l.name}`;
-          } else if (task.related_entity_type === 'lead' && task.related_entity_id) {
-            const { data: l } = await supabase.from('leads').select('name').eq('id', task.related_entity_id).maybeSingle();
-            if (l?.name) description = `Lead: ${l.name}`;
-          } else if (task.related_entity_type === 'customer' && task.related_entity_id) {
-            const { data: c } = await supabase.from('customers').select('name').eq('id', task.related_entity_id).maybeSingle();
-            if (c?.name) description = `Customer: ${c.name}`;
-          } else if (task.related_entity_type === 'professional' && task.related_entity_id) {
-            const { data: p } = await supabase.from('professionals').select('name').eq('id', task.related_entity_id).maybeSingle();
-            if (p?.name) description = `Professional: ${p.name}`;
-          }
-        } catch (_) { /* non-critical */ }
-      }
-
-      // Upsert: delete then insert is simplest given no unique constraint
-      await supabase
-        .from('reminders')
-        .delete()
-        .eq('entity_type', 'task')
-        .eq('entity_id', task.id);
-
-      await supabase.from('reminders').insert({
-        title: overrides?.title || `Reminder: ${task.title}`,
-        description,
-        reminder_datetime: fireAt,
-        entity_type: 'task',
-        entity_id: task.id,
-        is_dismissed: false,
-        is_snoozed: false,
-        assigned_to: await resolveToFullName(task.assigned_to || 'System'),
-      } as TablesInsert<'reminders'>);
-    } else {
-      // Disabled / closed / past → remove any existing
-      await supabase
-        .from('reminders')
-        .delete()
-        .eq('entity_type', 'task')
-        .eq('entity_id', task.id);
-    }
-  } catch (error) {
-    console.warn(`[syncTaskReminder] Failed for task ${task.id}:`, error);
-  }
-};
 
 function useTasksStore() {
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -726,8 +640,7 @@ function useTasksStore() {
       if (data.related_entity_type === 'customer' && data.related_entity_id) {
         void syncCustomerFollowUpDates(data.related_entity_id);
       }
-      // Mirror task reminder into reminders table so the bell can fire
-      void syncTaskReminder(data);
+      // The Postgres task trigger is the sole writer for task reminders.
 
       return data;
     } catch (error: any) {
@@ -866,8 +779,7 @@ function useTasksStore() {
       if (data.related_entity_type === 'customer' && data.related_entity_id) {
         void syncCustomerFollowUpDates(data.related_entity_id);
       }
-      // Re-mirror task reminder (handles enable/disable, due date change, completion, cancellation)
-      void syncTaskReminder(data);
+      // The Postgres task trigger is the sole writer for task reminders.
       if (updates.status === 'Completed') {
         try {
           const { data: linkedTouch } = await supabase
@@ -1191,38 +1103,7 @@ function useTasksStore() {
         console.warn("[useTasks/snoozeTask] Failed to re-arm task reminder flag:", e?.message || e);
       }
 
-      // Clean ALL prior reminders rows for this task (including dismissed/snoozed
-      // ones) so we never inherit stale state. syncTaskReminder then inserts a
-      // single fresh active row keyed to the wake time.
-      try {
-        await supabase
-          .from("reminders")
-          .delete()
-          .eq("entity_type", "task")
-          .eq("entity_id", id);
-      } catch (e: any) {
-        console.warn("[useTasks/snoozeTask] Failed to clear prior task reminders:", e?.message || e);
-      }
-
-      // Always sync reminder for any snooze duration so the bell fires
-      // at the wake time regardless of whether the snooze is short or long.
-      await syncTaskReminder(
-        {
-          id,
-          title: task.title,
-          status: 'Pending',
-          reminder: true,
-          reminder_time: '0',
-          due_date: newDueDate,
-          due_time: newDueTime,
-          assigned_to: task.assigned_to,
-          created_by: task.created_by,
-          lead_id: task.lead_id,
-          related_entity_type: task.related_entity_type,
-          related_entity_id: task.related_entity_id,
-        },
-        { fireAt: snoozedUntil.toISOString(), title: `Snoozed task: ${task.title}` }
-      );
+      // The task row update above is mirrored by the Postgres task trigger.
 
       toast({ title: "Task snoozed" });
     } catch (error: any) {
@@ -1305,14 +1186,8 @@ function useTasksStore() {
       if (taskToDelete?.related_entity_type === 'customer' && taskToDelete?.related_entity_id) {
         void syncCustomerFollowUpDates(taskToDelete.related_entity_id);
       }
-      // Remove any reminders row mirrored from this task — a soft-deleted
-      // task sitting in Recycle Bin should not keep alerting anyone.
-      void syncTaskReminder({
-        id,
-        title: taskToDelete?.title || '',
-        status: 'Cancelled',
-        reminder: false,
-      });
+      // The soft-delete trigger dismisses all task-linked reminders.
+
     } catch (error: any) {
       toast({
         title: "Error deleting task",
@@ -1377,25 +1252,8 @@ function useTasksStore() {
         // Staff activity log is non-critical — failure is acceptable
       }
 
-      // Restore the reminder too, if the task originally had one enabled.
-      // syncTaskReminder only recreates it if the computed fire time is
-      // still in the future — a task that sat in Recycle Bin long enough
-      // for its reminder time to have already passed won't get a reminder
-      // back (there's nothing sensible to fire), which is correct, not a bug.
-      void syncTaskReminder({
-        id,
-        title: taskToRestore?.title || '',
-        status: taskToRestore?.status,
-        reminder: taskToRestore?.reminder,
-        reminder_time: (taskToRestore as any)?.reminder_time,
-        due_date: taskToRestore?.due_date,
-        due_time: taskToRestore?.due_time,
-        assigned_to: taskToRestore?.assigned_to,
-        created_by: taskToRestore?.created_by,
-        lead_id: taskToRestore?.lead_id,
-        related_entity_type: taskToRestore?.related_entity_type,
-        related_entity_id: taskToRestore?.related_entity_id,
-      });
+      // The restore trigger re-arms an enabled task reminder.
+
     } catch (error: any) {
       toast({
         title: "Error restoring task",

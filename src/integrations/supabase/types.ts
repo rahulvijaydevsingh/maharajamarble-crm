@@ -2473,6 +2473,7 @@ export type Database = {
           entity_type: string
           id: string
           is_dismissed: boolean
+          is_auto_task_reminder: boolean
           is_recurring: boolean
           is_snoozed: boolean
           recurrence_end_date: string | null
@@ -2491,6 +2492,7 @@ export type Database = {
           entity_type: string
           id?: string
           is_dismissed?: boolean
+          is_auto_task_reminder?: boolean
           is_recurring?: boolean
           is_snoozed?: boolean
           recurrence_end_date?: string | null
@@ -2509,6 +2511,7 @@ export type Database = {
           entity_type?: string
           id?: string
           is_dismissed?: boolean
+          is_auto_task_reminder?: boolean
           is_recurring?: boolean
           is_snoozed?: boolean
           recurrence_end_date?: string | null
