@@ -26,6 +26,7 @@ import {
 } from "@/components/ui/popover";
 import { useToast } from "@/hooks/use-toast";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
+import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 import { format } from "date-fns";
 import { Calendar as CalendarIcon, CheckCircle, ArrowRightLeft, Link as LinkIcon, AlertCircle } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -37,6 +38,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { extractReferredBy } from "@/lib/referredBy";
 import { importLeadFiles } from "@/lib/customerAttachmentsApi";
+import { resolveToFullName } from "@/lib/staffIdentity";
 
 interface AddToCustomerDialogProps {
   open: boolean;
@@ -60,8 +62,37 @@ interface AddToCustomerDialogProps {
 
 type ConversionOption = 'convert_and_remove' | 'convert_and_keep';
 
+/**
+ * W5 (NEW-14): match a raw source value against the active Control Panel
+ * options by value OR label (case-insensitively) so display labels such as
+ * "Field Visit" / "Walk-in" map onto the canonical option value
+ * ("field_visit" / "walk_in") instead of creating vocabulary splits.
+ * Returns null when the raw value matches nothing (caller applies fallback).
+ */
+function normalizeSourceAgainstOptions(
+  raw: string | null | undefined,
+  options: Array<{ value: string; label: string }>,
+): string | null {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
+
+  const byValue = options.find(
+    (option) => option.value.trim().toLowerCase() === lower,
+  );
+  if (byValue) return byValue.value;
+
+  const byLabel = options.find(
+    (option) => option.label.trim().toLowerCase() === lower,
+  );
+  if (byLabel) return byLabel.value;
+
+  return null;
+}
+
 export function AddToCustomerDialog({ open, onOpenChange, leadData }: AddToCustomerDialogProps) {
   const { staffMembers } = useActiveStaff();
+  const { getFieldOptions } = useControlPanelSettings();
   const [step, setStep] = useState(1); // 1: Conversion Options, 2: Feedback Reminder Setup
   const [conversionOption, setConversionOption] = useState<ConversionOption>('convert_and_remove');
   const [dupCheckDone, setDupCheckDone] = useState(false);
@@ -198,6 +229,28 @@ export function AddToCustomerDialog({ open, onOpenChange, leadData }: AddToCusto
         // Normal path: create new customer
         const referredByValue = extractReferredBy(leadData.referred_by);
 
+        // W4 (NEW-14): canonicalize the customer's assigned_to per
+        // INVARIANT-04 — emails/UUIDs become the staff full_name, and blank
+        // or sentinel ('System') values store "Unassigned" instead of
+        // perpetuating drift.
+        const rawLeadAssignedTo = (leadData.assigned_to ?? "").trim();
+        const attributionInput = /^(system|unassigned)?$/i.test(rawLeadAssignedTo)
+          ? ""
+          : rawLeadAssignedTo;
+        const resolvedAssignedTo = resolveToFullName(
+          attributionInput,
+          staffMembers,
+          "Unassigned",
+        );
+
+        // W5 (NEW-14): normalize the carried-over source against the active
+        // Control Panel source options (value or label, case-insensitive)
+        // before falling back to the lead's raw source / lead_conversion.
+        const normalizedSource = normalizeSourceAgainstOptions(
+          leadData.source,
+          getFieldOptions("leads", "source"),
+        );
+
         // Normal path: create new customer
         const customerData = {
           name: leadData.name,
@@ -205,8 +258,8 @@ export function AddToCustomerDialog({ open, onOpenChange, leadData }: AddToCusto
           alternate_phone: leadData.alternate_phone || null,
           email: leadData.email || null,
           address: leadData.address || null,
-          assigned_to: leadData.assigned_to || 'System',
-          source: leadData.source || 'lead_conversion',
+          assigned_to: resolvedAssignedTo,
+          source: normalizedSource || leadData.source || 'lead_conversion',
           notes: leadData.notes || null,
           site_plus_code: leadData.site_plus_code || null,
           additional_contacts: Array.isArray(leadData.additional_contacts)
@@ -450,7 +503,13 @@ export function AddToCustomerDialog({ open, onOpenChange, leadData }: AddToCusto
             priority: 'Medium',
             status: 'Pending',
             due_date: format(reminderData.reminderDate, 'yyyy-MM-dd'),
-            assigned_to: reminderData.assignedTo || 'System',
+            // W4 (NEW-14): INVARIANT-04-safe attribution — never 'System',
+            // an email, or a UUID.
+            assigned_to: resolveToFullName(
+              reminderData.assignedTo,
+              staffMembers,
+              "Unassigned",
+            ),
             related_entity_type: 'customer',
             related_entity_id: resolvedCustomerId,
           });

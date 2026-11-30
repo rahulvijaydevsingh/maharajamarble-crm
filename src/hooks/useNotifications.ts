@@ -1,8 +1,8 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { toast } from "@/hooks/use-toast";
 import { Notification } from "@/types/automation";
-import { useEffect, createContext, useContext } from "react";
+import { useEffect, useMemo, useCallback, createContext, useContext } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import React from "react";
 
@@ -121,13 +121,25 @@ function useNotificationsContext() {
   return context;
 }
 
-// Fetch notifications for a user
+// Fetch notifications for a user.
+// CF-01: the fixed `.limit(50)` cap silently truncated the feed. Notifications
+// are now fetched page-by-page (offset pagination with deterministic
+// `created_at DESC, id DESC` ordering) and callers can load more on demand.
+export const NOTIFICATIONS_PAGE_SIZE = 50;
+
 export const useNotifications = (userId: string, unreadOnly = false, userEmail?: string) => {
   const { isRealtimeConnected } = useNotificationsContext();
-  
-  return useQuery({
+
+  // CF-01: a single infinite query owns the whole feed. Every page uses the
+  // same deterministic `created_at DESC, id DESC` ordering and offset
+  // pagination, and TanStack Query holds the page state — so an
+  // `invalidateQueries({ queryKey: ["notifications"] })` from markAllAsRead /
+  // dismissNotification / Realtime refetches ALL loaded pages, not just page 0.
+  const infiniteQuery = useInfiniteQuery({
     queryKey: ["notifications", userId, userEmail, unreadOnly],
-    queryFn: async () => {
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) => {
+      const offset = pageParam;
       // Query by both UUID and email to catch legacy + new notifications
       const orFilter = userEmail
         ? `user_id.eq.${userId},user_id.eq.${userEmail}`
@@ -138,21 +150,58 @@ export const useNotifications = (userId: string, unreadOnly = false, userEmail?:
         .or(orFilter)
         .eq("is_dismissed", false)
         .order("created_at", { ascending: false })
-        .limit(50);
-      
+        .order("id", { ascending: false })
+        .range(offset, offset + NOTIFICATIONS_PAGE_SIZE - 1);
+
       if (unreadOnly) {
         query = query.eq("is_read", false);
       }
-      
+
       const { data, error } = await query;
-      
       if (error) throw error;
-      
+
       return data as Notification[];
     },
+    getNextPageParam: (lastPage, allPages) =>
+      lastPage.length < NOTIFICATIONS_PAGE_SIZE
+        ? undefined
+        : allPages.length * NOTIFICATIONS_PAGE_SIZE,
     enabled: !!userId,
     refetchInterval: isRealtimeConnected ? false : 30000,
   });
+
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = infiniteQuery;
+
+  // Flatten & deduplicate pages by `id`: a realtime refetch re-runs page 0 and
+  // can shift rows across page boundaries, so the earliest (freshest) page
+  // always wins and no notification ID ever appears twice.
+  const data = useMemo(() => {
+    const pages = infiniteQuery.data?.pages ?? [];
+    const seen = new Set<string>();
+    const out: Notification[] = [];
+    for (const page of pages) {
+      for (const notification of page) {
+        if (seen.has(notification.id)) continue;
+        seen.add(notification.id);
+        out.push(notification);
+      }
+    }
+    return out;
+  }, [infiniteQuery.data]);
+
+  const loadMoreNotifications = useCallback(() => {
+    if (hasNextPage && !isFetchingNextPage) {
+      void fetchNextPage();
+    }
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+
+  return {
+    ...infiniteQuery,
+    data,
+    hasMore: Boolean(hasNextPage),
+    loadingMore: isFetchingNextPage,
+    loadMoreNotifications,
+  };
 };
 
 // Get unread count

@@ -61,7 +61,12 @@ export function NotificationDropdown() {
   
   // Notifications - query by email since automation engine stores email as user_id
   const userEmail = user?.email || "";
-  const { data: notifications = [] } = useNotifications(user?.id || "", false, userEmail);
+  const {
+    data: notifications = [],
+    hasMore: hasMoreNotifications,
+    loadingMore: loadingMoreNotifications,
+    loadMoreNotifications,
+  } = useNotifications(user?.id || "", false, userEmail);
   const { data: unreadCount = 0 } = useUnreadNotificationCount(user?.id || "", userEmail);
   const markAsRead = useMarkNotificationRead();
   const markAllAsRead = useMarkAllNotificationsRead();
@@ -443,6 +448,21 @@ export function NotificationDropdown() {
                       </div>
                     </div>
                   ))}
+                  {hasMoreNotifications && (
+                    <div className="p-2 border-t">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="w-full text-xs"
+                        disabled={loadingMoreNotifications}
+                        onClick={() => loadMoreNotifications()}
+                      >
+                        {loadingMoreNotifications
+                          ? "Loading..."
+                          : "Load more notifications"}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
             </ScrollArea>

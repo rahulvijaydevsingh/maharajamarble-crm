@@ -107,7 +107,9 @@ function useLeadsStore(): LeadsStore {
     try {
       const leadWithCreatedBy = {
         ...lead,
-        created_by: lead.created_by || profile?.full_name || user?.email || "unknown",
+        // W8 (NEW-15): INVARIANT-04 — created_by stores the staff full_name
+        // (or the "Staff" sentinel); never the user's email address.
+        created_by: lead.created_by || profile?.full_name?.trim() || "Staff",
       };
       const { data, error } = await supabase
         .from("leads")

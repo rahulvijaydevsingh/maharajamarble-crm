@@ -155,7 +155,10 @@ export function useKitTouches(subscriptionId?: string) {
               status: 'Completed',
               completed_at: new Date().toISOString(),
             })
-            .eq('id', existingTouch.linked_task_id);
+            .eq('id', existingTouch.linked_task_id)
+            // W9: a `Cancelled` task is terminal — it must NEVER be flipped
+            // back to `Completed` with a fresh completed_at by a KIT touch.
+            .neq('status', 'Cancelled');
         }
       } catch (_) {
         // KIT→Task sync is non-critical — never block touch completion

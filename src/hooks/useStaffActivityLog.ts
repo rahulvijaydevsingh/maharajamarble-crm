@@ -1,6 +1,7 @@
 import { useState, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
+import { fetchAllPages } from "@/lib/supabasePagination";
 
 interface StaffActivityEntry {
   id: string;
@@ -54,29 +55,47 @@ export function useStaffActivityLog() {
       actionType?: string;
       startDate?: string;
       endDate?: string;
+      limit?: number;
     }) => {
       setLoading(true);
       try {
-        let query = (supabase.from("staff_activity_log" as any).select("*") as any)
-          .order("created_at", { ascending: false })
-          .limit(500);
+        const buildQuery = () => {
+          let query = (supabase.from("staff_activity_log" as any).select("*") as any)
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false });
 
-        if (filters?.userId) {
-          query = query.eq("user_id", filters.userId);
-        }
-        if (filters?.actionType) {
-          query = query.eq("action_type", filters.actionType);
-        }
-        if (filters?.startDate) {
-          query = query.gte("created_at", filters.startDate);
-        }
-        if (filters?.endDate) {
-          query = query.lte("created_at", filters.endDate);
+          if (filters?.userId) {
+            query = query.eq("user_id", filters.userId);
+          }
+          if (filters?.actionType) {
+            query = query.eq("action_type", filters.actionType);
+          }
+          if (filters?.startDate) {
+            query = query.gte("created_at", filters.startDate);
+          }
+          if (filters?.endDate) {
+            query = query.lte("created_at", filters.endDate);
+          }
+          return query;
+        };
+
+        // NEW-18: when a caller deliberately requests a small preview list it
+        // keeps a single bounded query; every full fetch (KPI counts, exports,
+        // the activity panel) pages through the ENTIRE matching set instead of
+        // the old hard `.limit(500)` that clipped call/activity counts.
+        if (filters?.limit && filters.limit > 0) {
+          const { data, error } = await buildQuery().limit(filters.limit);
+          if (error) throw error;
+          setActivities((data as StaffActivityEntry[]) || []);
+          return;
         }
 
-        const { data, error } = await query;
+        const { data, error } = await fetchAllPages<StaffActivityEntry>(
+          (from, to) => buildQuery().range(from, to),
+          { pageSize: 1000, maxPages: 20 },
+        );
         if (error) throw error;
-        setActivities((data as StaffActivityEntry[]) || []);
+        setActivities(data || []);
       } catch (err) {
         console.error("Error fetching staff activities:", err);
       } finally {
