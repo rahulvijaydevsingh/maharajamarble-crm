@@ -1449,7 +1449,8 @@ export const TaskDetailSheet: React.FC<{
   onOpenCompletionSheet: (target: MobileCallTarget) => void;
   /** Records the intent to call; the sheet opens on return from the dialer. */
   onBeginCall?: (target: MobileCallTarget) => void;
-}> = ({ open, taskId, onClose, onNavigate, onOpenCallOutcome, onOpenCompletionSheet, onBeginCall }) => {
+  onTaskClosed?: (taskId: string) => void;
+}> = ({ open, taskId, onClose, onNavigate, onOpenCallOutcome, onOpenCompletionSheet, onBeginCall, onTaskClosed }) => {
   const { tasks, updateTask, createNextRecurringInstance } = useTasks();
   const { defaultRemindersEnabled } = useSystemSettings();
   const { dismissReminder, reminders } = useReminders(
@@ -1643,7 +1644,12 @@ export const TaskDetailSheet: React.FC<{
       } else {
         await updateTask(task.id, { status });
       }
-      onClose();
+      if (status === TASK_STATUS_COMPLETED || status === TASK_STATUS_CANCELLED) {
+        if (onTaskClosed) onTaskClosed(task.id);
+        else onClose();
+      } else {
+        onClose();
+      }
     } catch (error) {
       // The sheet stays open so the user can retry.
       setActionError(

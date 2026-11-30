@@ -23,7 +23,11 @@ import {
   useCallIntentWatcher,
   type CallIntentTarget,
 } from '@/mobile/hooks/useCallIntentWatcher';
-import { buildMobilePath, parseMobilePath } from '@/mobile/routing/workspacePreference';
+import { buildMobilePath, parseMobilePath, writeWorkspacePreference } from '@/mobile/routing/workspacePreference';
+import { resolveMobileSearchDestination } from '@/mobile/routing/mobileSearchRouting';
+import { openFullCrmRoute } from '@/mobile/routing/handoffHelper';
+import { buildEntityProfileTaskUrl, readEntityProfileTaskId } from '@/mobile/lib/entityProfileTaskRouting';
+import { MobileGlobalSearchBar } from '@/mobile/components/MobileGlobalSearchBar';
 import { useReminderFeed } from '@/hooks/useReminderFeed';
 import { resolveReminderTarget } from '@/mobile/lib/mobileNotifications';
 import { MobileControlPanelProvider, useMobileControlPanel } from '@/mobile/lib/controlPanelContext';
@@ -376,6 +380,7 @@ const MobileWorkspaceController: React.FC = () => {
   const [callLogPickerOpen, setCallLogPickerOpen] = useState(false);
   const [callLogQuery, setCallLogQuery] = useState('');
   const [callOutcomeMode, setCallOutcomeMode] = useState<'call' | 'complete'>('call');
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [pendingLeadLifecycle, setPendingLeadLifecycle] = useState<{ leadId: string; action: 'convert' | 'lost' } | null>(null);
   const [pendingTaskCompletion, setPendingTaskCompletion] = useState<{ handoff: PendingTaskCompletionHandoff; ready: boolean } | null>(null);
 
@@ -448,6 +453,22 @@ const MobileWorkspaceController: React.FC = () => {
   const activeTab: MainTab = isMainTab ? (route.name as MainTab) : 'today';
 
   const workTaskId = route.name === 'work' ? route.taskId ?? null : null;
+  const profileTaskId = route.name === 'entity_profile' ? readEntityProfileTaskId(location.search) : null;
+
+  const openEntityProfileTask = useCallback((taskId: string) => {
+    navigate(buildEntityProfileTaskUrl(location.pathname, location.search, taskId), { state: { taskOverlay: true } });
+  }, [location.pathname, location.search, navigate]);
+
+  const closeEntityProfileTask = useCallback(() => {
+    const taskOverlay = (location.state as { taskOverlay?: boolean } | null)?.taskOverlay;
+    if (taskOverlay) navigate(-1);
+    else navigate(buildEntityProfileTaskUrl(location.pathname, location.search, null), { replace: true });
+  }, [location.pathname, location.search, location.state, navigate]);
+
+  // Search exists only on Today and Work; any route transition collapses it.
+  useEffect(() => {
+    setMobileSearchOpen(false);
+  }, [location.pathname]);
 
   /**
    * Authoritative read of today's attendance row. The UTC date key must match
@@ -527,17 +548,13 @@ const MobileWorkspaceController: React.FC = () => {
    * empty sheet — bounce back to the work list.
    */
   useEffect(() => {
-    if (!workTaskId) return;
-    if (tasksLoading) return;
-    if (tasks.some((task) => task.id === workTaskId)) return;
-
-    toast({
-      title: 'Task not found',
-      description: 'This task is no longer available.',
-      variant: 'destructive',
-    });
-    navigate(buildMobilePath({ name: 'work' }), { replace: true });
-  }, [navigate, tasks, tasksLoading, toast, workTaskId]);
+    const missingWorkTask = Boolean(workTaskId) && !tasksLoading && !tasks.some((task) => task.id === workTaskId);
+    const missingProfileTask = Boolean(profileTaskId) && !tasksLoading && !tasks.some((task) => task.id === profileTaskId);
+    if (!missingWorkTask && !missingProfileTask) return;
+    toast({ title: 'Task not found', description: 'This task is no longer available.', variant: 'destructive' });
+    if (missingProfileTask) closeEntityProfileTask();
+    else navigate(buildMobilePath({ name: 'work' }), { replace: true });
+  }, [closeEntityProfileTask, navigate, profileTaskId, tasks, tasksLoading, toast, workTaskId]);
 
   const allContactsForCallLog = useMemo<CallLogContact[]>(
     () => [
@@ -597,8 +614,12 @@ const MobileWorkspaceController: React.FC = () => {
   const handleTaskClosed = useCallback((closedTaskId: string) => {
     if (route.name === 'work' && route.taskId === closedTaskId) {
       navigate(buildMobilePath({ name: 'work' }));
+      return;
     }
-  }, [route, navigate]);
+    if (route.name === 'entity_profile' && profileTaskId === closedTaskId) {
+      closeEntityProfileTask();
+    }
+  }, [route, profileTaskId, closeEntityProfileTask, navigate]);
 
   /**
    * Handles a tap on a `tel:` link.
@@ -614,8 +635,12 @@ const MobileWorkspaceController: React.FC = () => {
   const handleLeadLifecycleAction = useCallback((action: 'convert' | 'lost', leadId: string, handoff?: PendingTaskCompletionHandoff) => {
     setPendingLeadLifecycle({ leadId, action });
     setPendingTaskCompletion(handoff ? { handoff, ready: false } : null);
+    if (route.name === 'entity_profile' && route.entityType === 'lead' && route.entityId === leadId && profileTaskId) {
+      closeEntityProfileTask();
+      return;
+    }
     navigate(buildMobilePath({ name: 'entity_profile', entityType: 'lead', entityId: leadId, initialTab: 'overview' }));
-  }, [navigate]);
+  }, [closeEntityProfileTask, navigate, profileTaskId, route]);
 
   const handleLeadActionHandled = useCallback(() => {
     setPendingLeadLifecycle(null);
@@ -642,7 +667,25 @@ const MobileWorkspaceController: React.FC = () => {
               onOpenNotifications={() => setNotificationsOpen(true)}
               reminders={mobileReminders}
               clearedAt={clearedAt}
+              showSearch={route.name === 'today' || route.name === 'work'}
+              searchExpanded={mobileSearchOpen}
+              onToggleSearch={() => setMobileSearchOpen((open) => !open)}
             />
+            {mobileSearchOpen && (route.name === 'today' || route.name === 'work') ? (
+              <MobileGlobalSearchBar
+                onClose={() => setMobileSearchOpen(false)}
+                onSelect={(result) => {
+                  setMobileSearchOpen(false);
+                  const destination = resolveMobileSearchDestination(result.url);
+                  if (destination.kind === 'desktop_handoff') {
+                    writeWorkspacePreference('desktop');
+                    openFullCrmRoute(destination.targetCode, navigate);
+                  } else {
+                    navigate(destination.path);
+                  }
+                }}
+              />
+            ) : null}
             <VersionCheckBanner />
             <WeakSignalSyncStrip onOpenOutbox={() => setOutboxOpen(true)} />
           </>
@@ -733,6 +776,8 @@ const MobileWorkspaceController: React.FC = () => {
               entityType={route.entityType}
               entityId={route.entityId}
               initialTab={route.initialTab}
+              openTaskId={profileTaskId}
+              onOpenTask={openEntityProfileTask}
               excludeTaskId={
                 route.entityType === 'lead' && pendingTaskCompletion?.handoff.leadId === route.entityId
                   ? pendingTaskCompletion.handoff.taskId
@@ -906,17 +951,20 @@ const MobileWorkspaceController: React.FC = () => {
         {/* The task detail sheet is mounted BEFORE the call outcome sheet, so
             "Log Call" opened from `/m/work/:taskId` always stacks ON TOP of
             the task sheet instead of opening behind it. */}
-        {route.name === 'work' && workTaskId && (
+        {(route.name === 'work' && workTaskId) || (route.name === 'entity_profile' && profileTaskId) ? (
           <TaskDetailSheet
             open
-            taskId={workTaskId}
-            onClose={() => navigate(buildMobilePath({ name: 'work' }))}
+            taskId={route.name === 'work' ? workTaskId : profileTaskId}
+            onClose={route.name === 'entity_profile'
+              ? closeEntityProfileTask
+              : () => navigate(buildMobilePath({ name: 'work' }))}
             onNavigate={onNavigate}
             onOpenCallOutcome={handleOpenCallOutcome}
             onOpenCompletionSheet={handleOpenCompletionSheet}
             onBeginCall={handleBeginCall}
+            onTaskClosed={handleTaskClosed}
           />
-        )}
+        ) : null}
 
         {pendingTaskCompletion?.ready ? (
           <PendingTaskCompletionRunner handoff={pendingTaskCompletion.handoff} onFinished={handlePendingTaskCompletionFinished} />
