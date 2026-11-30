@@ -12,6 +12,7 @@ import {
 import { Phone, Mail, MapPin, Calendar, User, GripVertical } from "lucide-react";
 import { format } from "date-fns";
 import { Lead } from "@/hooks/useLeads";
+import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 
 interface LeadKanbanViewProps {
   leads: Lead[];
@@ -27,7 +28,6 @@ const KANBAN_FIELDS = [
   { value: "construction_stage", label: "Construction Stage" },
 ];
 
-const STATUS_OPTIONS = ["new", "in-progress", "quoted", "won", "pending_lost", "lost"];
 const PRIORITY_OPTIONS = ["1", "2", "3", "4", "5"];
 
 const statusLabels: Record<string, string> = {
@@ -57,48 +57,87 @@ const statusColors: Record<string, string> = {
 };
 
 export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanViewProps) {
+  const { getFieldOptions } = useControlPanelSettings();
   const [groupBy, setGroupBy] = useState("status");
   const [draggedLead, setDraggedLead] = useState<Lead | null>(null);
 
-  // Get unique column values based on groupBy field
+  const dynamicStatusColumns = useMemo(() => {
+    const cpOptions = getFieldOptions("leads", "status") ?? [];
+    const columns: Array<{ value: string; label: string }> = [];
+    const seen = new Set<string>();
+
+    const addColumn = (value: string, label: string) => {
+      const normalizedValue = value.trim().toLowerCase();
+      const normalizedLabel = label.trim().toLowerCase();
+      if (!normalizedValue || seen.has(normalizedValue) || (normalizedLabel && seen.has(normalizedLabel))) {
+        return;
+      }
+      columns.push({ value, label: label || value });
+      seen.add(normalizedValue);
+      if (normalizedLabel) seen.add(normalizedLabel);
+    };
+
+    cpOptions.forEach((option) => addColumn(option.value, option.label || option.value));
+
+    let hasUnspecified = false;
+    for (const lead of leads) {
+      const rawStatus = (lead.status ?? "").trim();
+      if (!rawStatus) {
+        hasUnspecified = true;
+        continue;
+      }
+      const key = rawStatus.toLowerCase();
+      if (!seen.has(key)) addColumn(rawStatus, statusLabels[key] || rawStatus);
+    }
+
+    if (hasUnspecified) columns.push({ value: "", label: "Unspecified" });
+    return columns;
+  }, [getFieldOptions, leads]);
+
+  // Get unique column values based on groupBy field.
   const columns = useMemo(() => {
-    if (groupBy === "status") return STATUS_OPTIONS;
+    if (groupBy === "status") return dynamicStatusColumns.map((column) => column.value);
     if (groupBy === "priority") return PRIORITY_OPTIONS;
-    
+
     const uniqueValues = new Set<string>();
     leads.forEach((lead) => {
       const value = lead[groupBy as keyof Lead];
-      if (value !== null && value !== undefined) {
-        uniqueValues.add(String(value));
-      }
+      if (value !== null && value !== undefined) uniqueValues.add(String(value));
     });
     return Array.from(uniqueValues).sort();
-  }, [leads, groupBy]);
+  }, [leads, groupBy, dynamicStatusColumns]);
 
-  // Group leads by selected field
+  // Group leads by their actual value or its Control Panel label.
   const groupedLeads = useMemo(() => {
     const groups: Record<string, Lead[]> = {};
-    columns.forEach((col) => {
-      groups[col] = [];
+    columns.forEach((column) => {
+      groups[column] = [];
     });
-    
+
     leads.forEach((lead) => {
-      const value = String(lead[groupBy as keyof Lead] || "");
-      if (groups[value]) {
+      const rawValue = String(lead[groupBy as keyof Lead] ?? "").trim();
+      let value = rawValue;
+      if (groupBy === "status") {
+        const normalizedValue = rawValue.toLowerCase();
+        const matchedColumn = dynamicStatusColumns.find((column) =>
+          column.value.trim().toLowerCase() === normalizedValue ||
+          column.label.trim().toLowerCase() === normalizedValue
+        );
+        value = matchedColumn?.value ?? rawValue;
+      }
+
+      if (Object.prototype.hasOwnProperty.call(groups, value)) {
         groups[value].push(lead);
-      } else {
-        // Put in first column if value doesn't match
-        if (columns.length > 0) {
-          groups[columns[0]]?.push(lead);
-        }
       }
     });
-    
+
     return groups;
-  }, [leads, groupBy, columns]);
+  }, [leads, groupBy, columns, dynamicStatusColumns]);
 
   const getColumnLabel = (value: string) => {
-    if (groupBy === "status") return statusLabels[value] || value;
+    if (groupBy === "status") {
+      return dynamicStatusColumns.find((column) => column.value === value)?.label || value || "Unspecified";
+    }
     if (groupBy === "priority") return priorityLabels[value] || `Priority ${value}`;
     return value || "Unassigned";
   };
@@ -163,7 +202,7 @@ export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanVi
             onDragOver={handleDragOver}
             onDrop={(e) => handleDrop(e, column)}
           >
-            <Card className={`h-full ${statusColors[column] || "bg-gray-50 border-gray-200"}`}>
+            <Card className={`h-full ${groupBy === "status" ? statusColors[column] || "bg-gray-50 border-gray-200" : "bg-gray-50 border-gray-200"}`}>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-medium flex items-center justify-between">
                   <span>{getColumnLabel(column)}</span>

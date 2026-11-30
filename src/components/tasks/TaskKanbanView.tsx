@@ -10,11 +10,12 @@ import {
 } from "@/components/ui/select";
 import { Calendar, User, GripVertical, Clock, Phone, LinkIcon, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { format, isPast, isToday, parseISO } from "date-fns";
+import { format } from "date-fns";
 import { Task } from "@/hooks/useTasks";
 import { PhoneLink } from "@/components/shared/PhoneLink";
 import { useTaskDetailModal } from "@/contexts/TaskDetailModalContext";
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
+import { calculateTaskStatus } from '@/lib/taskStatusService';
 
 interface TaskKanbanViewProps {
   tasks: Task[];
@@ -30,14 +31,14 @@ const KANBAN_FIELDS = [
   { value: "type", label: "Task Type" },
 ];
 
-const STATUS_OPTIONS = ["Pending", "In Progress", "Completed", "Overdue"];
+const STATUS_OPTIONS = ["Pending", "In Progress", "Completed", "Cancelled", "Overdue"];
 const PRIORITY_OPTIONS = ["High", "Medium", "Low"];
-const TYPE_OPTIONS = ["Follow-up Call", "Sample Delivery", "Site Visit", "Quotation Prep", "Feedback Collection", "General"];
 
 const statusLabels: Record<string, string> = {
   Pending: "Pending",
   "In Progress": "In Progress",
   Completed: "Completed",
+  Cancelled: "Cancelled",
   Overdue: "Overdue",
 };
 
@@ -51,6 +52,7 @@ const statusColors: Record<string, string> = {
   Pending: "bg-blue-100 border-blue-300",
   "In Progress": "bg-yellow-100 border-yellow-300",
   Completed: "bg-green-100 border-green-300",
+  Cancelled: "bg-gray-100 border-gray-300",
   Overdue: "bg-red-100 border-red-300",
 };
 
@@ -61,72 +63,101 @@ const priorityColors: Record<string, string> = {
 };
 
 export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompleteTask }: TaskKanbanViewProps) {
-  const { getOptionLabel } = useControlPanelSettings();
+  const { getOptionLabel, getFieldOptions } = useControlPanelSettings();
   const { openTask } = useTaskDetailModal();
   const [groupBy, setGroupBy] = useState("status");
   const [draggedTask, setDraggedTask] = useState<Task | null>(null);
 
-  // Transform tasks to include computed status
-  const transformedTasks = useMemo(() => {
-    return tasks.map(task => {
-      let computedStatus = task.status;
-      if (task.status !== 'Completed' && task.due_date) {
-        const dueDate = parseISO(task.due_date);
-        if (isPast(dueDate) && !isToday(dueDate)) {
-          computedStatus = 'Overdue';
-        }
-      }
-      return { ...task, computedStatus };
-    });
-  }, [tasks]);
+  const dynamicTypeColumns = useMemo(() => {
+    const cpOptions = getFieldOptions("tasks", "type") ?? [];
+    const columns: Array<{ value: string; label: string }> = [];
+    const seen = new Set<string>();
 
-  // Get unique column values based on groupBy field
+    const addColumn = (value: string, label: string) => {
+      const normalizedValue = value.trim().toLowerCase();
+      const normalizedLabel = label.trim().toLowerCase();
+      if (!normalizedValue || seen.has(normalizedValue) || (normalizedLabel && seen.has(normalizedLabel))) {
+        return;
+      }
+      columns.push({ value, label: label || value });
+      seen.add(normalizedValue);
+      if (normalizedLabel) seen.add(normalizedLabel);
+    };
+
+    cpOptions.forEach((option) => addColumn(option.value, option.label || option.value));
+
+    let hasUnspecified = false;
+    for (const task of tasks) {
+      const rawType = (task.type ?? "").trim();
+      if (!rawType) {
+        hasUnspecified = true;
+        continue;
+      }
+      const key = rawType.toLowerCase();
+      if (!seen.has(key)) addColumn(rawType, rawType);
+    }
+
+    if (hasUnspecified) columns.push({ value: "", label: "Unspecified" });
+    return columns;
+  }, [getFieldOptions, tasks]);
+
+  // Every task uses the same status rules as the task table, including due_time and Cancelled.
+  const transformedTasks = useMemo(
+    () => tasks.map((task) => ({ ...task, computedStatus: calculateTaskStatus(task) })),
+    [tasks],
+  );
+
+  // Get unique column values based on groupBy field.
   const columns = useMemo(() => {
     if (groupBy === "status") return STATUS_OPTIONS;
     if (groupBy === "priority") return PRIORITY_OPTIONS;
-    if (groupBy === "type") return TYPE_OPTIONS;
-    
+    if (groupBy === "type") return dynamicTypeColumns.map((column) => column.value);
+
     const uniqueValues = new Set<string>();
     transformedTasks.forEach((task) => {
       const value = task[groupBy as keyof Task];
-      if (value !== null && value !== undefined) {
-        uniqueValues.add(String(value));
-      }
+      if (value !== null && value !== undefined) uniqueValues.add(String(value));
     });
     return Array.from(uniqueValues).sort();
-  }, [transformedTasks, groupBy]);
+  }, [transformedTasks, groupBy, dynamicTypeColumns]);
 
-  // Group tasks by selected field
+  // Group tasks by selected field without routing unmatched values into another column.
   const groupedTasks = useMemo(() => {
     const groups: Record<string, (Task & { computedStatus: string })[]> = {};
-    columns.forEach((col) => {
-      groups[col] = [];
+    columns.forEach((column) => {
+      groups[column] = [];
     });
-    
+
     transformedTasks.forEach((task) => {
       let value = "";
       if (groupBy === "status") {
         value = task.computedStatus;
+      } else if (groupBy === "type") {
+        const rawType = (task.type ?? "").trim();
+        const normalizedType = rawType.toLowerCase();
+        const matchedColumn = dynamicTypeColumns.find((column) =>
+          column.value.trim().toLowerCase() === normalizedType ||
+          column.label.trim().toLowerCase() === normalizedType
+        );
+        value = matchedColumn?.value ?? rawType;
       } else {
-        value = String(task[groupBy as keyof Task] || "");
+        value = String(task[groupBy as keyof Task] ?? "");
       }
-      
-      if (groups[value]) {
+
+      if (Object.prototype.hasOwnProperty.call(groups, value)) {
         groups[value].push(task);
-      } else {
-        // Put in first column if value doesn't match
-        if (columns.length > 0 && groups[columns[0]]) {
-          groups[columns[0]]?.push(task);
-        }
       }
     });
-    
+
     return groups;
-  }, [transformedTasks, groupBy, columns]);
+  }, [transformedTasks, groupBy, columns, dynamicTypeColumns]);
 
   const getColumnLabel = (value: string) => {
     if (groupBy === "status") return statusLabels[value] || value;
     if (groupBy === "priority") return priorityLabels[value] || value;
+    if (groupBy === "type") {
+      return dynamicTypeColumns.find((column) => column.value === value)?.label || value || "Unspecified";
+    }
     return value || "Unassigned";
   };
 
