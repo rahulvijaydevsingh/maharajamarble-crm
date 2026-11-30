@@ -86,6 +86,7 @@ import { cn } from "@/lib/utils";
 import { useNavigate } from "react-router-dom";
 import { useTasks, Task } from "@/hooks/useTasks";
 import { calculateTaskStatus } from "@/lib/taskStatusService";
+import { isWithinDateRange } from "@/lib/dateRange";
 import { isActiveBoardTask, isLostLeadTask, isRecycleBinTask } from "@/lib/taskPartition";
 import { TASK_STATUSES } from "@/constants/taskConstants";
 import { useLeads, Lead } from "@/hooks/useLeads";
@@ -666,12 +667,13 @@ export function EnhancedTaskTable({
       const matchesLeadStatus = selectedLeadStatuses.length === 0 ||
         (task.lead?.status ? selectedLeadStatuses.includes(task.lead?.status) : false);
       
-      // Date range filters
-      const dueDateMatch = !dueDateRange.from || !dueDateRange.to || 
-        (new Date(task.due_date) >= dueDateRange.from && new Date(task.due_date) <= dueDateRange.to);
-      
-      const createdDateMatch = !createdDateRange.from || !createdDateRange.to || 
-        (new Date(task.created_at) >= createdDateRange.from && new Date(task.created_at) <= createdDateRange.to);
+      // Date range filters are inclusive and support either one-sided bound.
+      if (dueDateRange.from || dueDateRange.to) {
+        if (!isWithinDateRange(task.due_date, dueDateRange)) return false;
+      }
+      if (createdDateRange.from || createdDateRange.to) {
+        if (!isWithinDateRange(task.created_at, createdDateRange)) return false;
+      }
       
       // Related entity filter (for URL param filtering by lead)
       const matchesRelatedTo = !relatedToFilter || 
@@ -688,7 +690,7 @@ export function EnhancedTaskTable({
           activeAdvancedRules,
           { staffMembers }
         );
-      return matchesSearch && matchesType && matchesPriority && matchesAssignee && matchesStatus && matchesLeadStatus && dueDateMatch && createdDateMatch && matchesRelatedTo && advancedMatch;
+      return matchesSearch && matchesType && matchesPriority && matchesAssignee && matchesStatus && matchesLeadStatus && matchesRelatedTo && advancedMatch;
     });
 
     // Apply sorting
@@ -1438,7 +1440,7 @@ export function EnhancedTaskTable({
 
   const hasActiveFilters = selectedTypes.length > 0 || selectedPriorities.length > 0 || 
     selectedAssignees.length > 0 || selectedStatuses.length > 0 || selectedLeadStatuses.length > 0 ||
-    dueDateRange.from || createdDateRange.from || relatedToFilter;
+    dueDateRange.from || dueDateRange.to || createdDateRange.from || createdDateRange.to || relatedToFilter;
 
   if (loading) {
     return (

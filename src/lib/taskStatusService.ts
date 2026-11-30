@@ -1,4 +1,5 @@
 import { parseISO, isPast, isToday, differenceInHours } from "date-fns";
+import { isCancelledTaskStatus } from "@/lib/taskTerminal";
 
 export type TaskStatus = "Pending" | "In Progress" | "Overdue" | "Completed" | "Cancelled";
 
@@ -60,6 +61,12 @@ interface TaskForStatusCalculation {
  * 4. Otherwise → Pending
  */
 export function calculateTaskStatus(task: TaskForStatusCalculation): TaskStatus {
+  // Cancellation takes precedence over completion metadata: cancelled tasks
+  // stay terminal even if a stale completed_at value is present.
+  if (isCancelledTaskStatus(task.status)) {
+    return "Cancelled";
+  }
+
   // If task is explicitly completed
   if (task.completed_at) {
     return "Completed";
@@ -68,13 +75,6 @@ export function calculateTaskStatus(task: TaskForStatusCalculation): TaskStatus 
   // If stored status is Completed, return it
   if (task.status === "Completed") {
     return "Completed";
-  }
-
-  // Cancelled tasks (e.g. auto-cancelled when their lead is marked Lost)
-  // are terminal too — they should never be recalculated as Overdue just
-  // because their original due date has passed.
-  if (task.status === "Cancelled") {
-    return "Cancelled";
   }
 
   // Parse due date

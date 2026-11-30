@@ -44,6 +44,7 @@ import { TaskDetailView } from '@/components/tasks/TaskDetailView';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
 import { getStaffDisplayName } from '@/lib/kitHelpers';
 import { calculateTaskStatus } from "@/lib/taskStatusService";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { supabase } from "@/integrations/supabase/client";
 import { isProfessionalDesignation, normalizePhone } from "@/lib/professionalResolver";
 
@@ -65,6 +66,9 @@ const statusStyles: Record<string, { label: string; className: string }> = {
   'Completed': { label: 'Completed', className: 'bg-green-100 text-green-700' },
   'Overdue': { label: 'Overdue', className: 'bg-red-100 text-red-700' },
 };
+
+const isOpenTask = (task: { status?: string | null; calculatedStatus?: string | null }) =>
+  !isTerminalTaskStatus(task.status) && !isTerminalTaskStatus(task.calculatedStatus);
 
 export function LeadTasksTab({ lead, highlightTaskId }: LeadTasksTabProps) {
   const { tasks, loading, updateTask, addTask, deleteTask, refetch } = useTasks();
@@ -179,14 +183,14 @@ export function LeadTasksTab({ lead, highlightTaskId }: LeadTasksTabProps) {
 
     switch (filter) {
       case 'open':
-        filtered = filtered.filter(t => t.status !== 'Completed');
+        filtered = filtered.filter(isOpenTask);
         break;
       case 'completed':
         filtered = filtered.filter(t => t.status === 'Completed');
         break;
       case 'overdue':
-        filtered = filtered.filter(t => 
-          t.status !== 'Completed' && isPast(new Date(t.due_date)) && !isToday(new Date(t.due_date))
+        filtered = filtered.filter(t =>
+          isOpenTask(t) && isPast(new Date(t.due_date)) && !isToday(new Date(t.due_date))
         );
         break;
     }

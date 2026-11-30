@@ -42,6 +42,7 @@ import { EditTaskDialog } from '@/components/tasks/EditTaskDialog';
 import { TaskCompletionDialog } from '@/components/tasks/TaskCompletionDialog';
 import { format, isPast, isToday, parseISO } from 'date-fns';
 import { calculateTaskStatus } from '@/lib/taskStatusService';
+import { isTerminalTaskStatus } from '@/lib/taskTerminal';
 import { TaskDetailView } from '@/components/tasks/TaskDetailView';
 
 interface CustomerTasksTabProps {
@@ -61,6 +62,9 @@ const statusStyles: Record<string, { label: string; className: string }> = {
   'Completed': { label: 'Completed', className: 'bg-green-100 text-green-700' },
   'Overdue': { label: 'Overdue', className: 'bg-red-100 text-red-700' },
 };
+
+const isOpenTask = (task: { status?: string | null; calculatedStatus?: string | null }) =>
+  !isTerminalTaskStatus(task.status) && !isTerminalTaskStatus(task.calculatedStatus);
 
 export function CustomerTasksTab({ customer, onOpenAddTask }: CustomerTasksTabProps) {
   const navigate = useNavigate();
@@ -88,13 +92,13 @@ export function CustomerTasksTab({ customer, onOpenAddTask }: CustomerTasksTabPr
 
     switch (filter) {
       case 'open':
-        filtered = filtered.filter(t => t.calculatedStatus !== 'Completed');
+        filtered = filtered.filter(isOpenTask);
         break;
       case 'completed':
         filtered = filtered.filter(t => t.calculatedStatus === 'Completed');
         break;
       case 'overdue':
-        filtered = filtered.filter(t => t.calculatedStatus === 'Overdue');
+        filtered = filtered.filter(t => isOpenTask(t) && t.calculatedStatus === 'Overdue');
         break;
     }
 

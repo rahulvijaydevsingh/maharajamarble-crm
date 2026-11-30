@@ -90,6 +90,7 @@ import { PhoneLink } from '@/components/shared/PhoneLink';
 import { PlusCodeLink } from '@/components/shared/PlusCodeLink';
 import { format, isPast, isToday, isTomorrow, addHours, addDays } from 'date-fns';
 import { calculateTaskStatus, TASK_STATUS_CONFIG } from '@/lib/taskStatusService';
+import { isTerminalTaskStatus } from '@/lib/taskTerminal';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { PROFESSIONAL_STATUSES } from '@/constants/professionalConstants';
@@ -518,6 +519,9 @@ const statusStyles: Record<string, { label: string; className: string }> = {
   'Completed': { label: 'Completed', className: 'bg-green-100 text-green-700' },
 };
 
+const isOpenTask = (task: { status?: string | null; calculatedStatus?: string | null }) =>
+  !isTerminalTaskStatus(task.status) && !isTerminalTaskStatus(task.calculatedStatus);
+
 function useProfessionalLeadIds(professionalId: string) {
   const [linkedLeadIds, setLinkedLeadIds] = useState<string[]>([]);
   useEffect(() => {
@@ -554,13 +558,14 @@ function ProfessionalTasksTab({ professional }: { professional: Professional }) 
       (t.lead_id && linkedLeadIds.includes(t.lead_id))
     );
     switch (filter) {
-      case 'open': filtered = filtered.filter(t => t.status !== 'Completed'); break;
-      case 'completed': filtered = filtered.filter(t => t.status === 'Completed'); break;
+      case 'open':
+        filtered = filtered.filter(isOpenTask);
+        break;
+      case 'completed':
+        filtered = filtered.filter(t => t.status === 'Completed');
+        break;
       case 'overdue':
-        filtered = filtered.filter(t => {
-          const status = calculateTaskStatus(t);
-          return status === 'Overdue';
-        });
+        filtered = filtered.filter(t => isOpenTask(t) && calculateTaskStatus(t) === 'Overdue');
         break;
     }
     return filtered.sort((a, b) => new Date(a.due_date).getTime() - new Date(b.due_date).getTime());

@@ -1,6 +1,9 @@
 import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { startOfMonth, endOfMonth, subMonths, format, isAfter, parseISO, isToday, isBefore } from "date-fns";
+import { calculateTaskStatus } from "@/lib/taskStatusService";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
+import { formatDateOnlyLocal, getIstDateString, parseCalendarDateLocal } from "@/lib/dateRange";
 
 export interface DashboardStats {
   totalLeads: number;
@@ -53,7 +56,7 @@ export function useDashboardStats() {
           .select("id, created_at, source, is_converted"),
         supabase
           .from("tasks")
-          .select("id, status, due_date"),
+          .select("id, status, due_date, due_time, completed_at, is_deleted"),
         supabase
           .from("customers")
           .select("id, status, created_at"),
@@ -101,17 +104,19 @@ export function useDashboardStats() {
         .sort((a, b) => b.value - a.value)
         .slice(0, 5);
 
-      const today = format(now, "yyyy-MM-dd");
-      const pendingTasks = tasks?.filter(t => 
-        t.status !== "Completed" && 
-        (isToday(parseISO(t.due_date)) || isAfter(parseISO(t.due_date), now) || t.due_date === today)
-      ).length || 0;
+      const today = getIstDateString(now);
+      const activeTasks = (tasks || []).filter((task) =>
+        task.is_deleted !== true && !isTerminalTaskStatus(task.status)
+      );
+      const pendingTasks = activeTasks.filter((task) => {
+        const dueDate = parseCalendarDateLocal(task.due_date);
+        if (!dueDate || calculateTaskStatus(task) === "Overdue") return false;
+        return formatDateOnlyLocal(dueDate) >= today;
+      }).length;
 
-      const overdueTasks = tasks?.filter(t => 
-        t.status !== "Completed" && 
-        isBefore(parseISO(t.due_date), now) && 
-        t.due_date !== today
-      ).length || 0;
+      const overdueTasks = activeTasks.filter((task) =>
+        calculateTaskStatus(task) === "Overdue"
+      ).length;
 
       const activeCustomers = customers?.filter(c => c.status === "active").length || 0;
       

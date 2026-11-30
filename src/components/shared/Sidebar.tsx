@@ -36,6 +36,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { supabase } from "@/integrations/supabase/client";
 import { realtimeRegistry } from "@/lib/realtimeRegistry";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 
 interface NavigationItem {
   name: string;
@@ -109,24 +110,34 @@ export function SidebarNav() {
     try {
       setCountsLoading(true);
 
-      const [{ count: leadsCount, error: leadsError }, { count: tasksCount, error: tasksError }] =
-        await Promise.all([
-          supabase
-            .from("leads")
-            .select("id", { count: "exact", head: true })
-            .or("is_converted.is.null,is_converted.eq.false"),
-          supabase
-            .from("tasks")
-            .select("id", { count: "exact", head: true })
-            .neq("status", "Completed")
-            .eq("is_deleted", false),
-        ]);
+      const [
+        { count: leadsCount, error: leadsError },
+        { data: taskRows, error: tasksError },
+      ] = await Promise.all([
+        supabase
+          .from("leads")
+          .select("id", { count: "exact", head: true })
+          .or("is_converted.is.null,is_converted.eq.false"),
+        supabase
+          .from("tasks")
+          .select("id, status, lead:leads(status, is_deleted)")
+          .eq("is_deleted", false)
+          .not("status", "in", '("Completed","Cancelled")'),
+      ]);
 
       if (leadsError) throw leadsError;
       if (tasksError) throw tasksError;
 
+      const activeTaskCount = (taskRows || []).filter((task) =>
+        !isTerminalTaskStatus(task.status) &&
+        task.lead?.status !== "lost" &&
+        task.lead?.status !== "pending_lost" &&
+        task.lead?.status !== "deleted" &&
+        task.lead?.is_deleted !== true
+      ).length;
+
       setLeadCount(leadsCount ?? 0);
-      setTaskCount(tasksCount ?? 0);
+      setTaskCount(activeTaskCount);
     } catch (error) {
       console.error("Error fetching sidebar counts:", error);
       // Fail silently: badges will hide instead of showing incorrect numbers.
