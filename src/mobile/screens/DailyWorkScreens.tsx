@@ -72,11 +72,16 @@ import {
 import { useActiveStaffOptions } from '@/hooks/useActiveStaff';
 
 import { normalizePhone10 } from '@/lib/phone';
+import { isEntityTypeMatch } from '@/lib/entityType';
 import {
   isProfessionalDesignation,
   resolveProfessionalForProfessionalLead,
   type ProfessionalLeadCandidate,
 } from '@/lib/professionalResolver';
+import {
+  buildTaskSheetContacts,
+  type TaskSheetAdditionalContactInput,
+} from '@/mobile/lib/taskSheetContacts';
 import { getRescheduleReasonSuggestions, OUTCOME_OPTIONS } from '@/constants/taskConstants';
 import type { ActivityType } from '@/constants/activityLogConstants';
 
@@ -280,6 +285,26 @@ function resolveLeadProfessional(
   if (!professionalId) return null;
 
   return professionals.get(professionalId) ?? null;
+}
+
+/**
+ * Normalized name used to compare two people for a possible merge.
+ */
+function normalizedContactName(value: string | null | undefined): string {
+  return (value ?? '').trim().toLocaleLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * True when both values resolve to the same normalized 10-digit phone.
+ */
+function isSamePhone(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  const leftKey = normalizePhone10(left ?? '');
+  const rightKey = normalizePhone10(right ?? '');
+  if (!leftKey || !rightKey) return false;
+  return leftKey === rightKey;
 }
 
 /**
@@ -1493,6 +1518,9 @@ export const TaskDetailSheet: React.FC<{
   const { toast } = useToast();
   const control = useControlPanelView();
   const resolveEntity = useTaskEntityResolver(control.getOptionLabel);
+  const { leads: taskSheetLeads } = useLeads();
+  const { customers: taskSheetCustomers } = useCustomers();
+  const { professionals: taskSheetProfessionals } = useProfessionals();
 
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [rescheduleReason, setRescheduleReason] = useState('');
@@ -1500,6 +1528,14 @@ export const TaskDetailSheet: React.FC<{
   /** The last failure of a sheet action — shown inline, the sheet stays open. */
   const [actionError, setActionError] = useState<string | null>(null);
   const [waDialogOpen, setWaDialogOpen] = useState(false);
+  /**
+   * `lead_professionals` rows for the lead the sheet is open on. A professional
+   * linked to the lead is a contact of the task even when the lead row never
+   * saved them as an additional contact.
+   */
+  const [leadProfessionalLinks, setLeadProfessionalLinks] = useState<
+    Array<{ professional_id: string; is_primary_contact: boolean }>
+  >([]);
   /** Writing a task needs `tasks.edit` — a read-only role gets no CTAs. */
   const canEditTasks = hasPermission('tasks.edit');
 
@@ -1529,9 +1565,256 @@ export const TaskDetailSheet: React.FC<{
     setWaDialogOpen(false);
   }, [open, taskId]);
 
+  /**
+   * The lead whose professional links the sheet needs. The same resolver the
+   * sheet body uses decides it, so the junction query always targets the lead
+   * whose contacts are on screen.
+   */
+  const taskSheetTargetLeadId = useMemo(() => {
+    if (!open || !task) return null;
+    const resolved = resolveEntity(task);
+    if (resolved.entityType === 'lead' && resolved.entityId) return resolved.entityId;
+    return liveTask?.lead_id ?? null;
+  }, [open, task, resolveEntity, liveTask?.lead_id]);
+
+  /**
+   * Loads the `lead_professionals` junction rows for the open lead.
+   *
+   * The hook is unconditional — the sheet body returns early when it is
+   * closed, so the query has to live above that guard.
+   */
+  useEffect(() => {
+    if (!open || !taskSheetTargetLeadId) {
+      setLeadProfessionalLinks([]);
+      return;
+    }
+
+    // The links of the previously opened lead must not leak into the new one
+    // while the query is still in flight.
+    setLeadProfessionalLinks((current) => (current.length === 0 ? current : []));
+
+    let cancelled = false;
+    void (async () => {
+      const { data, error } = await supabase
+        .from('lead_professionals')
+        .select('professional_id, is_primary_contact')
+        .eq('lead_id', taskSheetTargetLeadId);
+      if (cancelled) return;
+      if (error) {
+        console.warn('[task sheet] failed to load lead professional links', error);
+        setLeadProfessionalLinks([]);
+        return;
+      }
+      const rows = (data ?? []) as Array<{
+        professional_id?: string | null;
+        is_primary_contact?: boolean | null;
+      }>;
+      setLeadProfessionalLinks(
+        rows
+          .filter((row) => Boolean(row.professional_id))
+          .map((row) => ({
+            professional_id: String(row.professional_id),
+            is_primary_contact: row.is_primary_contact === true,
+          })),
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, taskSheetTargetLeadId]);
+
   if (!open || !task) return null;
 
   const entity = resolveEntity(task);
+  const taskSheetProfessionalById = new Map<string, LiveProfessional>(
+    taskSheetProfessionals.map((professional) => [professional.id, professional]),
+  );
+  const taskSheetProfessionalCandidates: ProfessionalLeadCandidate[] =
+    taskSheetProfessionals.map((professional) => ({
+      id: professional.id,
+      phone: professional.phone,
+      alternate_phone: professional.alternate_phone,
+      status: professional.status,
+    }));
+  const taskSheetAdditionalContacts: TaskSheetAdditionalContactInput[] = [];
+  let primaryAlternatePhone: string | null = null;
+
+  /**
+   * The Control Panel label of a professional type — the raw column value is a
+   * code, the badge has to show the human-readable role.
+   */
+  const formatProfRole = (raw?: string | null) =>
+    raw ? control.getOptionLabel('professionals', 'professional_type', raw) || raw : 'Professional';
+
+  /**
+   * Adds a professional as a contact of the task. The professional record is
+   * the canonical source for the name and the badge role.
+   */
+  const pushLinkedProfessional = (
+    professional: LiveProfessional,
+    options: { id?: string; isPrimaryContact?: boolean } = {},
+  ) => {
+    taskSheetAdditionalContacts.push({
+      id: options.id ?? `linked-professional-${professional.id}`,
+      name: professional.name,
+      phone: professional.phone,
+      alternate_phone: professional.alternate_phone,
+      designation: formatProfRole(professional.professional_type),
+      professional_id: professional.id,
+      is_primary_contact: options.isPrimaryContact ?? false,
+      linkedProfessional: {
+        id: professional.id,
+        name: professional.name,
+        professional_type: formatProfRole(professional.professional_type),
+        phone: professional.phone,
+        alternate_phone: professional.alternate_phone,
+      },
+    });
+  };
+
+  if (entity.entityId && entity.entityType === 'lead') {
+    const liveLead = taskSheetLeads.find((lead) => lead.id === entity.entityId) ?? null;
+    const mobileLead = liveLead ? toMobileLead(liveLead) : null;
+    primaryAlternatePhone = mobileLead?.alternate_phone ?? null;
+    mobileLead?.additional_contacts.forEach((contact) => {
+      const linkedProfessional = contact.professional_id
+        ? taskSheetProfessionalById.get(contact.professional_id) ?? null
+        : null;
+      taskSheetAdditionalContacts.push({
+        id: contact.id,
+        name: contact.name,
+        phone: contact.phone,
+        alternate_phone: contact.alternate_phone,
+        relation: contact.relation,
+        designation: contact.designation,
+        professional_id: contact.professional_id,
+        is_primary_contact: contact.is_primary_contact,
+        is_professional: contact.is_professional,
+        linkedProfessional: linkedProfessional
+          ? {
+              id: linkedProfessional.id,
+              name: linkedProfessional.name,
+              professional_type: formatProfRole(linkedProfessional.professional_type),
+              phone: linkedProfessional.phone,
+              alternate_phone: linkedProfessional.alternate_phone,
+            }
+          : null,
+      });
+    });
+
+    const linkedLeadProfessional = resolveLeadProfessional(
+      liveLead?.designation ?? task.lead?.designation,
+      liveLead?.phone ?? task.lead?.phone,
+      taskSheetProfessionalCandidates,
+      taskSheetProfessionalById,
+    );
+    // The lead may be the professional. When both the lead row and the
+    // professional row describe the same person, the primary row already shows
+    // them — a second card with the same name and phone is a duplicate, not
+    // another contact.
+    const linkedLeadProfessionalIsPrimaryEntity =
+      Boolean(linkedLeadProfessional) && linkedLeadProfessional!.id === entity.entityId;
+    const linkedLeadProfessionalDuplicatesPrimary =
+      Boolean(linkedLeadProfessional) &&
+      normalizedContactName(linkedLeadProfessional!.name) ===
+        normalizedContactName(entity.name) &&
+      isSamePhone(linkedLeadProfessional!.phone, entity.phone);
+    if (
+      linkedLeadProfessional &&
+      !linkedLeadProfessionalIsPrimaryEntity &&
+      !linkedLeadProfessionalDuplicatesPrimary &&
+      !taskSheetAdditionalContacts.some(
+        (contact) => contact.professional_id === linkedLeadProfessional.id,
+      )
+    ) {
+      pushLinkedProfessional(linkedLeadProfessional, {
+        id: `linked-professional-${linkedLeadProfessional.id}`,
+      });
+    }
+  } else if (entity.entityId && entity.entityType === 'customer') {
+    const liveCustomer =
+      taskSheetCustomers.find((customer) => customer.id === entity.entityId) ?? null;
+    const mobileCustomer = liveCustomer ? toMobileCustomer(liveCustomer) : null;
+    primaryAlternatePhone = mobileCustomer?.alternate_phone ?? null;
+    mobileCustomer?.additional_contacts.forEach((contact) => {
+      const linkedProfessional = contact.professional_id
+        ? taskSheetProfessionalById.get(contact.professional_id) ?? null
+        : null;
+      taskSheetAdditionalContacts.push({
+        id: contact.id,
+        name: contact.name,
+        phone: contact.phone,
+        alternate_phone: contact.alternate_phone,
+        relation: contact.relation,
+        designation: contact.designation,
+        professional_id: contact.professional_id,
+        is_primary_contact: contact.is_primary_contact,
+        is_professional: contact.is_professional,
+        linkedProfessional: linkedProfessional
+          ? {
+              id: linkedProfessional.id,
+              name: linkedProfessional.name,
+              professional_type: formatProfRole(linkedProfessional.professional_type),
+              phone: linkedProfessional.phone,
+              alternate_phone: linkedProfessional.alternate_phone,
+            }
+          : null,
+      });
+    });
+  } else if (entity.entityId && entity.entityType === 'professional') {
+    const liveProfessional = taskSheetProfessionalById.get(entity.entityId) ?? null;
+    const mobileProfessional = liveProfessional ? toMobileProfessional(liveProfessional) : null;
+    primaryAlternatePhone = mobileProfessional?.alternate_phone ?? null;
+  }
+
+  // A task can point at a professional directly. That professional is a contact
+  // of the task even when the lead never saved them as an additional contact.
+  if (
+    isEntityTypeMatch(task.related_entity_type, 'professional') &&
+    task.related_entity_id &&
+    !(entity.entityType === 'professional' && entity.entityId === task.related_entity_id)
+  ) {
+    const dualLinkedProfessional = taskSheetProfessionalById.get(task.related_entity_id);
+    if (dualLinkedProfessional) {
+      pushLinkedProfessional(dualLinkedProfessional, {
+        id: `task-professional-${dualLinkedProfessional.id}`,
+      });
+    }
+  }
+
+  // Every professional linked to the lead through `lead_professionals`. The
+  // junction row is the link — the lead row does not have to repeat it as an
+  // additional contact.
+  leadProfessionalLinks.forEach((link) => {
+    if (entity.entityType === 'professional' && entity.entityId === link.professional_id) return;
+    if (
+      taskSheetAdditionalContacts.some(
+        (contact) => contact.professional_id === link.professional_id,
+      )
+    ) {
+      return;
+    }
+    const professional = taskSheetProfessionalById.get(link.professional_id);
+    if (!professional) return;
+    pushLinkedProfessional(professional, {
+      id: `lead-professional-${professional.id}`,
+      isPrimaryContact: link.is_primary_contact === true,
+    });
+  });
+
+  const taskSheetContacts = buildTaskSheetContacts({
+    taskId: task.id,
+    primaryEntity: {
+      entityType: entity.entityType,
+      entityId: entity.entityId,
+      name: entity.name,
+      role: entity.role,
+      phone: entity.phone,
+      alternatePhone: primaryAlternatePhone,
+    },
+    additionalContacts: taskSheetAdditionalContacts,
+  });
   const directionsUrl = resolveTaskDirectionsUrl({
     primaryEntity: {
       site_plus_code: entity.plusCode,
@@ -1903,7 +2186,7 @@ export const TaskDetailSheet: React.FC<{
             href={directionsUrl ?? undefined}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label="Open Directions"
+            aria-label="Open Maps"
             aria-disabled={!directionsUrl}
             tabIndex={directionsUrl ? 0 : -1}
             onClick={(event) => {
@@ -1914,6 +2197,7 @@ export const TaskDetailSheet: React.FC<{
               : "min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#F8F9FA] border border-[#E2E8F0] text-[#8A8A94] flex flex-col items-center justify-center gap-0.5 cursor-not-allowed"}
           >
             <Navigation className="w-4 h-4 shrink-0" />
+            <span className="font-utility text-[11px] font-semibold whitespace-nowrap">Maps</span>
           </a>
 
           <SnoozeMenu
@@ -1943,38 +2227,78 @@ export const TaskDetailSheet: React.FC<{
 
         </div>
 
-        <div className="w-full min-h-[54px] px-3.5 py-2.5 rounded-[12px] border border-[#E2E8F0] bg-white flex items-center gap-2.5">
-          <EntityBadge kind={entity.entityType} subLabel={entity.role} />
-          <div className="min-w-0 flex-1 flex flex-col items-start gap-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                if (!entity.entityId) return;
-                onNavigate({
-                  name: 'entity_profile',
-                  entityType: entity.entityType,
-                  entityId: entity.entityId,
-                });
-              }}
-              className="w-full min-w-0 min-h-[44px] flex items-center justify-between gap-2 text-left"
-            >
-              <span className="text-sm font-bold text-[#1A1A2E] truncate">{entity.name}</span>
-              <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
-            </button>
-            <MobilePhoneLink
-              phone={entity.phone}
-              target={{
-                entityType: entity.entityType,
-                entityId: entity.entityId,
-                entityName: entity.name,
-                taskId: task.id,
-              }}
-              onBeginCall={onBeginCall}
-              onOpenCallOutcome={onOpenCallOutcome}
-              className="inline-flex items-center gap-1 min-h-[44px] font-utility text-xs font-semibold text-[#1A1A2E] underline decoration-[#C9A84C] underline-offset-2 active:opacity-70"
-            />
-          </div>
-        </div>
+        {taskSheetContacts.length > 0 ? (
+          <section className="w-full overflow-hidden rounded-[12px] border border-[#E2E8F0] bg-white">
+            {taskSheetContacts.length > 1 ? (
+              <div className="px-3.5 pt-3">
+                <h3 className="font-utility text-xs font-bold uppercase tracking-wider text-[#47464C]">
+                  Contacts ({taskSheetContacts.length})
+                </h3>
+              </div>
+            ) : null}
+            <div className="divide-y divide-[#F1F5F9]">
+              {taskSheetContacts.map((person) => (
+                <div key={person.key} className="px-3.5 py-3">
+                  {person.profileTarget ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onNavigate({
+                          name: 'entity_profile',
+                          entityType: person.profileTarget!.entityType,
+                          entityId: person.profileTarget!.entityId,
+                        })
+                      }
+                      className="w-full min-w-0 min-h-[44px] flex items-center gap-2 text-left"
+                    >
+                      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
+                        <span
+                          className={
+                            person.isPrimary
+                              ? 'text-base font-bold text-[#1A1A2E] leading-snug break-words'
+                              : 'text-[15px] font-bold text-[#1A1A2E] leading-snug break-words'
+                          }
+                        >
+                          {person.name}
+                        </span>
+                        <EntityBadge kind={person.badgeKind} subLabel={person.role} />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
+                    </button>
+                  ) : (
+                    <div className="w-full min-w-0 min-h-[44px] flex items-center gap-2">
+                      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
+                        <span className="text-[15px] font-bold text-[#1A1A2E] leading-snug break-words">
+                          {person.name}
+                        </span>
+                        <EntityBadge kind={person.badgeKind} subLabel={person.role} />
+                      </div>
+                    </div>
+                  )}
+                  {person.phones.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
+                      {person.phones.map((phone) => (
+                        <MobilePhoneLink
+                          key={`${person.key}:phone:${phone}`}
+                          phone={phone}
+                          target={person.callTargetBase}
+                          onBeginCall={onBeginCall}
+                          onOpenCallOutcome={onOpenCallOutcome}
+                          displayText={formatPhoneDisplay(phone)}
+                          className="inline-flex min-h-[44px] items-center py-1 font-utility text-[13px] font-semibold text-[#1A1A2E] underline decoration-[#C9A84C] underline-offset-2 active:opacity-70"
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="inline-flex min-h-[44px] items-center text-xs text-[#8A8A94]">
+                      No phone number
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
 
         {rescheduleOpen && (
           <div className="p-3.5 rounded-[12px] bg-[#F8F9FA] border border-[#E2E8F0] space-y-3">
