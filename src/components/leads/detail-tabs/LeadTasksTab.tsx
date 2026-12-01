@@ -44,8 +44,10 @@ import { TaskDetailView } from '@/components/tasks/TaskDetailView';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
 import { getStaffDisplayName } from '@/lib/kitHelpers';
 import { calculateTaskStatus } from "@/lib/taskStatusService";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { supabase } from "@/integrations/supabase/client";
 import { isProfessionalDesignation, normalizePhone } from "@/lib/professionalResolver";
+import { isEntityTypeMatch } from "@/lib/entityType";
 
 interface LeadTasksTabProps {
   lead: Lead;
@@ -65,6 +67,14 @@ const statusStyles: Record<string, { label: string; className: string }> = {
   'Completed': { label: 'Completed', className: 'bg-green-100 text-green-700' },
   'Overdue': { label: 'Overdue', className: 'bg-red-100 text-red-700' },
 };
+
+/**
+ * The detail tabs share one status rule: the calculated status is the single
+ * source of truth, so "Completed" covers a stored status, a `completed_at`
+ * stamp and any casing variant.
+ */
+const isTaskOpen = (calculatedStatus: string | null | undefined) =>
+  !isTerminalTaskStatus(calculatedStatus);
 
 export function LeadTasksTab({ lead, highlightTaskId }: LeadTasksTabProps) {
   const { tasks, loading, updateTask, addTask, deleteTask, refetch } = useTasks();
@@ -167,26 +177,30 @@ export function LeadTasksTab({ lead, highlightTaskId }: LeadTasksTabProps) {
   const leadTasks = useMemo(() => {
     const matchingTasks = tasks.filter((task) =>
       task.lead_id === lead.id ||
-      (task.related_entity_type === "lead" && task.related_entity_id === lead.id) ||
+      (isEntityTypeMatch(task.related_entity_type, "lead") && task.related_entity_id === lead.id) ||
       (!!primaryProfessionalId &&
-        task.related_entity_type === "professional" &&
+        isEntityTypeMatch(task.related_entity_type, "professional") &&
         task.related_entity_id === primaryProfessionalId)
     );
 
     const tasksById = new Map<string, (typeof tasks)[number]>();
     matchingTasks.forEach((task) => tasksById.set(task.id, task));
-    let filtered = Array.from(tasksById.values());
+
+    let filtered = Array.from(tasksById.values()).map((task) => ({
+      ...task,
+      calculatedStatus: calculateTaskStatus(task),
+    }));
 
     switch (filter) {
       case 'open':
-        filtered = filtered.filter(t => t.status !== 'Completed');
+        filtered = filtered.filter(t => isTaskOpen(t.calculatedStatus));
         break;
       case 'completed':
-        filtered = filtered.filter(t => t.status === 'Completed');
+        filtered = filtered.filter(t => t.calculatedStatus === 'Completed');
         break;
       case 'overdue':
-        filtered = filtered.filter(t => 
-          t.status !== 'Completed' && isPast(new Date(t.due_date)) && !isToday(new Date(t.due_date))
+        filtered = filtered.filter(t =>
+          isTaskOpen(t.calculatedStatus) && t.calculatedStatus === 'Overdue'
         );
         break;
     }

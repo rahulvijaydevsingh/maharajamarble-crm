@@ -5,6 +5,9 @@
  * over Active Tasks. A missing joined lead is an orphan only when lead_id is
  * non-null, so Customer and Professional tasks remain in Active Tasks.
  */
+import { calculateTaskStatus } from "@/lib/taskStatusService";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
+
 export interface PartitionableTask {
   id?: string;
   lead_id?: string | null;
@@ -54,4 +57,50 @@ export function partitionDesktopTasks<T extends PartitionableTask>(
     else partition.active.push(task);
   }
   return partition;
+}
+
+/**
+ * Minimal task shape the shared "active task" counter needs.
+ *
+ * It is deliberately structural so a raw Supabase row (with a joined
+ * `lead:leads(...)` object) can be passed straight in.
+ */
+export interface CountableTaskLike {
+  status?: string | null;
+  completed_at?: string | null;
+  due_date?: string | null;
+  due_time?: string | null;
+  is_deleted?: boolean | null;
+  lead?: { status?: string | null; deleted_at?: string | null } | null;
+}
+
+/** Lead states that must never keep a task in an "active work" count. */
+const EXCLUDED_LEAD_STATUSES = new Set(["lost", "pending_lost", "deleted"]);
+
+/**
+ * Shared active-task predicate for the Sidebar badge and the Dashboard KPIs.
+ *
+ * - Excludes soft-deleted tasks and terminal calculated statuses
+ *   (Completed/Cancelled, including a stale `completed_at`).
+ * - Excludes tasks whose visible joined lead is lost, pending_lost or
+ *   soft-deleted.
+ * - Intentionally RETAINS rows where `task.lead == null`: Customer and
+ *   Professional tasks have no lead at all, and for non-admins the RLS policy
+ *   masks the joined lead row even though the task is real and actionable.
+ */
+export function isCountableActiveTask(
+  task: CountableTaskLike,
+  now: Date = new Date(),
+): boolean {
+  if (!task) return false;
+  if (task.is_deleted === true) return false;
+
+  const computed = calculateTaskStatus(task, now);
+  if (isTerminalTaskStatus(computed)) return false;
+
+  const leadStatus = (task.lead?.status ?? "").trim().toLowerCase();
+  if (leadStatus && EXCLUDED_LEAD_STATUSES.has(leadStatus)) return false;
+  if (task.lead?.deleted_at) return false;
+
+  return true;
 }

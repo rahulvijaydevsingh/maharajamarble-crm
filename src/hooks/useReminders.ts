@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
@@ -40,12 +40,159 @@ export interface ReminderInsert {
   assigned_to: string;
 }
 
-export function useReminders(entityType?: string, entityId?: string, assignedTo?: string) {
+/**
+ * How a reminder list is scoped to an assignee.
+ *
+ * - `all`    — no assignee filter was requested.
+ * - `none`   — an assignee list was requested but resolved to nothing, so
+ *              nothing can match.
+ * - `filter` — match one of the given aliases.
+ */
+export interface ReminderAssigneeScope {
+  mode: "all" | "none" | "filter";
+  rawList: string[];
+  lowerSet: Set<string>;
+  key: string;
+}
+
+/**
+ * Normalises the `assignedTo` argument of `useReminders` into a stable scope.
+ *
+ * The previous implementation compared `reminder.assigned_to === assignedTo`
+ * verbatim, so a reminder assigned to `"Mandeep Singh"` was evicted from the
+ * list the moment it arrived as `"mandeep singh"` — and an array of aliases
+ * never matched anything at all. The scope is now case-insensitive and the
+ * matching is always done against the normalised alias set.
+ */
+export function normalizeReminderAssignees(
+  assignedTo?: string | string[],
+): ReminderAssigneeScope {
+  if (assignedTo === undefined) {
+    return { mode: "all", rawList: [], lowerSet: new Set(), key: "__all__" };
+  }
+
+  const list = (Array.isArray(assignedTo) ? assignedTo : [assignedTo])
+    .map((value) => (value ?? "").trim())
+    .filter(Boolean);
+
+  if (list.length === 0) {
+    return { mode: "none", rawList: [], lowerSet: new Set(), key: "__none__" };
+  }
+
+  const deduped = Array.from(new Set(list));
+  const lowerList = Array.from(new Set(deduped.map((value) => value.toLowerCase()))).sort();
+
+  return {
+    mode: "filter",
+    rawList: deduped,
+    lowerSet: new Set(lowerList),
+    key: lowerList.join("\0"),
+  };
+}
+
+/**
+ * True when a reminder belongs to the requested scope.
+ *
+ * The assignee comparison is case-insensitive so a realtime INSERT/UPDATE can
+ * never evict the user's own reminder because the stored name differs in
+ * casing from the alias the user is signed in with.
+ */
+export function matchesReminderScope(
+  reminder: Pick<Reminder, "entity_type" | "entity_id" | "assigned_to">,
+  scope: {
+    entityType?: string;
+    entityId?: string;
+    assigneeMode: "all" | "none" | "filter";
+    assigneeLowerSet: Set<string>;
+  },
+): boolean {
+  const matchesEntity =
+    !scope.entityType ||
+    (reminder.entity_type === scope.entityType && reminder.entity_id === scope.entityId);
+  if (!matchesEntity) return false;
+  if (scope.assigneeMode === "all") return true;
+  if (scope.assigneeMode === "none") return false;
+  return scope.assigneeLowerSet.has((reminder.assigned_to ?? "").trim().toLowerCase());
+}
+
+/**
+ * Escapes SQL LIKE metacharacters so an assignee alias is matched literally.
+ *
+ * Postgres treats backslash as the LIKE escape character; escaping it first
+ * preserves literal backslashes while the following replacements neutralise
+ * the wildcard meaning of percent and underscore.
+ */
+export function escapeSqlLikePattern(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+}
+
+/**
+ * Escapes a literal ILIKE value inside a quoted PostgREST logical filter.
+ *
+ * The SQL LIKE escapes are applied first; backslashes are then doubled for
+ * PostgREST's quoted-value grammar, and double quotes are escaped last.
+ */
+export function escapePostgrestIlikeOrValue(value: string): string {
+  return escapeSqlLikePattern(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+/**
+ * The part of a Supabase query builder that the assignee filter needs.
+ *
+ * Typing it structurally keeps the helper usable with every PostgREST builder
+ * without falling back to `any`.
+ */
+export interface AssigneeFilterableQuery {
+  or: (filters: string) => AssigneeFilterableQuery;
+}
+
+export function useReminders(entityType?: string, entityId?: string, assignedTo?: string | string[]) {
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
   const { toast } = useToast();
   const { user, loading: authLoading } = useAuth();
   const remindersChannel = useRemindersChannel();
+
+  // `assignedTo` is frequently an inline array, so it is normalised into a
+  // primitive key first. Every effect and callback below depends on that key
+  // instead of the array identity, which prevents an endless
+  // fetch → setState → re-render loop.
+  const assigneeKey = useMemo(
+    () => normalizeReminderAssignees(assignedTo).key,
+    [assignedTo],
+  );
+
+  // The scope is intentionally memoised on the primitive key: an inline array
+  // with unchanged content must not produce a new scope object.
+  const assigneeScope = useMemo(
+    () => normalizeReminderAssignees(assignedTo),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [assigneeKey],
+  );
+
+  /**
+   * Applies the assignee filter to a reminders query.
+   *
+   * The comparison is case-insensitive on the database side via `ilike`, so a
+   * row stored as `"Mandeep Singh"` still matches an alias list that contains
+   * `"mandeep singh"`.
+   */
+  const applyAssigneeFilter = useCallback(
+    <Q extends AssigneeFilterableQuery>(query: Q): Q => {
+      if (assigneeScope.mode !== "filter") return query;
+      if (assigneeScope.rawList.length === 0) return query;
+
+      const orFilter = assigneeScope.rawList
+        .map((value) => `assigned_to.ilike."${escapePostgrestIlikeOrValue(value)}"`)
+        .join(",");
+      if (!orFilter) return query;
+
+      // PostgREST's `or()` returns the same builder, so the cast is exact.
+      return query.or(orFilter) as Q;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [assigneeScope.key],
+  );
 
   const fetchReminders = useCallback(async () => {
     const buildQuery = () => {
@@ -71,7 +218,7 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
       }
 
       query = query.order("reminder_datetime", { ascending: true });
-      return assignedTo ? query.eq("assigned_to", assignedTo) : query;
+      return applyAssigneeFilter(query);
     };
 
     try {
@@ -100,7 +247,7 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
     } finally {
       setLoading(false);
     }
-  }, [assignedTo, entityId, entityType, toast]);
+  }, [applyAssigneeFilter, entityId, entityType, toast]);
 
   const addReminder = async (reminder: ReminderInsert) => {
     try {
@@ -233,6 +380,16 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
     // Wait for the initial auth check before querying (avoids pre-login errors).
     if (authLoading || !user) return;
 
+    // An empty alias list means "no staff member can match" — typically the
+    // profile has not loaded yet. The old implementation sent a magic
+    // `__no_matching_staff_alias__` sentinel to the database; skipping the
+    // query entirely is both correct and cheaper.
+    if (assigneeScope.mode === "none" && (!entityType || !entityId)) {
+      setReminders([]);
+      setLoading(false);
+      return;
+    }
+
     fetchReminders();
 
     // Mount-time catch-up: in bell mode, fetch any reminders that fired in the
@@ -243,14 +400,15 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
         try {
           const now = new Date();
           const tenMinAgo = new Date(now.getTime() - 10 * 60_000).toISOString();
-          let q = supabase
-            .from('reminders')
-            .select('*')
-            .eq('is_dismissed', false)
-            .gte('reminder_datetime', tenMinAgo)
-            .lte('reminder_datetime', now.toISOString())
-            .or(`is_snoozed.eq.false,snooze_until.lte.${now.toISOString()}`);
-          if (assignedTo) q = q.eq('assigned_to', assignedTo);
+          const q = applyAssigneeFilter(
+            supabase
+              .from('reminders')
+              .select('*')
+              .eq('is_dismissed', false)
+              .gte('reminder_datetime', tenMinAgo)
+              .lte('reminder_datetime', now.toISOString())
+              .or(`is_snoozed.eq.false,snooze_until.lte.${now.toISOString()}`),
+          );
           const { data } = await q;
           if (data && data.length) {
             setReminders((prev) => {
@@ -277,13 +435,14 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
     }
 
     // Handler logic shared between context path and fallback path
-    const reminderMatchesScope = (reminder: Reminder) => {
-      const matchesEntity =
-        !entityType ||
-        (reminder.entity_type === entityType && reminder.entity_id === entityId);
-      const matchesAssignee = !assignedTo || reminder.assigned_to === assignedTo;
-      return matchesEntity && matchesAssignee;
+    const scope = {
+      entityType,
+      entityId,
+      assigneeMode: assigneeScope.mode,
+      assigneeLowerSet: assigneeScope.lowerSet,
     };
+    const reminderMatchesScope = (reminder: Reminder) =>
+      matchesReminderScope(reminder, scope);
 
     const handlePayload = (payload: RemindersRealtimePayload) => {
       if (payload.eventType === 'INSERT') {
@@ -326,8 +485,10 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
         remindersChannel.removeListener(handlePayload);
       };
     } else {
-      // Fallback: use shared realtime registry (RemindersProvider not in tree)
-      const rawChannelName = `reminders-${entityType || 'global'}-${entityId || assignedTo || 'all'}`;
+      // Fallback: use shared realtime registry (RemindersProvider not in tree).
+      // The channel name must never contain a raw email or UUID, so only the
+      // entity type and the assignee scope mode are used.
+      const rawChannelName = `reminders-${entityType || 'all'}-${assigneeScope.mode}`;
       const sanitizedChannelName = rawChannelName.replace(/[^a-zA-Z0-9_:-]/g, '_');
       const unsubscribe = realtimeRegistry.subscribe(
         sanitizedChannelName,
@@ -339,7 +500,11 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
         unsubscribe();
       };
     }
-  }, [entityType, entityId, assignedTo, authLoading, user, fetchReminders, remindersChannel]);
+    // `assigneeScope.key` stands in for `assigneeScope.mode` and
+    // `assigneeScope.lowerSet`: it is derived from both, so the effect still
+    // re-runs whenever the scope changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [entityType, entityId, assigneeScope.key, authLoading, user, fetchReminders, remindersChannel, applyAssigneeFilter]);
 
   return {
     reminders,

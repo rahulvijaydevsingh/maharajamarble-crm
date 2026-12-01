@@ -1,7 +1,6 @@
 import React, { useState, useMemo } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -12,6 +11,14 @@ import {
 import { Phone, Mail, MapPin, Calendar, User, GripVertical } from "lucide-react";
 import { format } from "date-fns";
 import { Lead } from "@/hooks/useLeads";
+import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
+import { useActiveStaff } from "@/hooks/useActiveStaff";
+import {
+  buildKanbanGroups,
+  getLeadKanbanDropUpdates,
+  type KanbanColumnOption,
+} from "@/lib/kanbanGrouping";
+import { resolveToFullName } from "@/lib/staffIdentity";
 
 interface LeadKanbanViewProps {
   leads: Lead[];
@@ -27,7 +34,6 @@ const KANBAN_FIELDS = [
   { value: "construction_stage", label: "Construction Stage" },
 ];
 
-const STATUS_OPTIONS = ["new", "in-progress", "quoted", "won", "pending_lost", "lost"];
 const PRIORITY_OPTIONS = ["1", "2", "3", "4", "5"];
 
 const statusLabels: Record<string, string> = {
@@ -57,50 +63,94 @@ const statusColors: Record<string, string> = {
 };
 
 export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanViewProps) {
+  const { getFieldOptions } = useControlPanelSettings();
+  const { staffMembers } = useActiveStaff();
   const [groupBy, setGroupBy] = useState("status");
   const [draggedLead, setDraggedLead] = useState<Lead | null>(null);
 
-  // Get unique column values based on groupBy field
-  const columns = useMemo(() => {
-    if (groupBy === "status") return STATUS_OPTIONS;
-    if (groupBy === "priority") return PRIORITY_OPTIONS;
-    
-    const uniqueValues = new Set<string>();
-    leads.forEach((lead) => {
-      const value = lead[groupBy as keyof Lead];
-      if (value !== null && value !== undefined) {
-        uniqueValues.add(String(value));
-      }
-    });
-    return Array.from(uniqueValues).sort();
-  }, [leads, groupBy]);
+  /**
+   * The Control Panel options of the grouped field. `source` and
+   * `construction_stage` are reconciled through the same builder, so a lead
+   * stored as `"Field Visit"` lands in the canonical `field_visit` column
+   * instead of creating a second, parallel column.
+   */
+  const baseColumns = useMemo<KanbanColumnOption[]>(() => {
+    if (groupBy === "status") {
+      return (getFieldOptions("leads", "status") ?? []).map((option) => ({
+        value: option.value,
+        label: option.label || option.value,
+      }));
+    }
+    if (groupBy === "priority") {
+      return PRIORITY_OPTIONS.map((value) => ({
+        value,
+        label: priorityLabels[value] || `Priority ${value}`,
+      }));
+    }
+    if (groupBy === "source" || groupBy === "construction_stage") {
+      return (getFieldOptions("leads", groupBy) ?? []).map((option) => ({
+        value: option.value,
+        label: option.label || option.value,
+      }));
+    }
+    return [];
+  }, [getFieldOptions, groupBy]);
 
-  // Group leads by selected field
-  const groupedLeads = useMemo(() => {
-    const groups: Record<string, Lead[]> = {};
-    columns.forEach((col) => {
-      groups[col] = [];
-    });
-    
-    leads.forEach((lead) => {
-      const value = String(lead[groupBy as keyof Lead] || "");
-      if (groups[value]) {
-        groups[value].push(lead);
-      } else {
-        // Put in first column if value doesn't match
-        if (columns.length > 0) {
-          groups[columns[0]]?.push(lead);
+  /** Reads the grouped field, resolving assignees to their canonical name. */
+  const getRawValue = useMemo(
+    () =>
+      (lead: Lead): string => {
+        switch (groupBy) {
+          case "status":
+            return lead.status ?? "";
+          case "priority":
+            return lead.priority == null ? "" : String(lead.priority);
+          case "assigned_to":
+            // Legacy rows may store an email; resolve it to the staff member's
+            // canonical full name so those rows merge into the same column.
+            return resolveToFullName(lead.assigned_to, staffMembers, lead.assigned_to ?? "");
+          case "source":
+            return lead.source ?? "";
+          case "construction_stage":
+            return lead.construction_stage ?? "";
+          default:
+            return "";
         }
-      }
-    });
-    
-    return groups;
-  }, [leads, groupBy, columns]);
+      },
+    [groupBy, staffMembers],
+  );
+
+  const getFallbackLabel = useMemo(
+    () =>
+      (value: string): string => {
+        if (groupBy === "status") {
+          return statusLabels[value.trim().toLowerCase()] || value;
+        }
+        if (groupBy === "priority") {
+          return priorityLabels[value.trim()] || `Priority ${value}`;
+        }
+        return value;
+      },
+    [groupBy],
+  );
+
+  const unspecifiedLabel = groupBy === "assigned_to" ? "Unassigned" : "Unspecified";
+
+  const { columns: kanbanColumns, groups: groupedLeads } = useMemo(
+    () =>
+      buildKanbanGroups<Lead>({
+        items: leads,
+        baseColumns,
+        getRawValue,
+        getFallbackLabel,
+        unspecifiedLabel,
+      }),
+    [baseColumns, getFallbackLabel, getRawValue, leads, unspecifiedLabel],
+  );
 
   const getColumnLabel = (value: string) => {
-    if (groupBy === "status") return statusLabels[value] || value;
-    if (groupBy === "priority") return priorityLabels[value] || `Priority ${value}`;
-    return value || "Unassigned";
+    const column = kanbanColumns.find((candidate) => candidate.value === value);
+    return column?.label || value || unspecifiedLabel;
   };
 
   const handleDragStart = (e: React.DragEvent, lead: Lead) => {
@@ -115,22 +165,20 @@ export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanVi
 
   const handleDrop = (e: React.DragEvent, targetColumn: string) => {
     e.preventDefault();
-    if (draggedLead && String(draggedLead[groupBy as keyof Lead]) !== targetColumn) {
-      const updates: Partial<Lead> = {};
-      
-      if (groupBy === "status") {
-        updates.status = targetColumn;
-      } else if (groupBy === "priority") {
-        updates.priority = parseInt(targetColumn);
-      } else if (groupBy === "assigned_to") {
-        updates.assigned_to = targetColumn;
-      } else if (groupBy === "source") {
-        updates.source = targetColumn;
-      } else if (groupBy === "construction_stage") {
-        updates.construction_stage = targetColumn;
-      }
-      
-      onLeadUpdate(draggedLead.id, updates);
+    if (!draggedLead) {
+      setDraggedLead(null);
+      return;
+    }
+
+    const updates = getLeadKanbanDropUpdates(
+      draggedLead,
+      groupBy,
+      targetColumn,
+      staffMembers,
+    );
+
+    if (updates) {
+      onLeadUpdate(draggedLead.id, updates as Partial<Lead>);
     }
     setDraggedLead(null);
   };
@@ -156,24 +204,24 @@ export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanVi
 
       {/* Kanban Columns */}
       <div className="flex gap-4 overflow-x-auto pb-4">
-        {columns.map((column) => (
+        {kanbanColumns.map((column) => (
           <div
-            key={column}
+            key={column.value}
             className="flex-shrink-0 w-[300px]"
             onDragOver={handleDragOver}
-            onDrop={(e) => handleDrop(e, column)}
+            onDrop={(e) => handleDrop(e, column.value)}
           >
-            <Card className={`h-full ${statusColors[column] || "bg-gray-50 border-gray-200"}`}>
+            <Card className={`h-full ${groupBy === "status" ? statusColors[column.value] || "bg-gray-50 border-gray-200" : "bg-gray-50 border-gray-200"}`}>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-medium flex items-center justify-between">
-                  <span>{getColumnLabel(column)}</span>
+                  <span>{getColumnLabel(column.value)}</span>
                   <Badge variant="secondary" className="ml-2">
-                    {groupedLeads[column]?.length || 0}
+                    {groupedLeads.get(column.value)?.length || 0}
                   </Badge>
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-2 max-h-[600px] overflow-y-auto">
-                {groupedLeads[column]?.map((lead) => (
+                {groupedLeads.get(column.value)?.map((lead) => (
                   <Card
                     key={lead.id}
                     className="cursor-pointer hover:shadow-md transition-shadow bg-background"
@@ -231,7 +279,7 @@ export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanVi
                     </CardContent>
                   </Card>
                 ))}
-                {(!groupedLeads[column] || groupedLeads[column].length === 0) && (
+                {(!groupedLeads.get(column.value) || groupedLeads.get(column.value)?.length === 0) && (
                   <div className="text-center text-sm text-muted-foreground py-4">
                     No leads
                   </div>

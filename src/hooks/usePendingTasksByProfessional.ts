@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, createContext, useContext } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import React from "react";
+import { getEntityTypeVariants, isEntityTypeMatch } from "@/lib/entityType";
 
 export interface PendingTaskInfo {
   id: string;
@@ -32,6 +33,15 @@ interface PendingTasksByProfessionalContextType {
 
 const PendingTasksByProfessionalContext = createContext<PendingTasksByProfessionalContextType | undefined>(undefined);
 
+/**
+ * The realtime filter that keeps the subscription on professional-scoped
+ * tasks. The `in` operator is supported by the Realtime server and matches
+ * both the singular and the plural entity-type spelling.
+ */
+export function buildProfessionalTaskRealtimeFilter(): string {
+  return `related_entity_type=in.(${getEntityTypeVariants("professional").join(",")})`;
+}
+
 function usePendingTasksByProfessionalStore() {
   const { user, loading: authLoading } = useAuth();
   const [tasks, setTasks] = useState<PendingTaskInfo[]>([]);
@@ -46,7 +56,7 @@ function usePendingTasksByProfessionalStore() {
         .select("id, title, due_date, due_time, assigned_to, priority, status, related_entity_type, related_entity_id")
         .neq("status", "Completed")
         .neq("status", "Cancelled")
-        .eq("related_entity_type", "professional");
+        .in("related_entity_type", getEntityTypeVariants("professional"));
 
       if (error) throw error;
       setTasks(data || []);
@@ -69,7 +79,7 @@ function usePendingTasksByProfessionalStore() {
           event: "*",
           schema: "public",
           table: "tasks",
-          filter: "related_entity_type=eq.professional",
+          filter: buildProfessionalTaskRealtimeFilter(),
         },
         () => fetchPendingTasks()
       )
@@ -90,7 +100,7 @@ function usePendingTasksByProfessionalStore() {
     const grouped: Record<string, ProfessionalPendingTasks> = {};
 
     tasks.forEach((task: any) => {
-      const professionalId = task.related_entity_type === "professional"
+      const professionalId = isEntityTypeMatch(task.related_entity_type, "professional")
         ? task.related_entity_id : null;
 
       if (!professionalId) return;

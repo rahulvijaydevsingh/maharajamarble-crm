@@ -83,10 +83,11 @@ import { resolveEntityProfileTab } from '@/mobile/lib/entityProfileTaskRouting';
 
 import { supabase } from '@/integrations/supabase/client';
 import { normalizePhone10 } from '@/lib/phone';
+import { isEntityTypeMatch } from '@/lib/entityType';
 import { getLeadConversionAction, isLeadConverted } from '@/lib/leadConversionEligibility';
 import type { LeadConversionState } from '@/lib/leadConversionEligibility';
 import { getProfessionalLeadRoleBadges } from '@/lib/professionalLeadAssociations';
-import { resolveProfessionalForProfessionalLead } from '@/lib/professionalResolver';
+import { fetchAndResolveProfessionalForLead, isProfessionalDesignation, resolveProfessionalForProfessionalLead } from '@/lib/professionalResolver';
 import { extractReferredBy } from '@/lib/referredBy';
 
 import { EntityBadge, StatusBadge, SubHeader } from '@/mobile/shell/MobileShell';
@@ -640,6 +641,7 @@ export const EntityProfilePage: React.FC<{
       contact_designation: string | null;
     }>
   >([]);
+  const [primaryProfessionalId, setPrimaryProfessionalId] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -766,6 +768,40 @@ export const EntityProfilePage: React.FC<{
             humanizeToken(professional?.professional_type),
         );
 
+  /* --- lead task identity guard ----------------------------------------- */
+
+  useEffect(() => {
+    let cancelled = false;
+    setPrimaryProfessionalId(null);
+
+    if (entityType !== 'lead' || !lead?.id) return undefined;
+
+    // Mirror the desktop rule (AGENTS.md): only a lead that itself carries a
+    // professional designation may share professional tasks. The previous
+    // implementation also fell back to a client-side scan of the
+    // `professionals` list and to its first row, which linked an arbitrary
+    // professional to a lead and leaked that professional's tasks into the
+    // lead's tab.
+    if (!isProfessionalDesignation(lead.designation)) return undefined;
+
+    void fetchAndResolveProfessionalForLead({
+      id: lead.id,
+      designation: lead.designation,
+      phone: lead.phone,
+    })
+      .then((resolved) => {
+        if (!cancelled) setPrimaryProfessionalId(resolved?.id ?? null);
+      })
+      .catch((error) => {
+        console.warn('[mobile lead tasks] failed to resolve linked professional', error);
+        if (!cancelled) setPrimaryProfessionalId(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [entityType, lead?.id, lead?.designation, lead?.phone]);
+
   /* --- the lead <-> professional junction ------------------------------- */
 
   useEffect(() => {
@@ -890,18 +926,25 @@ export const EntityProfilePage: React.FC<{
     const mapped = tasks.map((task) => toMobileTask(task)).filter(isTaskActiveAndNotOrphan);
     const filteredTasks = mapped.filter((task) => {
       if (entityType === 'lead') {
-        return (
+        const leadTask =
           task.lead_id === entityId ||
-          (task.related_entity_type === 'lead' && task.related_entity_id === entityId)
-        );
+          (isEntityTypeMatch(task.related_entity_type, 'lead') && task.related_entity_id === entityId);
+        const primaryProfessionalTask =
+          !!primaryProfessionalId &&
+          isEntityTypeMatch(task.related_entity_type, 'professional') &&
+          task.related_entity_id === primaryProfessionalId;
+        return leadTask || primaryProfessionalTask;
       }
       if (entityType === 'customer') {
-        return task.related_entity_type === 'customer' && task.related_entity_id === entityId;
+        return isEntityTypeMatch(task.related_entity_type, 'customer') && task.related_entity_id === entityId;
       }
-      return task.related_entity_type === 'professional' && task.related_entity_id === entityId;
+      return isEntityTypeMatch(task.related_entity_type, 'professional') && task.related_entity_id === entityId;
     });
-    return sortTasksByUrgency(filteredTasks);
-  }, [tasks, entityType, entityId]);
+
+    const tasksById = new Map<string, CrmTask>();
+    filteredTasks.forEach((task) => tasksById.set(task.id, task));
+    return sortTasksByUrgency(Array.from(tasksById.values()));
+  }, [tasks, entityType, entityId, primaryProfessionalId]);
 
   /* --- handlers --------------------------------------------------------- */
 

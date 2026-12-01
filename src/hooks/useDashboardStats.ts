@@ -1,6 +1,10 @@
 import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { startOfMonth, endOfMonth, subMonths, format, isAfter, parseISO, isToday, isBefore } from "date-fns";
+import { calculateTaskStatus } from "@/lib/taskStatusService";
+import { isCountableActiveTask } from "@/lib/taskPartition";
+import { fetchAllPages } from "@/lib/supabasePagination";
+import { getIstDateString } from "@/lib/dateRange";
 
 export interface DashboardStats {
   totalLeads: number;
@@ -14,6 +18,35 @@ export interface DashboardStats {
   customersTrend: number;
   upcomingReminders: number;
   leadSources: { name: string; value: number }[];
+}
+
+interface DashboardLeadRow {
+  id: string;
+  created_at: string;
+  source: string | null;
+  is_converted: boolean | null;
+}
+
+interface DashboardTaskRow {
+  id: string;
+  status: string | null;
+  due_date: string | null;
+  due_time: string | null;
+  completed_at: string | null;
+  is_deleted: boolean | null;
+  lead: { status: string | null; deleted_at: string | null } | null;
+}
+
+interface DashboardCustomerRow {
+  id: string;
+  status: string | null;
+  created_at: string;
+}
+
+interface DashboardReminderRow {
+  id: string;
+  is_dismissed: boolean;
+  reminder_datetime: string;
 }
 
 export function useDashboardStats() {
@@ -41,26 +74,59 @@ export function useDashboardStats() {
       const startLastMonth = startOfMonth(subMonths(now, 1));
       const endLastMonth = endOfMonth(subMonths(now, 1));
 
-      // Fetch data in parallel
+      // Fetch data in parallel. Every list is paginated: a single PostgREST
+      // page stops at 1,000 rows, which silently truncated the KPI counts.
       const [
         { data: leads, error: leadsError },
         { data: tasks, error: tasksError },
         { data: customers, error: customersError },
         { data: reminders, error: remindersError },
       ] = await Promise.all([
-        supabase
-          .from("leads")
-          .select("id, created_at, source, is_converted"),
-        supabase
-          .from("tasks")
-          .select("id, status, due_date"),
-        supabase
-          .from("customers")
-          .select("id, status, created_at"),
-        supabase
-          .from("reminders")
-          .select("id, is_dismissed, reminder_datetime")
-          .eq("is_dismissed", false),
+        fetchAllPages<DashboardLeadRow>(
+          async (from, to) => {
+            const result = await supabase
+              .from("leads")
+              .select("id, created_at, source, is_converted")
+              .order("id", { ascending: true })
+              .range(from, to);
+            return { data: result.data, error: result.error };
+          },
+          { pageSize: 1000 },
+        ),
+        fetchAllPages<DashboardTaskRow>(
+          async (from, to) => {
+            const result = await supabase
+              .from("tasks")
+              .select("id, status, due_date, due_time, completed_at, is_deleted, lead:leads(status, deleted_at)")
+              .order("id", { ascending: true })
+              .range(from, to);
+            return { data: result.data, error: result.error };
+          },
+          { pageSize: 1000 },
+        ),
+        fetchAllPages<DashboardCustomerRow>(
+          async (from, to) => {
+            const result = await supabase
+              .from("customers")
+              .select("id, status, created_at")
+              .order("id", { ascending: true })
+              .range(from, to);
+            return { data: result.data, error: result.error };
+          },
+          { pageSize: 1000 },
+        ),
+        fetchAllPages<DashboardReminderRow>(
+          async (from, to) => {
+            const result = await supabase
+              .from("reminders")
+              .select("id, is_dismissed, reminder_datetime")
+              .eq("is_dismissed", false)
+              .order("id", { ascending: true })
+              .range(from, to);
+            return { data: result.data, error: result.error };
+          },
+          { pageSize: 1000 },
+        ),
       ]);
       
       if (leadsError) throw leadsError;
@@ -101,17 +167,24 @@ export function useDashboardStats() {
         .sort((a, b) => b.value - a.value)
         .slice(0, 5);
 
-      const today = format(now, "yyyy-MM-dd");
-      const pendingTasks = tasks?.filter(t => 
-        t.status !== "Completed" && 
-        (isToday(parseISO(t.due_date)) || isAfter(parseISO(t.due_date), now) || t.due_date === today)
-      ).length || 0;
+      const today = getIstDateString(now);
 
-      const overdueTasks = tasks?.filter(t => 
-        t.status !== "Completed" && 
-        isBefore(parseISO(t.due_date), now) && 
-        t.due_date !== today
-      ).length || 0;
+      // The KPI counts are derived from the shared active-task predicate so
+      // they can never disagree with the Sidebar badge. The previous
+      // `formatDateOnlyLocal(dueDate) >= today` check compared a *local*
+      // calendar date against an IST date, which mis-classified tasks whose
+      // deadline had already passed today.
+      let pendingTasks = 0;
+      let overdueTasks = 0;
+      for (const task of tasks) {
+        if (!isCountableActiveTask(task, now)) continue;
+        const computed = calculateTaskStatus(task, now);
+        if (computed === "Overdue") {
+          overdueTasks += 1;
+        } else if (computed === "Pending" || computed === "In Progress") {
+          pendingTasks += 1;
+        }
+      }
 
       const activeCustomers = customers?.filter(c => c.status === "active").length || 0;
       

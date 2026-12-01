@@ -1,8 +1,10 @@
-import { useState, useEffect, useMemo, createContext, useContext } from "react";
+import { useState, useEffect, useMemo, useCallback, createContext, useContext } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { startOfMonth, endOfMonth, startOfWeek, endOfWeek, addDays, parseISO, isSameDay, format } from "date-fns";
 import { useAuth } from "@/contexts/AuthContext";
 import React from "react";
+import { toIstDayBoundaryIso } from "@/lib/dateRange";
+import { matchesStaffAssignment, type StaffIdentityRecord } from "@/lib/staffIdentity";
 
 export type CalendarEventType = 
   | "task" 
@@ -151,9 +153,10 @@ function useCalendarEventsStore(viewDate: Date, view: "month" | "week" | "day" |
       const { data: tasksData, error: tasksError } = await supabase
         .from("tasks")
         .select(`
-          id, title, description, due_date, due_time, type, priority, status, 
+          id, title, description, due_date, due_time, type, priority, status,
           assigned_to, related_entity_type, related_entity_id, completed_at
         `)
+        .eq("is_deleted", false)
         .gte("due_date", startStr)
         .lte("due_date", endStr)
         .order("due_date", { ascending: true });
@@ -168,8 +171,8 @@ function useCalendarEventsStore(viewDate: Date, view: "month" | "week" | "day" |
           id, title, description, reminder_datetime, entity_type, entity_id,
           assigned_to, is_dismissed, is_snoozed, snooze_until
         `)
-        .gte("reminder_datetime", `${startStr}T00:00:00`)
-        .lte("reminder_datetime", `${endStr}T23:59:59`)
+        .gte("reminder_datetime", toIstDayBoundaryIso(startStr, "start"))
+        .lte("reminder_datetime", toIstDayBoundaryIso(endStr, "end"))
         .eq("is_dismissed", false)
         .order("reminder_datetime", { ascending: true });
 
@@ -196,10 +199,11 @@ function useCalendarEventsStore(viewDate: Date, view: "month" | "week" | "day" |
         .from("kit_touches")
         .select(`
           id, method, scheduled_date, scheduled_time, assigned_to, status, linked_task_id,
-          subscription:kit_subscriptions(
-            id, entity_type, entity_id, preset:kit_presets(name)
+          subscription:kit_subscriptions!inner(
+            id, status, entity_type, entity_id, preset:kit_presets(name)
           )
         `)
+        .eq("subscription.status", "active")
         .gte("scheduled_date", startStr)
         .lte("scheduled_date", endStr)
         .in("status", ["pending", "snoozed"])
@@ -419,10 +423,6 @@ function useCalendarEventsStore(viewDate: Date, view: "month" | "week" | "day" |
       if (filters.eventTypes.length > 0 && !filters.eventTypes.includes(event.type)) {
         return false;
       }
-      if (filters.assignedTo.length > 0 && event.assignedTo && 
-          !filters.assignedTo.includes(event.assignedTo)) {
-        return false;
-      }
       if (filters.status.length > 0 && event.status && 
           !filters.status.includes(event.status)) {
         return false;
@@ -488,10 +488,44 @@ export function CalendarProvider({ children }: { children: React.ReactNode }) {
   return React.createElement(CalendarContext.Provider, { value: contextValue }, children);
 }
 
-export function useCalendarEvents() {
+/**
+ * Stable empty staff list.
+ *
+ * A module-level constant keeps the default parameter reference-stable, so a
+ * caller that does not pass staff members never invalidates the memoised
+ * filters below.
+ */
+const EMPTY_STAFF_LIST: StaffIdentityRecord[] = [];
+
+export function useCalendarEvents(staffMembers: StaffIdentityRecord[] = EMPTY_STAFF_LIST) {
   const context = useContext(CalendarContext);
+  const sourceEvents = context?.events ?? [];
+  const selectedAssignees = context?.filters.assignedTo ?? [];
+
+  const events = useMemo(() => {
+    if (selectedAssignees.length === 0) return sourceEvents;
+    return sourceEvents.filter((event) =>
+      matchesStaffAssignment(event.assignedTo, selectedAssignees, staffMembers),
+    );
+  }, [sourceEvents, selectedAssignees, staffMembers]);
+
+  const eventsByDate = useMemo(() => {
+    const grouped: Record<string, CalendarEvent[]> = {};
+    events.forEach((event) => {
+      const dateKey = format(event.start, "yyyy-MM-dd");
+      if (!grouped[dateKey]) grouped[dateKey] = [];
+      grouped[dateKey].push(event);
+    });
+    return grouped;
+  }, [events]);
+
+  const getEventsForDate = useCallback(
+    (date: Date) => events.filter((event) => isSameDay(event.start, date)),
+    [events],
+  );
+
   if (!context) {
     throw new Error("useCalendarEvents must be used within a CalendarProvider");
   }
-  return context;
+  return { ...context, events, eventsByDate, getEventsForDate };
 }

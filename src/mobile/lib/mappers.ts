@@ -20,6 +20,7 @@ import type {
 import type { Task as LiveTask, TaskInsert as LiveTaskInsert } from '@/hooks/useTasks';
 import type { Json } from '@/integrations/supabase/types';
 import { normalizePhone10 } from '@/lib/phone';
+import { isEntityTypeMatch, normalizeEntityType } from '@/lib/entityType';
 
 import type {
   AdditionalContact,
@@ -598,7 +599,8 @@ export function taskDueAt(task: Pick<LiveTask, 'due_date' | 'due_time'>): string
  * `useCustomers()` / `useProfessionals()`.
  */
 export function toMobileTask(task: LiveTask): CrmTask {
-  const relatedType = task.related_entity_type ?? null;
+  const rawRelatedType = task.related_entity_type ?? null;
+  const relatedType = normalizeEntityType(rawRelatedType) ?? rawRelatedType;
   const relatedId = task.related_entity_id ?? null;
 
   return {
@@ -612,8 +614,8 @@ export function toMobileTask(task: LiveTask): CrmTask {
     recurrence_rule: task.recurrence_frequency ?? null,
     reminder_enabled: Boolean(task.reminder),
     lead_id: task.lead_id ?? null,
-    customer_id: relatedType === 'customer' ? relatedId : null,
-    professional_id: relatedType === 'professional' ? relatedId : null,
+    customer_id: isEntityTypeMatch(rawRelatedType, 'customer') ? relatedId : null,
+    professional_id: isEntityTypeMatch(rawRelatedType, 'professional') ? relatedId : null,
     related_entity_type: relatedType,
     related_entity_id: relatedId,
     lead: task.lead
@@ -673,7 +675,7 @@ export function toTaskInsert(
       ? `${String(due.getHours()).padStart(2, '0')}:${String(due.getMinutes()).padStart(2, '0')}`
       : '09:00';
 
-  const relatedType = input.related_entity_type ?? null;
+  const relatedType = normalizeEntityType(input.related_entity_type) ?? input.related_entity_type ?? null;
   const relatedId = input.related_entity_id ?? null;
 
   return {
