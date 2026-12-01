@@ -25,6 +25,13 @@ export interface TaskSheetContactPerson {
     entityName: string;
     taskId: string;
   };
+  /**
+   * True only for the primary task entity (index 0 of the built list).
+   *
+   * A secondary contact saved with `is_primary_contact` is still a secondary
+   * person — that flag only orders the secondary rows — so it never carries
+   * `isPrimary: true`.
+   */
   isPrimary: boolean;
 }
 
@@ -110,24 +117,65 @@ function sameProfile(
   );
 }
 
+/**
+ * True when both people share a normalized name and at least one normalized
+ * 10-digit phone — the same person recorded twice.
+ */
+function isSamePersonByNameAndPhone(
+  left: TaskSheetContactPerson,
+  right: TaskSheetContactPerson,
+): boolean {
+  const leftName = normalizedName(left.name);
+  const rightName = normalizedName(right.name);
+  if (!leftName || leftName !== rightName) return false;
+
+  const leftPhones = phoneKeys(left.phones);
+  const rightPhones = phoneKeys(right.phones);
+  if (leftPhones.size === 0 && rightPhones.size === 0) return true;
+
+  return [...leftPhones].some((phone) => rightPhones.has(phone));
+}
+
+/**
+ * Decides whether two contact rows describe the same person.
+ *
+ * - The same entity id always merges.
+ * - Two rows that both point at a profile merge only when they point at the
+ *   same profile, or when they are the same person recorded twice (same
+ *   normalized name + a shared phone) — e.g. a lead who is also a professional.
+ * - A plain site contact (no profile target) merges with a linked professional
+ *   as soon as they share a normalized 10-digit phone, even when the names
+ *   differ slightly ("Meera" vs "Meera Kapoor").
+ * - Two plain site contacts merge on a shared normalized name + phone.
+ */
 function shouldMergePeople(
   existing: TaskSheetContactPerson,
   candidate: TaskSheetContactPerson,
 ): boolean {
   if (existing.key === candidate.key) return true;
-  if (existing.profileTarget && candidate.profileTarget) {
-    return sameProfile(existing.profileTarget, candidate.profileTarget);
+
+  const existingHasProfile = Boolean(existing.profileTarget);
+  const candidateHasProfile = Boolean(candidate.profileTarget);
+
+  if (existingHasProfile && candidateHasProfile) {
+    if (sameProfile(existing.profileTarget, candidate.profileTarget)) return true;
+    return isSamePersonByNameAndPhone(existing, candidate);
   }
 
-  const leftName = normalizedName(existing.name);
-  const rightName = normalizedName(candidate.name);
-  if (!leftName || leftName !== rightName) return false;
+  // Exactly one side is a plain site contact — a shared phone is enough to
+  // treat them as one person and to keep the linked profile target.
+  if (existingHasProfile !== candidateHasProfile) {
+    const plain = existingHasProfile ? candidate : existing;
+    const linked = existingHasProfile ? existing : candidate;
+    const plainPhones = phoneKeys(plain.phones);
+    const linkedPhones = phoneKeys(linked.phones);
+    if (plainPhones.size === 0 || linkedPhones.size === 0) {
+      return normalizedName(plain.name) === normalizedName(linked.name);
+    }
+    return [...plainPhones].some((phone) => linkedPhones.has(phone));
+  }
 
-  const leftPhones = phoneKeys(existing.phones);
-  const rightPhones = phoneKeys(candidate.phones);
-  if (leftPhones.size === 0 && rightPhones.size === 0) return true;
-
-  return [...leftPhones].some((phone) => rightPhones.has(phone));
+  return isSamePersonByNameAndPhone(existing, candidate);
 }
 
 function mergePhones(left: string[], right: string[]): string[] {
@@ -138,6 +186,8 @@ function mergePhones(left: string[], right: string[]): string[] {
  * Builds the ordered contact list shown below the Mobile Task Sheet actions.
  * The primary entity is first, explicitly primary site contacts follow, and
  * the remaining site contacts retain their saved order.
+ *
+ * Only index 0 — the primary task entity — carries `isPrimary: true`.
  */
 export function buildTaskSheetContacts({
   taskId,
@@ -243,7 +293,7 @@ export function buildTaskSheetContacts({
         entityName: callTargetName,
         taskId,
       },
-      isPrimary: contact.is_primary_contact === true,
+      isPrimary: false,
     };
 
     const duplicateIndex = people.findIndex((person) =>
@@ -257,19 +307,33 @@ export function buildTaskSheetContacts({
     const existing = people[duplicateIndex];
     const candidateHasProfile = Boolean(candidate.profileTarget);
     const existingHasProfile = Boolean(existing.profileTarget);
+    // A linked professional is the canonical record — its name, badge and call
+    // attribution win over a plain site contact that shares the phone.
+    const linkedWins = !existingHasProfile && candidateHasProfile;
     people[duplicateIndex] = {
       ...existing,
       key: existingHasProfile ? existing.key : candidateHasProfile ? candidate.key : existing.key,
-      name: existing.isPrimary ? existing.name : firstNonEmpty(existing.name, candidate.name),
-      role:
-        existing.role && existing.role !== 'Site Contact'
+      name: existing.isPrimary
+        ? existing.name
+        : linkedWins
+          ? candidate.name
+          : firstNonEmpty(existing.name, candidate.name),
+      role: linkedWins
+        ? candidate.role
+        : existing.role && existing.role !== 'Site Contact'
           ? existing.role
           : candidate.role,
-      badgeKind: existingHasProfile ? existing.badgeKind : candidate.badgeKind,
+      badgeKind: linkedWins
+        ? candidate.badgeKind
+        : existingHasProfile
+          ? existing.badgeKind
+          : candidate.badgeKind,
       profileTarget: existing.profileTarget ?? candidate.profileTarget,
       phones: mergePhones(existing.phones, candidate.phones),
       callTargetBase: existingHasProfile ? existing.callTargetBase : candidate.callTargetBase,
-      isPrimary: existing.isPrimary || candidate.isPrimary,
+      // `isPrimary` belongs to the primary task entity only — a merged
+      // secondary contact never turns into a second primary row.
+      isPrimary: existing.isPrimary,
     };
   });
 

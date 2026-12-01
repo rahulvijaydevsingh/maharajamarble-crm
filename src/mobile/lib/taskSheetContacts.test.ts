@@ -130,7 +130,28 @@ describe('buildTaskSheetContacts', () => {
       'Primary Site Contact',
       'First Saved',
     ]);
-    expect(contacts[1].isPrimary).toBe(true);
+  });
+
+  it('keeps isPrimary true only on the primary entity even when a secondary contact is flagged primary', () => {
+    const contacts = buildTaskSheetContacts({
+      taskId: 'task-4b',
+      primaryEntity,
+      additionalContacts: [
+        {
+          id: 'site-2',
+          name: 'Primary Site Contact',
+          phone: '9876543217',
+          relation: 'Builder',
+          is_primary_contact: true,
+        },
+        { id: 'site-1', name: 'First Saved', phone: '9876543216', relation: 'Site Contact' },
+      ],
+    });
+
+    expect(contacts.map((contact) => contact.isPrimary)).toEqual([true, false, false]);
+    expect(contacts.filter((contact) => contact.isPrimary)).toHaveLength(1);
+    expect(contacts[0].isPrimary).toBe(true);
+    expect(contacts[1].name).toBe('Primary Site Contact');
   });
 
   it('deduplicates a repeated linked professional and merges valid phones in source order', () => {
@@ -194,6 +215,204 @@ describe('buildTaskSheetContacts', () => {
     expect(contacts).toHaveLength(2);
     expect(contacts[1].phones).toEqual(['+91 98765 43221', '9876543222']);
     expect(contacts[1].role).toBe('Site Supervisor');
+  });
+
+  it('merges a plain site contact with a linked professional that shares the same phone', () => {
+    const linkedProfessional = {
+      id: 'professional-9',
+      name: 'Meera Kapoor',
+      professional_type: 'Architect',
+      phone: '9876543240',
+      alternate_phone: '9876543241',
+    };
+
+    const contacts = buildTaskSheetContacts({
+      taskId: 'task-9',
+      primaryEntity,
+      additionalContacts: [
+        {
+          id: 'site-contact-meera',
+          name: 'Meera',
+          phone: '9876543240',
+          relation: 'Site Coordinator',
+        },
+        {
+          id: 'linked-meera',
+          name: 'Meera Kapoor',
+          professional_id: 'professional-9',
+          linkedProfessional,
+        },
+      ],
+    });
+
+    expect(contacts).toHaveLength(2);
+    expect(contacts[1]).toMatchObject({
+      key: 'professional:professional-9',
+      name: 'Meera Kapoor',
+      role: 'Architect',
+      badgeKind: 'professional',
+      profileTarget: { entityType: 'professional', entityId: 'professional-9' },
+      phones: ['9876543240', '9876543241'],
+      isPrimary: false,
+    });
+    expect(contacts[1].callTargetBase).toMatchObject({
+      entityType: 'professional',
+      entityId: 'professional-9',
+      entityName: 'Meera Kapoor',
+      taskId: 'task-9',
+    });
+  });
+
+  it('merges the plain site contact into the linked professional regardless of the order they arrive in', () => {
+    const contacts = buildTaskSheetContacts({
+      taskId: 'task-10',
+      primaryEntity,
+      additionalContacts: [
+        {
+          id: 'linked-meera',
+          name: 'Meera Kapoor',
+          professional_id: 'professional-9',
+          linkedProfessional: {
+            id: 'professional-9',
+            name: 'Meera Kapoor',
+            professional_type: 'Architect',
+            phone: '9876543240',
+            alternate_phone: '9876543241',
+          },
+        },
+        {
+          id: 'site-contact-meera',
+          name: 'Meera',
+          phone: '9876543240',
+          relation: 'Site Coordinator',
+        },
+      ],
+    });
+
+    expect(contacts).toHaveLength(2);
+    expect(contacts[1]).toMatchObject({
+      key: 'professional:professional-9',
+      name: 'Meera Kapoor',
+      badgeKind: 'professional',
+      profileTarget: { entityType: 'professional', entityId: 'professional-9' },
+      phones: ['9876543240', '9876543241'],
+      isPrimary: false,
+    });
+  });
+
+  it('deduplicates a dual-linked professional and a lead_professionals entry into one architect row', () => {
+    const contacts = buildTaskSheetContacts({
+      taskId: 'task-11',
+      primaryEntity,
+      additionalContacts: [
+        {
+          id: 'dual-linked-professional',
+          name: 'Meera Kapoor',
+          phone: '9876543230',
+          professional_id: 'professional-2',
+          linkedProfessional: {
+            id: 'professional-2',
+            name: 'Meera Kapoor',
+            professional_type: 'Architect',
+            phone: '9876543230',
+            alternate_phone: '9876543231',
+          },
+        },
+        {
+          id: 'lead-professionals-junction',
+          name: 'Meera Kapoor',
+          phone: '9876543230',
+          professional_id: 'professional-2',
+          is_primary_contact: true,
+          linkedProfessional: {
+            id: 'professional-2',
+            name: 'Meera Kapoor',
+            professional_type: 'Architect',
+            phone: '9876543230',
+          },
+        },
+      ],
+    });
+
+    expect(contacts).toHaveLength(2);
+    expect(contacts[0]).toMatchObject({
+      key: 'lead:lead-1',
+      name: 'Aarav Sharma',
+      profileTarget: { entityType: 'lead', entityId: 'lead-1' },
+      isPrimary: true,
+    });
+    expect(contacts[1]).toMatchObject({
+      key: 'professional:professional-2',
+      name: 'Meera Kapoor',
+      role: 'Architect',
+      badgeKind: 'professional',
+      profileTarget: { entityType: 'professional', entityId: 'professional-2' },
+      phones: ['9876543230', '9876543231'],
+      isPrimary: false,
+    });
+  });
+
+  it('does not render a duplicate card for a professional-designation lead that is the linked professional', () => {
+    const contacts = buildTaskSheetContacts({
+      taskId: 'task-12',
+      primaryEntity: {
+        entityType: 'lead',
+        entityId: 'lead-1',
+        name: 'Meera Kapoor',
+        role: 'Architect',
+        phone: '9876543230',
+      },
+      additionalContacts: [
+        {
+          id: 'linked-meera',
+          name: 'Meera Kapoor',
+          professional_id: 'professional-2',
+          linkedProfessional: {
+            id: 'professional-2',
+            name: 'Meera Kapoor',
+            professional_type: 'Architect',
+            phone: '9876543230',
+          },
+        },
+      ],
+    });
+
+    expect(contacts).toHaveLength(1);
+    expect(contacts[0]).toMatchObject({
+      key: 'lead:lead-1',
+      name: 'Meera Kapoor',
+      profileTarget: { entityType: 'lead', entityId: 'lead-1' },
+      isPrimary: true,
+    });
+  });
+
+  it('keeps a genuinely different linked professional on a homeowner lead', () => {
+    const contacts = buildTaskSheetContacts({
+      taskId: 'task-13',
+      primaryEntity,
+      additionalContacts: [
+        {
+          id: 'site-architect',
+          name: 'Vikram Rao',
+          professional_id: 'professional-3',
+          linkedProfessional: {
+            id: 'professional-3',
+            name: 'Vikram Rao',
+            professional_type: 'Architect',
+            phone: '9876543250',
+          },
+        },
+      ],
+    });
+
+    expect(contacts).toHaveLength(2);
+    expect(contacts[0].name).toBe('Aarav Sharma');
+    expect(contacts[1]).toMatchObject({
+      name: 'Vikram Rao',
+      badgeKind: 'professional',
+      profileTarget: { entityType: 'professional', entityId: 'professional-3' },
+      isPrimary: false,
+    });
   });
 
   it('supports both alternatePhone and alternate_phone and excludes invalid numbers', () => {
