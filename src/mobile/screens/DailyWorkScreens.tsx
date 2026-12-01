@@ -60,6 +60,7 @@ import { useTasks } from '@/hooks/useTasks';
 import { useWhatsAppSettings } from '@/hooks/useWhatsAppSettings';
 import { useWhatsAppSession } from '@/hooks/useWhatsAppSession';
 import { SendWhatsAppDialog } from '@/components/whatsapp/SendWhatsAppDialog';
+import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
 import { SnoozeMenu } from '@/components/tasks/form/SnoozeMenu';
 import { isTerminalTaskStatus } from '@/lib/taskTerminal';
 import {
@@ -138,21 +139,13 @@ import type {
   EntityKind,
   MobileRoute,
   PendingTaskCompletionHandoff,
+  MobileCallTarget,
   WorkFilter,
 } from '@/mobile/types/crmTypes';
 
 /* -------------------------------------------------------------------------- */
 /* Shared types                                                               */
 /* -------------------------------------------------------------------------- */
-
-/** The target a call is placed against (or logged against). */
-interface MobileCallTarget {
-  entityType: EntityKind;
-  entityId: string;
-  entityName: string;
-  phone: string;
-  taskId?: string | null;
-}
 
 /** Everything a task card needs to know about the person it belongs to. */
 interface TaskEntityInfo {

@@ -65,6 +65,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 
 import { normalizePhone10 } from '@/lib/phone';
+import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
 import {
   isProfessionalDesignation,
   mapDesignationToProfessionalType,
@@ -404,6 +405,7 @@ interface ProfessionalPillProps {
   onClear: () => void;
   onChange: () => void;
   onViewProfile: () => void;
+  onBeginCall?: (target: CallIntentTarget) => void;
 }
 
 /** The linked professional pill — Clear / Change / View Profile. */
@@ -412,6 +414,7 @@ const ProfessionalPill: React.FC<ProfessionalPillProps> = ({
   onClear,
   onChange,
   onViewProfile,
+  onBeginCall,
 }) => (
   <div className="p-3 rounded-[12px] bg-[#ECFDF5] border border-[#A7F3D0] space-y-2">
     <div className="flex items-start gap-2">
@@ -419,8 +422,19 @@ const ProfessionalPill: React.FC<ProfessionalPillProps> = ({
       <div className="min-w-0 flex-1">
         <div className="text-sm font-bold text-[#047857] truncate">{professional.full_name}</div>
         <div className="text-xs text-[#065F46] truncate">
-          {professional.firm_name || 'Independent'} · {formatPhoneDisplay(professional.phone)}
+          {professional.firm_name || 'Independent'}
         </div>
+        <MobilePhoneLink
+          phone={professional.phone}
+          target={{
+            entityType: 'professional',
+            entityId: professional.id,
+            entityName: professional.full_name,
+          }}
+          onBeginCall={onBeginCall}
+          displayText={formatPhoneDisplay(professional.phone)}
+          className="inline-flex font-utility text-xs text-[#065F46] underline decoration-[#C9A84C] underline-offset-2 active:opacity-70"
+        />
       </div>
     </div>
     <div className="flex flex-wrap gap-2">
@@ -1975,6 +1989,7 @@ export const MobileLeadForm: React.FC<{
                   onClear={handleClearProfessional}
                   onChange={handleChangeProfessional}
                   onViewProfile={() => handleViewProfessionalProfile(linkedProfessional.id)}
+                  onBeginCall={onBeginCall}
                 />
               )}
 
@@ -2228,6 +2243,7 @@ export const MobileLeadForm: React.FC<{
                               onViewProfile={() =>
                                 handleViewProfessionalProfile(contactProfessional.id)
                               }
+                              onBeginCall={onBeginCall}
                             />
                           )}
                         </div>

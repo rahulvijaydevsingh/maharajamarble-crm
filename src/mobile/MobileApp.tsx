@@ -974,6 +974,7 @@ const MobileWorkspaceController: React.FC = () => {
             onTaskClosed={handleTaskClosed}
             openedAfterCall={Boolean(callOutcomeTarget?.openedAfterCall)}
             target={callOutcomeTarget}
+            onBeginCall={handleBeginCall}
             onDismiss={() => {
               setCallOutcomeMode('call');
               dismissCallOutcome();
