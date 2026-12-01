@@ -208,7 +208,10 @@ export function toMobileLead(lead: LiveLead): Lead {
     email: lead.email ?? null,
     designation: lead.designation ?? '',
     firm_name: lead.firm_name ?? null,
-    professional_id: (lead as LiveLead & { professional_id?: string | null }).professional_id ?? null,
+    // The live `leads` table has no `professional_id` column — the relation
+    // lives in `lead_professionals`. The old cast to a non-existent column
+    // always resolved to `undefined`, so the value was hard-coded to `null`.
+    professional_id: null,
     site_location: lead.site_location ?? '',
     address: lead.address ?? null,
     plus_code: lead.site_plus_code ?? null,

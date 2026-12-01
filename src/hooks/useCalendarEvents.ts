@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, createContext, useContext } from "react";
+import { useState, useEffect, useMemo, useCallback, createContext, useContext } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { startOfMonth, endOfMonth, startOfWeek, endOfWeek, addDays, parseISO, isSameDay, format } from "date-fns";
 import { useAuth } from "@/contexts/AuthContext";
@@ -153,9 +153,10 @@ function useCalendarEventsStore(viewDate: Date, view: "month" | "week" | "day" |
       const { data: tasksData, error: tasksError } = await supabase
         .from("tasks")
         .select(`
-          id, title, description, due_date, due_time, type, priority, status, 
+          id, title, description, due_date, due_time, type, priority, status,
           assigned_to, related_entity_type, related_entity_id, completed_at
         `)
+        .eq("is_deleted", false)
         .gte("due_date", startStr)
         .lte("due_date", endStr)
         .order("due_date", { ascending: true });
@@ -199,7 +200,7 @@ function useCalendarEventsStore(viewDate: Date, view: "month" | "week" | "day" |
         .select(`
           id, method, scheduled_date, scheduled_time, assigned_to, status, linked_task_id,
           subscription:kit_subscriptions!inner(
-            id, status, entity_type, entity_id, assigned_to, preset:kit_presets(name)
+            id, status, entity_type, entity_id, preset:kit_presets(name)
           )
         `)
         .eq("subscription.status", "active")
@@ -487,7 +488,16 @@ export function CalendarProvider({ children }: { children: React.ReactNode }) {
   return React.createElement(CalendarContext.Provider, { value: contextValue }, children);
 }
 
-export function useCalendarEvents(staffMembers: StaffIdentityRecord[] = []) {
+/**
+ * Stable empty staff list.
+ *
+ * A module-level constant keeps the default parameter reference-stable, so a
+ * caller that does not pass staff members never invalidates the memoised
+ * filters below.
+ */
+const EMPTY_STAFF_LIST: StaffIdentityRecord[] = [];
+
+export function useCalendarEvents(staffMembers: StaffIdentityRecord[] = EMPTY_STAFF_LIST) {
   const context = useContext(CalendarContext);
   const sourceEvents = context?.events ?? [];
   const selectedAssignees = context?.filters.assignedTo ?? [];
@@ -509,8 +519,10 @@ export function useCalendarEvents(staffMembers: StaffIdentityRecord[] = []) {
     return grouped;
   }, [events]);
 
-  const getEventsForDate = (date: Date) =>
-    events.filter((event) => isSameDay(event.start, date));
+  const getEventsForDate = useCallback(
+    (date: Date) => events.filter((event) => isSameDay(event.start, date)),
+    [events],
+  );
 
   if (!context) {
     throw new Error("useCalendarEvents must be used within a CalendarProvider");

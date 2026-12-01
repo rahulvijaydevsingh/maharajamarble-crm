@@ -8,7 +8,7 @@ import { useCustomers, Customer } from "@/hooks/useCustomers";
 import { useToast } from "@/hooks/use-toast";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
-import { normalizeEntityType } from "@/lib/entityType";
+import { isEntityTypeMatch, normalizeEntityType } from "@/lib/entityType";
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -518,7 +518,7 @@ export function TaskDetailView({
                           relatedEntityId: task.lead_id!,
                         }}
                       />
-                      {task.related_entity_type === 'professional' && task.related_entity_id && (
+                      {isEntityTypeMatch(task.related_entity_type, 'professional') && task.related_entity_id && (
                         <>
                           <span className="text-muted-foreground">• Professional:</span>
                           {(() => {

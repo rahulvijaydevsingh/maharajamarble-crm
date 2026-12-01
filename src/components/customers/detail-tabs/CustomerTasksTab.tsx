@@ -43,6 +43,7 @@ import { TaskCompletionDialog } from '@/components/tasks/TaskCompletionDialog';
 import { format, isPast, isToday, parseISO } from 'date-fns';
 import { calculateTaskStatus } from '@/lib/taskStatusService';
 import { isTerminalTaskStatus } from '@/lib/taskTerminal';
+import { isEntityTypeMatch } from '@/lib/entityType';
 import { TaskDetailView } from '@/components/tasks/TaskDetailView';
 
 interface CustomerTasksTabProps {
@@ -63,8 +64,13 @@ const statusStyles: Record<string, { label: string; className: string }> = {
   'Overdue': { label: 'Overdue', className: 'bg-red-100 text-red-700' },
 };
 
-const isOpenTask = (task: { status?: string | null; calculatedStatus?: string | null }) =>
-  !isTerminalTaskStatus(task.status) && !isTerminalTaskStatus(task.calculatedStatus);
+/**
+ * The detail tabs share one status rule: the calculated status is the single
+ * source of truth, so "Completed" covers a stored status, a `completed_at`
+ * stamp and any casing variant.
+ */
+const isTaskOpen = (calculatedStatus: string | null | undefined) =>
+  !isTerminalTaskStatus(calculatedStatus);
 
 export function CustomerTasksTab({ customer, onOpenAddTask }: CustomerTasksTabProps) {
   const navigate = useNavigate();
@@ -84,7 +90,7 @@ export function CustomerTasksTab({ customer, onOpenAddTask }: CustomerTasksTabPr
   // Filter tasks for this customer and calculate status
   const customerTasks = useMemo(() => {
     let filtered = tasks
-      .filter(t => t.related_entity_type === 'customer' && t.related_entity_id === customer.id)
+      .filter(t => isEntityTypeMatch(t.related_entity_type, 'customer') && t.related_entity_id === customer.id)
       .map(task => ({
         ...task,
         calculatedStatus: calculateTaskStatus(task),
@@ -92,13 +98,13 @@ export function CustomerTasksTab({ customer, onOpenAddTask }: CustomerTasksTabPr
 
     switch (filter) {
       case 'open':
-        filtered = filtered.filter(isOpenTask);
+        filtered = filtered.filter(t => isTaskOpen(t.calculatedStatus));
         break;
       case 'completed':
         filtered = filtered.filter(t => t.calculatedStatus === 'Completed');
         break;
       case 'overdue':
-        filtered = filtered.filter(t => isOpenTask(t) && t.calculatedStatus === 'Overdue');
+        filtered = filtered.filter(t => isTaskOpen(t.calculatedStatus) && t.calculatedStatus === 'Overdue');
         break;
     }
 
