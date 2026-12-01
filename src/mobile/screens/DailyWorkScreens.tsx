@@ -77,6 +77,10 @@ import {
   resolveProfessionalForProfessionalLead,
   type ProfessionalLeadCandidate,
 } from '@/lib/professionalResolver';
+import {
+  buildTaskSheetContacts,
+  type TaskSheetAdditionalContactInput,
+} from '@/mobile/lib/taskSheetContacts';
 import { getRescheduleReasonSuggestions, OUTCOME_OPTIONS } from '@/constants/taskConstants';
 import type { ActivityType } from '@/constants/activityLogConstants';
 
@@ -811,6 +815,9 @@ export const TodayPage: React.FC<{
   const { hasPermission } = usePermissions();
   const control = useControlPanelView();
   const resolveEntity = useTaskEntityResolver(control.getOptionLabel);
+  const { leads: taskSheetLeads } = useLeads();
+  const { customers: taskSheetCustomers } = useCustomers();
+  const { professionals: taskSheetProfessionals } = useProfessionals();
   const recentActivity = useRecentActivity(6);
 
   const remindersSectionRef = useRef<HTMLElement | null>(null);
@@ -1532,6 +1539,125 @@ export const TaskDetailSheet: React.FC<{
   if (!open || !task) return null;
 
   const entity = resolveEntity(task);
+  const taskSheetProfessionalById = new Map<string, LiveProfessional>(
+    taskSheetProfessionals.map((professional) => [professional.id, professional]),
+  );
+  const taskSheetProfessionalCandidates: ProfessionalLeadCandidate[] =
+    taskSheetProfessionals.map((professional) => ({
+      id: professional.id,
+      phone: professional.phone,
+      alternate_phone: professional.alternate_phone,
+      status: professional.status,
+    }));
+  const taskSheetAdditionalContacts: TaskSheetAdditionalContactInput[] = [];
+  let primaryAlternatePhone: string | null = null;
+
+  if (entity.entityId && entity.entityType === 'lead') {
+    const liveLead = taskSheetLeads.find((lead) => lead.id === entity.entityId) ?? null;
+    const mobileLead = liveLead ? toMobileLead(liveLead) : null;
+    primaryAlternatePhone = mobileLead?.alternate_phone ?? null;
+    mobileLead?.additional_contacts.forEach((contact) => {
+      const linkedProfessional = contact.professional_id
+        ? taskSheetProfessionalById.get(contact.professional_id) ?? null
+        : null;
+      taskSheetAdditionalContacts.push({
+        id: contact.id,
+        name: contact.name,
+        phone: contact.phone,
+        alternate_phone: contact.alternate_phone,
+        relation: contact.relation,
+        designation: contact.designation,
+        professional_id: contact.professional_id,
+        is_primary_contact: contact.is_primary_contact,
+        is_professional: contact.is_professional,
+        linkedProfessional: linkedProfessional
+          ? {
+              id: linkedProfessional.id,
+              name: linkedProfessional.name,
+              professional_type: linkedProfessional.professional_type,
+              phone: linkedProfessional.phone,
+              alternate_phone: linkedProfessional.alternate_phone,
+            }
+          : null,
+      });
+    });
+
+    const linkedLeadProfessional = resolveLeadProfessional(
+      liveLead?.designation ?? liveTask?.lead?.designation,
+      liveLead?.phone ?? liveTask?.lead?.phone,
+      taskSheetProfessionalCandidates,
+      taskSheetProfessionalById,
+    );
+    if (
+      linkedLeadProfessional &&
+      !taskSheetAdditionalContacts.some(
+        (contact) => contact.professional_id === linkedLeadProfessional.id,
+      )
+    ) {
+      taskSheetAdditionalContacts.push({
+        id: `linked-professional-${linkedLeadProfessional.id}`,
+        name: linkedLeadProfessional.name,
+        phone: linkedLeadProfessional.phone,
+        alternate_phone: linkedLeadProfessional.alternate_phone,
+        designation: linkedLeadProfessional.professional_type,
+        professional_id: linkedLeadProfessional.id,
+        linkedProfessional: {
+          id: linkedLeadProfessional.id,
+          name: linkedLeadProfessional.name,
+          professional_type: linkedLeadProfessional.professional_type,
+          phone: linkedLeadProfessional.phone,
+          alternate_phone: linkedLeadProfessional.alternate_phone,
+        },
+      });
+    }
+  } else if (entity.entityId && entity.entityType === 'customer') {
+    const liveCustomer =
+      taskSheetCustomers.find((customer) => customer.id === entity.entityId) ?? null;
+    const mobileCustomer = liveCustomer ? toMobileCustomer(liveCustomer) : null;
+    primaryAlternatePhone = mobileCustomer?.alternate_phone ?? null;
+    mobileCustomer?.additional_contacts.forEach((contact) => {
+      const linkedProfessional = contact.professional_id
+        ? taskSheetProfessionalById.get(contact.professional_id) ?? null
+        : null;
+      taskSheetAdditionalContacts.push({
+        id: contact.id,
+        name: contact.name,
+        phone: contact.phone,
+        alternate_phone: contact.alternate_phone,
+        relation: contact.relation,
+        designation: contact.designation,
+        professional_id: contact.professional_id,
+        is_primary_contact: contact.is_primary_contact,
+        is_professional: contact.is_professional,
+        linkedProfessional: linkedProfessional
+          ? {
+              id: linkedProfessional.id,
+              name: linkedProfessional.name,
+              professional_type: linkedProfessional.professional_type,
+              phone: linkedProfessional.phone,
+              alternate_phone: linkedProfessional.alternate_phone,
+            }
+          : null,
+      });
+    });
+  } else if (entity.entityId && entity.entityType === 'professional') {
+    const liveProfessional = taskSheetProfessionalById.get(entity.entityId) ?? null;
+    const mobileProfessional = liveProfessional ? toMobileProfessional(liveProfessional) : null;
+    primaryAlternatePhone = mobileProfessional?.alternate_phone ?? null;
+  }
+
+  const taskSheetContacts = buildTaskSheetContacts({
+    taskId: task.id,
+    primaryEntity: {
+      entityType: entity.entityType,
+      entityId: entity.entityId,
+      name: entity.name,
+      role: entity.role,
+      phone: entity.phone,
+      alternatePhone: primaryAlternatePhone,
+    },
+    additionalContacts: taskSheetAdditionalContacts,
+  });
   const directionsUrl = resolveTaskDirectionsUrl({
     primaryEntity: {
       site_plus_code: entity.plusCode,
@@ -1903,7 +2029,7 @@ export const TaskDetailSheet: React.FC<{
             href={directionsUrl ?? undefined}
             target="_blank"
             rel="noopener noreferrer"
-            aria-label="Open Directions"
+            aria-label="Open Maps"
             aria-disabled={!directionsUrl}
             tabIndex={directionsUrl ? 0 : -1}
             onClick={(event) => {
@@ -1914,6 +2040,7 @@ export const TaskDetailSheet: React.FC<{
               : "min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#F8F9FA] border border-[#E2E8F0] text-[#8A8A94] flex flex-col items-center justify-center gap-0.5 cursor-not-allowed"}
           >
             <Navigation className="w-4 h-4 shrink-0" />
+            <span className="font-utility text-[11px] font-semibold whitespace-nowrap">Maps</span>
           </a>
 
           <SnoozeMenu
@@ -1943,38 +2070,68 @@ export const TaskDetailSheet: React.FC<{
 
         </div>
 
-        <div className="w-full min-h-[54px] px-3.5 py-2.5 rounded-[12px] border border-[#E2E8F0] bg-white flex items-center gap-2.5">
-          <EntityBadge kind={entity.entityType} subLabel={entity.role} />
-          <div className="min-w-0 flex-1 flex flex-col items-start gap-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                if (!entity.entityId) return;
-                onNavigate({
-                  name: 'entity_profile',
-                  entityType: entity.entityType,
-                  entityId: entity.entityId,
-                });
-              }}
-              className="w-full min-w-0 min-h-[44px] flex items-center justify-between gap-2 text-left"
-            >
-              <span className="text-sm font-bold text-[#1A1A2E] truncate">{entity.name}</span>
-              <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
-            </button>
-            <MobilePhoneLink
-              phone={entity.phone}
-              target={{
-                entityType: entity.entityType,
-                entityId: entity.entityId,
-                entityName: entity.name,
-                taskId: task.id,
-              }}
-              onBeginCall={onBeginCall}
-              onOpenCallOutcome={onOpenCallOutcome}
-              className="inline-flex items-center gap-1 min-h-[44px] font-utility text-xs font-semibold text-[#1A1A2E] underline decoration-[#C9A84C] underline-offset-2 active:opacity-70"
-            />
-          </div>
-        </div>
+        {taskSheetContacts.length > 0 ? (
+          <section className="w-full rounded-[12px] border border-[#E2E8F0] bg-white p-3.5 space-y-2.5">
+            <h3 className="font-utility text-xs font-bold uppercase tracking-wider text-[#47464C]">
+              Contacts ({taskSheetContacts.length})
+            </h3>
+            <div className="space-y-2">
+              {taskSheetContacts.map((person) => (
+                <div
+                  key={person.key}
+                  className="min-w-0 rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FA] p-3 flex items-start gap-2.5"
+                >
+                  <EntityBadge kind={person.badgeKind} subLabel={person.role} />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {person.profileTarget ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onNavigate({
+                            name: 'entity_profile',
+                            entityType: person.profileTarget!.entityType,
+                            entityId: person.profileTarget!.entityId,
+                          })
+                        }
+                        className="w-full min-h-[36px] flex items-center justify-between gap-2 text-left"
+                      >
+                        <span className="text-sm font-bold text-[#1A1A2E] truncate">
+                          {person.name}
+                        </span>
+                        <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
+                      </button>
+                    ) : (
+                      <div className="min-h-[36px] flex items-center">
+                        <span className="text-sm font-bold text-[#1A1A2E] truncate">
+                          {person.name}
+                        </span>
+                      </div>
+                    )}
+                    {person.phones.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                        {person.phones.map((phone) => (
+                          <MobilePhoneLink
+                            key={`${person.key}:phone:${phone}`}
+                            phone={phone}
+                            target={person.callTargetBase}
+                            onBeginCall={onBeginCall}
+                            onOpenCallOutcome={onOpenCallOutcome}
+                            displayText={formatPhoneDisplay(phone)}
+                            className="inline-flex min-h-[28px] items-center font-utility text-xs font-semibold text-[#1A1A2E] underline decoration-[#C9A84C] underline-offset-2 active:opacity-70"
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="inline-flex min-h-[28px] items-center text-xs text-[#8A8A94]">
+                        No phone number
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
 
         {rescheduleOpen && (
           <div className="p-3.5 rounded-[12px] bg-[#F8F9FA] border border-[#E2E8F0] space-y-3">
