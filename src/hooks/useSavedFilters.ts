@@ -12,6 +12,16 @@ export interface FilterConfig {
   materialsFilter: string[];
   constructionStageFilter?: string[];
   designationFilter?: string[];
+  typeFilter?: string[];
+  cityFilter?: string[];
+  serviceCategoryFilter?: string[];
+  createdByFilter?: string[];
+  tasksFilter?: string | string[];
+  pendingTasksFilter?: string[];
+  createdDateRange?: { from: string | null; to: string | null };
+  dueDateRange?: { from: string | null; to: string | null };
+  lastFollowUpDateRange?: { from: string | null; to: string | null };
+  nextFollowUpDateRange?: { from: string | null; to: string | null };
   createdDateRange: { from: string | null; to: string | null };
   lastFollowUpRange: { from: string | null; to: string | null };
   nextFollowUpRange: { from: string | null; to: string | null };
@@ -19,7 +29,7 @@ export interface FilterConfig {
     field: string;
     operator: string;
     value: string;
-    logic: "and" | "or";
+    logic: "AND" | "OR" | "and" | "or";
   }>;
 }
 

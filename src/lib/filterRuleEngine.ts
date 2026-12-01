@@ -1,5 +1,19 @@
+import {
+  addDaysToDateString,
+  getIstDateString,
+  parseCalendarDateLocal,
+} from "@/lib/dateRange";
+import {
+  isUnassignedValue,
+  matchesStaffAssignment,
+  type StaffIdentityRecord,
+} from "@/lib/staffIdentity";
+import { normalizeFilterToken } from "@/lib/filterOptions";
+
 export type FilterOperator =
   | "equals"
+  | "is"
+  | "between"
   | "not_equals"
   | "contains"
   | "not_contains"
@@ -9,8 +23,10 @@ export type FilterOperator =
   | "is_not_empty"
   | "greater_than"
   | "greater_than_or_equal"
+  | "greater_or_equal"
   | "less_than"
   | "less_than_or_equal"
+  | "less_or_equal"
   | "before"
   | "after"
   | "today"
@@ -27,222 +43,257 @@ export interface AdvancedRule {
   field: string;
   operator: FilterOperator;
   value: string;
-  logic?: "AND" | "OR";
+  logic?: "AND" | "OR" | "and" | "or";
 }
 
-export interface Context {
+export interface EvaluationContext {
   getLeadTasks?: (leadId: string) => { total: number; overdue: number; dueToday: number; upcoming: number };
   getLeadTaskTypes?: (leadId: string) => string[];
   getCustomerTasks?: (customerId: string) => { total: number; overdue: number; dueToday: number; upcoming: number };
-  staffMembers?: any[];
+  staffMembers?: StaffIdentityRecord[];
+  now?: Date;
 }
 
-function isEmpty(v: any): boolean {
-  return v === null || v === undefined || String(v).trim() === "";
+export type Context = EvaluationContext;
+
+function isEmpty(value: unknown): boolean {
+  return value === null || value === undefined || String(value).trim() === "";
 }
 
-function toDateMidnight(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+export function toIstDateOnly(value: unknown): string | null {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) {
+    return value.trim();
+  }
+  if (value === null || value === undefined || value === "") return null;
+  const parsed = value instanceof Date
+    ? value
+    : (typeof value === "string" ? parseCalendarDateLocal(value) ?? new Date(value) : new Date(String(value)));
+  if (Number.isNaN(parsed.getTime())) return null;
+  return getIstDateString(parsed);
 }
 
-function parseDateValue(v: any): Date | null {
-  if (!v) return null;
-  const d = new Date(v);
-  return isNaN(d.getTime()) ? null : d;
+function getTodayIst(context?: EvaluationContext): string {
+  return getIstDateString(context?.now ?? new Date());
 }
 
-function evaluateDateOperator(fieldValue: any, operator: FilterOperator, ruleValue: string): boolean {
-  const now = new Date();
-  const today = toDateMidnight(now);
-  const fieldDate = parseDateValue(fieldValue);
+function isDateOperator(operator: FilterOperator): boolean {
+  return [
+    "is", "equals", "between", "before", "after", "today", "this_week",
+    "this_month", "last_7_days", "last_30_days", "next_7_days", "next_30_days",
+  ].includes(operator);
+}
+
+function parseBetweenBounds(value: string): [string | null, string | null] {
+  const parts = value.split(/\.\.|[,|]/, 2);
+  if (parts.length === 1) return [toIstDateOnly(parts[0]), null];
+  let start = toIstDateOnly(parts[0]);
+  let end = toIstDateOnly(parts[1]);
+  if (start && end && start > end) [start, end] = [end, start];
+  return [start, end];
+}
+
+function isWithinInclusiveRange(value: string, start: string | null, end: string | null): boolean {
+  if (start && value < start) return false;
+  if (end && value > end) return false;
+  return Boolean(start || end);
+}
+
+function evaluateDateOperator(
+  fieldValue: unknown,
+  operator: FilterOperator,
+  ruleValue: string,
+  context?: EvaluationContext,
+): boolean {
+  const fieldIst = toIstDateOnly(fieldValue);
+  if (!fieldIst) return false;
+  const todayIst = getTodayIst(context);
+  const targetIst = toIstDateOnly(ruleValue);
 
   switch (operator) {
-    case "today": {
-      if (!fieldDate) return false;
-      const fd = toDateMidnight(fieldDate);
-      return fd.getTime() === today.getTime();
-    }
+    case "today":
+      return fieldIst === todayIst;
     case "this_week": {
-      if (!fieldDate) return false;
-      const dayOfWeek = today.getDay();
-      const startOfWeek = new Date(today);
-      startOfWeek.setDate(today.getDate() - dayOfWeek);
-      const endOfWeek = new Date(startOfWeek);
-      endOfWeek.setDate(startOfWeek.getDate() + 6);
-      const fd = toDateMidnight(fieldDate);
-      return fd >= startOfWeek && fd <= endOfWeek;
+      const utcDay = new Date(todayIst + "T00:00:00Z").getUTCDay();
+      const mondayOffset = (utcDay + 6) % 7;
+      const start = addDaysToDateString(todayIst, -mondayOffset);
+      const end = addDaysToDateString(start, 6);
+      return fieldIst >= start && fieldIst <= end;
     }
-    case "this_month": {
-      if (!fieldDate) return false;
-      return fieldDate.getFullYear() === now.getFullYear() && fieldDate.getMonth() === now.getMonth();
-    }
-    case "last_7_days": {
-      if (!fieldDate) return false;
-      const cutoff = new Date(today);
-      cutoff.setDate(today.getDate() - 7);
-      return fieldDate >= cutoff && fieldDate <= now;
-    }
-    case "last_30_days": {
-      if (!fieldDate) return false;
-      const cutoff = new Date(today);
-      cutoff.setDate(today.getDate() - 30);
-      return fieldDate >= cutoff && fieldDate <= now;
-    }
-    case "next_7_days": {
-      if (!fieldDate) return false;
-      const cutoff = new Date(today);
-      cutoff.setDate(today.getDate() + 7);
-      return fieldDate >= today && fieldDate <= cutoff;
-    }
-    case "next_30_days": {
-      if (!fieldDate) return false;
-      const cutoff = new Date(today);
-      cutoff.setDate(today.getDate() + 30);
-      return fieldDate >= today && fieldDate <= cutoff;
-    }
-    case "before": {
-      if (!fieldDate) return false;
-      const compareDate = parseDateValue(ruleValue);
-      if (!compareDate) return false;
-      return toDateMidnight(fieldDate) < toDateMidnight(compareDate);
-    }
-    case "after": {
-      if (!fieldDate) return false;
-      const compareDate = parseDateValue(ruleValue);
-      if (!compareDate) return false;
-      return toDateMidnight(fieldDate) > toDateMidnight(compareDate);
-    }
-    case "equals": {
-      if (!fieldDate) return false;
-      const compareDate = parseDateValue(ruleValue);
-      if (!compareDate) return false;
-      return toDateMidnight(fieldDate).getTime() === toDateMidnight(compareDate).getTime();
+    case "this_month":
+      return fieldIst.slice(0, 7) === todayIst.slice(0, 7);
+    case "last_7_days":
+      return isWithinInclusiveRange(fieldIst, addDaysToDateString(todayIst, -6), todayIst);
+    case "last_30_days":
+      return isWithinInclusiveRange(fieldIst, addDaysToDateString(todayIst, -29), todayIst);
+    case "next_7_days":
+      return isWithinInclusiveRange(fieldIst, todayIst, addDaysToDateString(todayIst, 7));
+    case "next_30_days":
+      return isWithinInclusiveRange(fieldIst, todayIst, addDaysToDateString(todayIst, 30));
+    case "before":
+      return Boolean(targetIst && fieldIst < targetIst);
+    case "after":
+      return Boolean(targetIst && fieldIst > targetIst);
+    case "is":
+    case "equals":
+      return Boolean(targetIst && fieldIst === targetIst);
+    case "between": {
+      const [start, end] = parseBetweenBounds(ruleValue);
+      return isWithinInclusiveRange(fieldIst, start, end);
     }
     default:
-      return true;
+      return false;
   }
 }
 
-export function evaluateRule(record: Record<string, any>, rule: AdvancedRule, context?: Context): boolean {
-  let fieldValue: any;
+function isStaffIdentityField(field: string): boolean {
+  return field === "assigned_to" || field === "created_by" || field === "updated_by";
+}
+
+export function evaluateRule(
+  record: Record<string, any>,
+  rule: AdvancedRule,
+  context?: EvaluationContext,
+): boolean {
+  let fieldValue: unknown;
 
   if (rule.field === "tasks_status") {
     const taskInfo = context?.getLeadTasks
       ? context.getLeadTasks(record.id)
       : context?.getCustomerTasks
-      ? context.getCustomerTasks(record.id)
-      : null;
+        ? context.getCustomerTasks(record.id)
+        : null;
     if (!taskInfo) return true;
-    if (rule.value === "no_tasks")     return taskInfo.total === 0;
-    if (rule.value === "has_tasks")    return taskInfo.total > 0;
-    if (rule.value === "has_overdue")  return taskInfo.overdue > 0;
-    if (rule.value === "due_today")    return taskInfo.dueToday > 0;
+    if (rule.value === "no_tasks") return taskInfo.total === 0;
+    if (rule.value === "has_tasks") return taskInfo.total > 0;
+    if (rule.value === "has_overdue") return taskInfo.overdue > 0;
+    if (rule.value === "due_today") return taskInfo.dueToday > 0;
     if (rule.value === "has_upcoming") return taskInfo.upcoming > 0;
     return true;
-  } else if (rule.field === "task_type") {
+  }
+
+  if (rule.field === "task_type") {
     const taskTypes = context?.getLeadTaskTypes?.(record.id);
     if (!taskTypes) return true;
-
-    const hasType = taskTypes.some((type) => type.toLowerCase() === rule.value.toLowerCase());
-    if (rule.operator === "equals") return hasType;
+    const hasType = taskTypes.some((type) => normalizeFilterToken(type) === normalizeFilterToken(rule.value));
+    if (rule.operator === "equals" || rule.operator === "is") return hasType;
     if (rule.operator === "not_equals") return !hasType;
     if (rule.operator === "is_empty") return taskTypes.length === 0;
     if (rule.operator === "is_not_empty") return taskTypes.length > 0;
     return true;
-  } else if (rule.field === "overdue_tasks") {
+  }
+
+  if (rule.field === "overdue_tasks" || rule.field === "pending_tasks" ||
+      rule.field === "due_today_tasks" || rule.field === "upcoming_tasks") {
     const taskInfo = context?.getLeadTasks
       ? context.getLeadTasks(record.id)
       : context?.getCustomerTasks
-      ? context.getCustomerTasks(record.id)
-      : null;
-    fieldValue = taskInfo?.overdue ?? 0;
-  } else if (rule.field === "pending_tasks") {
-    const taskInfo = context?.getLeadTasks
-      ? context.getLeadTasks(record.id)
-      : context?.getCustomerTasks
-      ? context.getCustomerTasks(record.id)
-      : null;
-    fieldValue = taskInfo?.total ?? 0;
-  } else if (rule.field === "due_today_tasks") {
-    const taskInfo = context?.getLeadTasks
-      ? context.getLeadTasks(record.id)
-      : context?.getCustomerTasks
-      ? context.getCustomerTasks(record.id)
-      : null;
-    fieldValue = taskInfo?.dueToday ?? 0;
-  } else if (rule.field === "upcoming_tasks") {
-    const taskInfo = context?.getLeadTasks
-      ? context.getLeadTasks(record.id)
-      : context?.getCustomerTasks
-      ? context.getCustomerTasks(record.id)
-      : null;
-    fieldValue = taskInfo?.upcoming ?? 0;
+        ? context.getCustomerTasks(record.id)
+        : null;
+    if (rule.field === "overdue_tasks") fieldValue = taskInfo?.overdue ?? 0;
+    else if (rule.field === "pending_tasks") fieldValue = taskInfo?.total ?? 0;
+    else if (rule.field === "due_today_tasks") fieldValue = taskInfo?.dueToday ?? 0;
+    else fieldValue = taskInfo?.upcoming ?? 0;
   } else if (rule.field === "has_parent_task") {
-    return record.parent_task_id != null;
+    fieldValue = record.parent_task_id != null;
   } else {
     fieldValue = record[rule.field];
   }
 
-  // Backward compatibility for assigned_to (matches by name OR email)
-  if (rule.field === "assigned_to" && (rule.operator === "equals" || rule.operator === "not_equals") && context?.staffMembers) {
-    const isMatch = fieldValue === rule.value ||
-      context.staffMembers.some(s =>
-        (s.name === fieldValue || s.email === fieldValue) &&
-        (s.name === rule.value || s.email === rule.value)
-      );
-    return rule.operator === "equals" ? !!isMatch : !isMatch;
+  const operator = rule.operator as string;
+
+  if (isStaffIdentityField(rule.field)) {
+    if (operator === "equals" || operator === "is") {
+      return matchesStaffAssignment(fieldValue, [rule.value], context?.staffMembers ?? []);
+    }
+    if (operator === "not_equals") {
+      return !matchesStaffAssignment(fieldValue, [rule.value], context?.staffMembers ?? []);
+    }
+    if (operator === "is_empty") return isUnassignedValue(fieldValue);
+    if (operator === "is_not_empty") return !isUnassignedValue(fieldValue);
   }
 
-  const dateOps: FilterOperator[] = [
-    "today", "this_week", "this_month",
-    "last_7_days", "last_30_days",
-    "next_7_days", "next_30_days",
-    "before", "after",
-  ];
-  if (dateOps.includes(rule.operator)) {
-    return evaluateDateOperator(fieldValue, rule.operator, rule.value);
+  if (operator === "is_empty") return isEmpty(fieldValue);
+  if (operator === "is_not_empty") return !isEmpty(fieldValue);
+
+  if (isDateOperator(rule.operator)) {
+    return evaluateDateOperator(fieldValue, rule.operator, rule.value, context);
   }
 
-  const strValue = String(fieldValue ?? "").toLowerCase();
-  const strRule  = String(rule.value  ?? "").toLowerCase();
-  const numValue = parseFloat(String(fieldValue ?? 0));
-  const numRule  = parseFloat(String(rule.value  ?? 0));
+  const rawValue = String(fieldValue ?? "");
+  const rawRule = String(rule.value ?? "");
+  const lowerValue = rawValue.toLowerCase();
+  const lowerRule = rawRule.toLowerCase();
+  const normalizedValue = normalizeFilterToken(rawValue);
+  const normalizedRule = normalizeFilterToken(rawRule);
+  const numericValue = Number(rawValue);
+  const numericRule = Number(rawRule);
 
-  switch (rule.operator as string) {
-    case "equals":        return strValue === strRule;
-    case "not_equals":    return strValue !== strRule;
-    case "contains":      return strValue.includes(strRule);
-    case "not_contains":  return !strValue.includes(strRule);
-    case "starts_with":   return strValue.startsWith(strRule);
-    case "ends_with":     return strValue.endsWith(strRule);
-    case "is_empty":      return isEmpty(fieldValue);
-    case "is_not_empty":  return !isEmpty(fieldValue);
-    case "greater_than":  return numValue > numRule;
+  switch (operator) {
+    case "equals":
+    case "is":
+      if (typeof fieldValue === "boolean") return String(fieldValue) === lowerRule;
+      return normalizedValue === normalizedRule;
+    case "not_equals":
+      return normalizedValue !== normalizedRule;
+    case "contains":
+      return lowerValue.includes(lowerRule) || normalizedValue.includes(normalizedRule);
+    case "not_contains":
+      return !(lowerValue.includes(lowerRule) || normalizedValue.includes(normalizedRule));
+    case "starts_with":
+      return lowerValue.startsWith(lowerRule) || normalizedValue.startsWith(normalizedRule);
+    case "ends_with":
+      return lowerValue.endsWith(lowerRule) || normalizedValue.endsWith(normalizedRule);
+    case "greater_than":
+      return numericValue > numericRule;
     case "greater_than_or_equal":
-    case "greater_or_equal": return numValue >= numRule;
-    case "less_than":     return numValue < numRule;
+    case "greater_or_equal": {
+      const dateValue = toIstDateOnly(fieldValue);
+      const dateRule = toIstDateOnly(rule.value);
+      return dateValue && dateRule ? dateValue >= dateRule : numericValue >= numericRule;
+    }
+    case "less_than":
+      return numericValue < numericRule;
     case "less_than_or_equal":
-    case "less_or_equal":    return numValue <= numRule;
-    case "is_true":  return fieldValue === true || fieldValue === "true" || fieldValue === 1;
-    case "is_false": return !(fieldValue === true || fieldValue === "true" || fieldValue === 1);
-    default:         return true;
+    case "less_or_equal": {
+      const dateValue = toIstDateOnly(fieldValue);
+      const dateRule = toIstDateOnly(rule.value);
+      return dateValue && dateRule ? dateValue <= dateRule : numericValue <= numericRule;
+    }
+    case "is_true":
+      return fieldValue === true || fieldValue === "true" || fieldValue === 1;
+    case "is_false":
+      return !(fieldValue === true || fieldValue === "true" || fieldValue === 1);
+    default:
+      return true;
   }
+}
+
+function normalizeLogic(value: unknown): "AND" | "OR" {
+  return String(value ?? "AND").trim().toUpperCase() === "OR" ? "OR" : "AND";
 }
 
 export function evaluateRules(
   record: Record<string, any>,
   rules: AdvancedRule[],
-  context?: Context
+  context?: EvaluationContext,
 ): boolean {
   if (!rules || rules.length === 0) return true;
-  let result = evaluateRule(record, rules[0], context);
-  for (let i = 1; i < rules.length; i++) {
-    const ruleResult = evaluateRule(record, rules[i], context);
-    if (rules[i].logic === "OR") {
-      result = result || ruleResult;
+
+  // Each rule's logic joins it to the next rule; AND is evaluated before OR.
+  let andGroup = evaluateRule(record, rules[0], context);
+  const orGroups: boolean[] = [];
+
+  for (let index = 1; index < rules.length; index += 1) {
+    const previousLogic = normalizeLogic(rules[index - 1].logic);
+    const currentResult = evaluateRule(record, rules[index], context);
+    if (previousLogic === "OR") {
+      orGroups.push(andGroup);
+      andGroup = currentResult;
     } else {
-      result = result && ruleResult;
+      andGroup = andGroup && currentResult;
     }
   }
-  return result;
+
+  orGroups.push(andGroup);
+  return orGroups.some(Boolean);
 }
