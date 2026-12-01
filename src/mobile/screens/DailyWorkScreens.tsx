@@ -815,9 +815,6 @@ export const TodayPage: React.FC<{
   const { hasPermission } = usePermissions();
   const control = useControlPanelView();
   const resolveEntity = useTaskEntityResolver(control.getOptionLabel);
-  const { leads: taskSheetLeads } = useLeads();
-  const { customers: taskSheetCustomers } = useCustomers();
-  const { professionals: taskSheetProfessionals } = useProfessionals();
   const recentActivity = useRecentActivity(6);
 
   const remindersSectionRef = useRef<HTMLElement | null>(null);
@@ -1500,6 +1497,9 @@ export const TaskDetailSheet: React.FC<{
   const { toast } = useToast();
   const control = useControlPanelView();
   const resolveEntity = useTaskEntityResolver(control.getOptionLabel);
+  const { leads: taskSheetLeads } = useLeads();
+  const { customers: taskSheetCustomers } = useCustomers();
+  const { professionals: taskSheetProfessionals } = useProfessionals();
 
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [rescheduleReason, setRescheduleReason] = useState('');
