@@ -798,11 +798,12 @@ export const TodayPage: React.FC<{
 
   const scopedTasks = useMemo(
     () => filterTasksByScope(mobileTasks, scope, {
-      id: user?.id,
+      user_id: user?.id,
+      id: profile?.id ?? user?.id,
       full_name: profile?.full_name,
       email: profile?.email || user?.email,
     }),
-    [mobileTasks, scope, user?.id, user?.email, profile?.full_name, profile?.email],
+    [mobileTasks, scope, user?.id, user?.email, profile?.id, profile?.full_name, profile?.email],
   );
 
   const activeTasks = useMemo(
@@ -1262,11 +1263,12 @@ export const WorkPage: React.FC<{
 
   const scopedTasks = useMemo(
     () => filterTasksByScope(mobileTasks, scope, {
-      id: user?.id,
+      user_id: user?.id,
+      id: profile?.id ?? user?.id,
       full_name: profile?.full_name,
       email: profile?.email || user?.email,
     }),
-    [mobileTasks, scope, user?.id, user?.email, profile?.full_name, profile?.email],
+    [mobileTasks, scope, user?.id, user?.email, profile?.id, profile?.full_name, profile?.email],
   );
 
   /** The orphan-safe universe: deleted-lead orphans and cancelled tasks are out. */

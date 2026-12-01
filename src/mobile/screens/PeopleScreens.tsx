@@ -86,7 +86,7 @@ import { isEntityTypeMatch } from '@/lib/entityType';
 import { getLeadConversionAction, isLeadConverted } from '@/lib/leadConversionEligibility';
 import type { LeadConversionState } from '@/lib/leadConversionEligibility';
 import { getProfessionalLeadRoleBadges } from '@/lib/professionalLeadAssociations';
-import { isProfessionalDesignation, normalizePhone, resolveProfessionalForProfessionalLead } from '@/lib/professionalResolver';
+import { fetchAndResolveProfessionalForLead, isProfessionalDesignation, resolveProfessionalForProfessionalLead } from '@/lib/professionalResolver';
 import { extractReferredBy } from '@/lib/referredBy';
 
 import { EntityBadge, StatusBadge, SubHeader } from '@/mobile/shell/MobileShell';
@@ -768,76 +768,33 @@ export const EntityProfilePage: React.FC<{
     let cancelled = false;
     setPrimaryProfessionalId(null);
 
-    if (entityType !== 'lead' || !lead) return undefined;
+    if (entityType !== 'lead' || !lead?.id) return undefined;
 
-    const linkedProfessionalId = lead.professional_id ?? null;
-    const resolvePrimaryProfessional = async () => {
-      // Mirror desktop LeadTasksTab: without an explicit professional_id,
-      // the lead itself must be a professional designation before any
-      // junction/origin lookup is allowed. This prevents homeowner task leaks.
-      if (!linkedProfessionalId && !isProfessionalDesignation(lead.designation)) {
+    // Mirror the desktop rule (AGENTS.md): only a lead that itself carries a
+    // professional designation may share professional tasks. The previous
+    // implementation also fell back to a client-side scan of the
+    // `professionals` list and to its first row, which linked an arbitrary
+    // professional to a lead and leaked that professional's tasks into the
+    // lead's tab.
+    if (!isProfessionalDesignation(lead.designation)) return undefined;
+
+    void fetchAndResolveProfessionalForLead({
+      id: lead.id,
+      designation: lead.designation,
+      phone: lead.phone,
+    })
+      .then((resolved) => {
+        if (!cancelled) setPrimaryProfessionalId(resolved?.id ?? null);
+      })
+      .catch((error) => {
+        console.warn('[mobile lead tasks] failed to resolve linked professional', error);
         if (!cancelled) setPrimaryProfessionalId(null);
-        return;
-      }
-
-      if (linkedProfessionalId) {
-        if (!cancelled) setPrimaryProfessionalId(linkedProfessionalId);
-        return;
-      }
-
-      const { data: primaryLink, error: linkError } = await supabase
-        .from('lead_professionals')
-        .select('professional_id')
-        .eq('lead_id', lead.id)
-        .eq('is_primary_contact', true)
-        .limit(1)
-        .maybeSingle();
-
-      if (linkError) {
-        console.warn('[mobile lead tasks] failed to resolve primary lead_professionals link', linkError);
-      } else if (primaryLink?.professional_id) {
-        if (!cancelled) setPrimaryProfessionalId(primaryLink.professional_id);
-        return;
-      }
-
-      const { data: sourceProfessionals, error: sourceError } = await supabase
-        .from('professionals')
-        .select('id, phone')
-        .eq('added_via_lead_id', lead.id);
-
-      if (sourceError) throw sourceError;
-
-      const leadPhone = normalizePhone(lead.phone);
-      const matchingProfessional =
-        (leadPhone
-          ? (sourceProfessionals || []).find((candidate) => {
-              const candidatePhone = normalizePhone(candidate.phone);
-              return candidatePhone !== '' && candidatePhone === leadPhone;
-            })
-          : undefined) ||
-        (leadPhone
-          ? professionals.find((candidate) => {
-              const candidatePhone = normalizePhone(candidate.phone);
-              return candidatePhone !== '' && candidatePhone === leadPhone;
-            })
-          : undefined) ||
-        (sourceProfessionals || [])[0];
-
-      // The origin-link match (added_via_lead_id) is sufficient on its own;
-      // otherwise a normalized phone match is also accepted. Both paths stay
-      // behind the professional-designation guard above.
-      if (!cancelled) setPrimaryProfessionalId(matchingProfessional?.id ?? null);
-    };
-
-    void resolvePrimaryProfessional().catch((error) => {
-      console.warn('[mobile lead tasks] failed to resolve linked professional', error);
-      if (!cancelled) setPrimaryProfessionalId(null);
-    });
+      });
 
     return () => {
       cancelled = true;
     };
-  }, [entityType, lead?.id, lead?.designation, lead?.phone, lead?.professional_id, professionals]);
+  }, [entityType, lead?.id, lead?.designation, lead?.phone]);
 
   /* --- the lead <-> professional junction ------------------------------- */
 

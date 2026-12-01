@@ -15,7 +15,16 @@ import { Task } from "@/hooks/useTasks";
 import { PhoneLink } from "@/components/shared/PhoneLink";
 import { useTaskDetailModal } from "@/contexts/TaskDetailModalContext";
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
-import { calculateTaskStatus } from '@/lib/taskStatusService';
+import { useActiveStaff } from '@/hooks/useActiveStaff';
+import { calculateTaskStatus, type TaskStatus } from '@/lib/taskStatusService';
+import {
+  buildKanbanGroups,
+  getTaskKanbanDropUpdates,
+  isTaskKanbanCancelConfirmation,
+  type KanbanColumnOption,
+} from '@/lib/kanbanGrouping';
+import { resolveToFullName } from '@/lib/staffIdentity';
+import { isEntityTypeMatch } from '@/lib/entityType';
 
 interface TaskKanbanViewProps {
   tasks: Task[];
@@ -62,103 +71,77 @@ const priorityColors: Record<string, string> = {
   Low: "bg-green-100 border-green-300",
 };
 
+type KanbanTask = Task & { computedStatus: TaskStatus };
+
 export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompleteTask }: TaskKanbanViewProps) {
   const { getOptionLabel, getFieldOptions } = useControlPanelSettings();
+  const { staffMembers } = useActiveStaff();
   const { openTask } = useTaskDetailModal();
   const [groupBy, setGroupBy] = useState("status");
-  const [draggedTask, setDraggedTask] = useState<Task | null>(null);
-
-  const dynamicTypeColumns = useMemo(() => {
-    const cpOptions = getFieldOptions("tasks", "type") ?? [];
-    const columns: Array<{ value: string; label: string }> = [];
-    const seen = new Set<string>();
-
-    const addColumn = (value: string, label: string) => {
-      const normalizedValue = value.trim().toLowerCase();
-      const normalizedLabel = label.trim().toLowerCase();
-      if (!normalizedValue || seen.has(normalizedValue) || (normalizedLabel && seen.has(normalizedLabel))) {
-        return;
-      }
-      columns.push({ value, label: label || value });
-      seen.add(normalizedValue);
-      if (normalizedLabel) seen.add(normalizedLabel);
-    };
-
-    cpOptions.forEach((option) => addColumn(option.value, option.label || option.value));
-
-    let hasUnspecified = false;
-    for (const task of tasks) {
-      const rawType = (task.type ?? "").trim();
-      if (!rawType) {
-        hasUnspecified = true;
-        continue;
-      }
-      const key = rawType.toLowerCase();
-      if (!seen.has(key)) addColumn(rawType, rawType);
-    }
-
-    if (hasUnspecified) columns.push({ value: "", label: "Unspecified" });
-    return columns;
-  }, [getFieldOptions, tasks]);
+  const [draggedTask, setDraggedTask] = useState<KanbanTask | null>(null);
 
   // Every task uses the same status rules as the task table, including due_time and Cancelled.
-  const transformedTasks = useMemo(
+  const transformedTasks = useMemo<KanbanTask[]>(
     () => tasks.map((task) => ({ ...task, computedStatus: calculateTaskStatus(task) })),
     [tasks],
   );
 
-  // Get unique column values based on groupBy field.
-  const columns = useMemo(() => {
-    if (groupBy === "status") return STATUS_OPTIONS;
-    if (groupBy === "priority") return PRIORITY_OPTIONS;
-    if (groupBy === "type") return dynamicTypeColumns.map((column) => column.value);
+  const baseColumns = useMemo<KanbanColumnOption[]>(() => {
+    if (groupBy === "status") {
+      return STATUS_OPTIONS.map((value) => ({ value, label: statusLabels[value] || value }));
+    }
+    if (groupBy === "priority") {
+      return PRIORITY_OPTIONS.map((value) => ({ value, label: priorityLabels[value] || value }));
+    }
+    if (groupBy === "type") {
+      return (getFieldOptions("tasks", "type") ?? []).map((option) => ({
+        value: option.value,
+        label: option.label || option.value,
+      }));
+    }
+    return [];
+  }, [getFieldOptions, groupBy]);
 
-    const uniqueValues = new Set<string>();
-    transformedTasks.forEach((task) => {
-      const value = task[groupBy as keyof Task];
-      if (value !== null && value !== undefined) uniqueValues.add(String(value));
-    });
-    return Array.from(uniqueValues).sort();
-  }, [transformedTasks, groupBy, dynamicTypeColumns]);
+  const getRawValue = useMemo(
+    () =>
+      (task: KanbanTask): string => {
+        switch (groupBy) {
+          case "status":
+            return task.computedStatus ?? "";
+          case "priority":
+            return task.priority ?? "";
+          case "type":
+            return task.type ?? "";
+          case "assigned_to":
+            // Legacy rows may store an email; resolve it to the staff member's
+            // canonical full name so those rows merge into the same column.
+            return resolveToFullName(task.assigned_to, staffMembers, task.assigned_to ?? "");
+          default:
+            return "";
+        }
+      },
+    [groupBy, staffMembers],
+  );
 
-  // Group tasks by selected field without routing unmatched values into another column.
-  const groupedTasks = useMemo(() => {
-    const groups: Record<string, (Task & { computedStatus: string })[]> = {};
-    columns.forEach((column) => {
-      groups[column] = [];
-    });
+  const unspecifiedLabel = groupBy === "assigned_to" ? "Unassigned" : "Unspecified";
 
-    transformedTasks.forEach((task) => {
-      let value = "";
-      if (groupBy === "status") {
-        value = task.computedStatus;
-      } else if (groupBy === "type") {
-        const rawType = (task.type ?? "").trim();
-        const normalizedType = rawType.toLowerCase();
-        const matchedColumn = dynamicTypeColumns.find((column) =>
-          column.value.trim().toLowerCase() === normalizedType ||
-          column.label.trim().toLowerCase() === normalizedType
-        );
-        value = matchedColumn?.value ?? rawType;
-      } else {
-        value = String(task[groupBy as keyof Task] ?? "");
-      }
-
-      if (Object.prototype.hasOwnProperty.call(groups, value)) {
-        groups[value].push(task);
-      }
-    });
-
-    return groups;
-  }, [transformedTasks, groupBy, columns, dynamicTypeColumns]);
+  const { columns: kanbanColumns, groups: groupedTasks } = useMemo(
+    () =>
+      buildKanbanGroups<KanbanTask>({
+        items: transformedTasks,
+        baseColumns,
+        getRawValue,
+        unspecifiedLabel,
+      }),
+    [baseColumns, getRawValue, transformedTasks, unspecifiedLabel],
+  );
 
   const getColumnLabel = (value: string) => {
+    const column = kanbanColumns.find((candidate) => candidate.value === value);
+    if (column) return column.label || value;
     if (groupBy === "status") return statusLabels[value] || value;
     if (groupBy === "priority") return priorityLabels[value] || value;
-    if (groupBy === "type") {
-      return dynamicTypeColumns.find((column) => column.value === value)?.label || value || "Unspecified";
-    }
-    return value || "Unassigned";
+    return value || unspecifiedLabel;
   };
 
   const getColumnColor = (value: string) => {
@@ -167,7 +150,7 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompl
     return "bg-gray-50 border-gray-200";
   };
 
-  const handleDragStart = (e: React.DragEvent, task: Task) => {
+  const handleDragStart = (e: React.DragEvent, task: KanbanTask) => {
     setDraggedTask(task);
     e.dataTransfer.effectAllowed = "move";
   };
@@ -180,33 +163,41 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompl
   const handleDrop = (e: React.DragEvent, targetColumn: string) => {
     e.preventDefault();
     if (!draggedTask) return;
-    
-    const currentValue = groupBy === "status" 
-      ? (draggedTask as any).computedStatus 
-      : String(draggedTask[groupBy as keyof Task]);
-    
-    if (currentValue !== targetColumn) {
-      // Enforce completion dialog when moving to Completed
-      if (groupBy === "status" && targetColumn === "Completed" && onRequestCompleteTask) {
-        onRequestCompleteTask(draggedTask);
-        setDraggedTask(null);
-        return;
-      }
 
-      const updates: Partial<Task> = {};
-      
-      if (groupBy === "status") {
-        updates.status = targetColumn;
-      } else if (groupBy === "priority") {
-        updates.priority = targetColumn;
-      } else if (groupBy === "assigned_to") {
-        updates.assigned_to = targetColumn;
-      } else if (groupBy === "type") {
-        updates.type = targetColumn;
-      }
-      
-      onTaskUpdate(draggedTask.id, updates);
+    const result = getTaskKanbanDropUpdates(
+      draggedTask,
+      groupBy,
+      targetColumn,
+      staffMembers,
+    );
+
+    if (!result) {
+      setDraggedTask(null);
+      return;
     }
+
+    // Cancelling a task is destructive, so a stray drag must never do it.
+    if (isTaskKanbanCancelConfirmation(result)) {
+      const confirmed =
+        typeof window === "undefined" ||
+        window.confirm(
+          `Cancel "${draggedTask.title}"? The task will be marked as cancelled.`,
+        );
+      if (confirmed) {
+        onTaskUpdate(draggedTask.id, { status: "Cancelled" });
+      }
+      setDraggedTask(null);
+      return;
+    }
+
+    // Completing a task goes through the existing completion workflow.
+    if (result.status === "Completed" && onRequestCompleteTask) {
+      onRequestCompleteTask(draggedTask);
+      setDraggedTask(null);
+      return;
+    }
+
+    onTaskUpdate(draggedTask.id, result as Partial<Task>);
     setDraggedTask(null);
   };
 
@@ -231,24 +222,24 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompl
 
       {/* Kanban Columns */}
       <div className="flex gap-4 overflow-x-auto pb-4">
-        {columns.map((column) => (
+        {kanbanColumns.map((column) => (
           <div
-            key={column}
+            key={column.value}
             className="flex-shrink-0 w-[300px]"
             onDragOver={handleDragOver}
-            onDrop={(e) => handleDrop(e, column)}
+            onDrop={(e) => handleDrop(e, column.value)}
           >
-            <Card className={`h-full ${getColumnColor(column)}`}>
+            <Card className={`h-full ${getColumnColor(column.value)}`}>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm font-medium flex items-center justify-between">
-                  <span>{getColumnLabel(column)}</span>
+                  <span>{getColumnLabel(column.value)}</span>
                   <Badge variant="secondary" className="ml-2">
-                    {groupedTasks[column]?.length || 0}
+                    {groupedTasks.get(column.value)?.length || 0}
                   </Badge>
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-2 max-h-[600px] overflow-y-auto">
-                {groupedTasks[column]?.map((task) => (
+                {groupedTasks.get(column.value)?.map((task) => (
                   <Card
                     key={task.id}
                     className="cursor-pointer hover:shadow-md transition-shadow bg-background"
@@ -275,14 +266,14 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompl
                               <Pencil className="h-4 w-4" />
                             </Button>
                           </div>
-                          
+
                           {task.lead && (
                             <div className="flex items-center gap-1 text-xs text-muted-foreground mt-1">
                               <LinkIcon className="h-3 w-3" />
                               <span className="truncate">{task.lead.name}</span>
                             </div>
                           )}
-                          
+
                           {task.lead?.phone && (
                             <div className="flex items-center gap-1 text-xs text-muted-foreground">
                               <Phone className="h-3 w-3" />
@@ -292,17 +283,17 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompl
                                 onClick={(e) => e.stopPropagation()}
                                 log={{
                                   leadId: task.lead_id || undefined,
-                                  customerId: task.related_entity_type === 'customer' ? (task.related_entity_id || undefined) : undefined,
+                                  customerId: isEntityTypeMatch(task.related_entity_type, 'customer') ? (task.related_entity_id || undefined) : undefined,
                                   relatedEntityType: task.related_entity_type || undefined,
                                   relatedEntityId: task.related_entity_id || undefined,
                                 }}
                               />
                             </div>
                           )}
-                          
+
                           <div className="flex flex-wrap gap-1 mt-2">
-                            <Badge 
-                              variant="outline" 
+                            <Badge
+                              variant="outline"
                               className={`text-xs ${
                                 task.priority === "High" ? "border-red-300 text-red-600" :
                                 task.priority === "Low" ? "border-green-300 text-green-600" :
@@ -315,7 +306,7 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompl
                               {getOptionLabel('tasks', 'type', task.type)}
                             </Badge>
                           </div>
-                          
+
                           <div className="flex items-center justify-between mt-2 text-xs text-muted-foreground">
                             <div className="flex items-center gap-1">
                               <User className="h-3 w-3" />
@@ -335,7 +326,7 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompl
                     </CardContent>
                   </Card>
                 ))}
-                {(!groupedTasks[column] || groupedTasks[column].length === 0) && (
+                {(!groupedTasks.get(column.value) || groupedTasks.get(column.value)?.length === 0) && (
                   <div className="text-center text-sm text-muted-foreground py-4">
                     No tasks
                   </div>

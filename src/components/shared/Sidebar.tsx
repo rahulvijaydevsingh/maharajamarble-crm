@@ -36,13 +36,25 @@ import { useAuth } from "@/contexts/AuthContext";
 import { Badge } from "@/components/ui/badge";
 import { supabase } from "@/integrations/supabase/client";
 import { realtimeRegistry } from "@/lib/realtimeRegistry";
-import { isTerminalTaskStatus } from "@/lib/taskTerminal";
+import { isCountableActiveTask } from "@/lib/taskPartition";
+import { fetchAllPages } from "@/lib/supabasePagination";
 
 interface NavigationItem {
   name: string;
   icon: React.ElementType;
   path: string;
   count?: number;
+}
+
+/** The task columns the Sidebar badge is computed from. */
+interface SidebarTaskRow {
+  id: string;
+  status: string | null;
+  completed_at: string | null;
+  due_date: string | null;
+  due_time: string | null;
+  is_deleted: boolean | null;
+  lead: { status: string | null; deleted_at: string | null } | null;
 }
 
 const mainNavigation: NavigationItem[] = [
@@ -117,24 +129,34 @@ export function SidebarNav() {
         supabase
           .from("leads")
           .select("id", { count: "exact", head: true })
-          .or("is_converted.is.null,is_converted.eq.false"),
-        supabase
-          .from("tasks")
-          .select("id, status, lead:leads(status, is_deleted)")
-          .eq("is_deleted", false)
-          .not("status", "in", '("Completed","Cancelled")'),
+          .or("is_converted.is.null,is_converted.eq.false")
+          .not("status", "in", '("lost","deleted")')
+          .is("deleted_at", null),
+        // The task badge is paginated: a single PostgREST page stops at 1,000
+        // rows, which silently under-counted the badge on larger installs.
+        // `leads` has no `is_deleted` column — the soft-delete marker is
+        // `deleted_at` — so only real columns are selected here.
+        fetchAllPages<SidebarTaskRow>(
+          async (from, to) => {
+            const result = await supabase
+              .from("tasks")
+              .select("id, status, completed_at, due_date, due_time, is_deleted, lead:leads(status, deleted_at)")
+              .eq("is_deleted", false)
+              .order("id", { ascending: true })
+              .range(from, to);
+            return { data: result.data, error: result.error };
+          },
+          { pageSize: 1000 },
+        ),
       ]);
 
       if (leadsError) throw leadsError;
       if (tasksError) throw tasksError;
 
-      const activeTaskCount = (taskRows || []).filter((task) =>
-        !isTerminalTaskStatus(task.status) &&
-        task.lead?.status !== "lost" &&
-        task.lead?.status !== "pending_lost" &&
-        task.lead?.status !== "deleted" &&
-        task.lead?.is_deleted !== true
-      ).length;
+      // The shared predicate owns the terminal-status, stale `completed_at`
+      // and lost-lead rules, so the Sidebar badge and the Dashboard KPIs
+      // always agree.
+      const activeTaskCount = taskRows.filter((task) => isCountableActiveTask(task)).length;
 
       setLeadCount(leadsCount ?? 0);
       setTaskCount(activeTaskCount);
@@ -157,19 +179,32 @@ export function SidebarNav() {
   useEffect(() => {
     if (!profile?.email && !isAdmin) return;
 
+    // The badge query is a paginated walk of the task table, so a burst of
+    // realtime events (a bulk import can fire hundreds) must not turn into
+    // hundreds of full scans. Coalesce them into a single refresh.
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleCountsRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void fetchSidebarCounts();
+      }, 300);
+    };
+
     const unsubLeads = realtimeRegistry.subscribe(
       "sidebar_counts_leads",
       { event: "*", schema: "public", table: "leads" },
-      () => fetchSidebarCounts()
+      scheduleCountsRefresh
     );
 
     const unsubTasks = realtimeRegistry.subscribe(
       "sidebar_counts_tasks",
       { event: "*", schema: "public", table: "tasks" },
-      () => fetchSidebarCounts()
+      scheduleCountsRefresh
     );
 
     return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
       unsubLeads();
       unsubTasks();
     };

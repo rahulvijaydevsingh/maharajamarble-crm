@@ -91,6 +91,7 @@ import { PlusCodeLink } from '@/components/shared/PlusCodeLink';
 import { format, isPast, isToday, isTomorrow, addHours, addDays } from 'date-fns';
 import { calculateTaskStatus, TASK_STATUS_CONFIG } from '@/lib/taskStatusService';
 import { isTerminalTaskStatus } from '@/lib/taskTerminal';
+import { isEntityTypeMatch } from '@/lib/entityType';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { PROFESSIONAL_STATUSES } from '@/constants/professionalConstants';
@@ -519,8 +520,13 @@ const statusStyles: Record<string, { label: string; className: string }> = {
   'Completed': { label: 'Completed', className: 'bg-green-100 text-green-700' },
 };
 
-const isOpenTask = (task: { status?: string | null; calculatedStatus?: string | null }) =>
-  !isTerminalTaskStatus(task.status) && !isTerminalTaskStatus(task.calculatedStatus);
+/**
+ * The detail tabs share one status rule: the calculated status is the single
+ * source of truth, so "Completed" covers a stored status, a `completed_at`
+ * stamp and any casing variant.
+ */
+const isTaskOpen = (calculatedStatus: string | null | undefined) =>
+  !isTerminalTaskStatus(calculatedStatus);
 
 function useProfessionalLeadIds(professionalId: string) {
   const [linkedLeadIds, setLinkedLeadIds] = useState<string[]>([]);
@@ -554,18 +560,21 @@ function ProfessionalTasksTab({ professional }: { professional: Professional }) 
 
   const professionalTasks = useMemo(() => {
     let filtered = tasks.filter(t =>
-      (t.related_entity_type === 'professional' && t.related_entity_id === professional.id) ||
+      (isEntityTypeMatch(t.related_entity_type, 'professional') && t.related_entity_id === professional.id) ||
       (t.lead_id && linkedLeadIds.includes(t.lead_id))
-    );
+    ).map(task => ({
+      ...task,
+      calculatedStatus: calculateTaskStatus(task),
+    }));
     switch (filter) {
       case 'open':
-        filtered = filtered.filter(isOpenTask);
+        filtered = filtered.filter(t => isTaskOpen(t.calculatedStatus));
         break;
       case 'completed':
-        filtered = filtered.filter(t => t.status === 'Completed');
+        filtered = filtered.filter(t => t.calculatedStatus === 'Completed');
         break;
       case 'overdue':
-        filtered = filtered.filter(t => isOpenTask(t) && calculateTaskStatus(t) === 'Overdue');
+        filtered = filtered.filter(t => isTaskOpen(t.calculatedStatus) && t.calculatedStatus === 'Overdue');
         break;
     }
     return filtered.sort((a, b) => new Date(a.due_date).getTime() - new Date(b.due_date).getTime());
@@ -769,9 +778,9 @@ function ProfessionalRemindersTab({ professional }: { professional: Professional
   const professionalTaskReminders = useMemo(() => {
     return tasks
       .filter((t) =>
-        ((t.related_entity_type === 'professional' && t.related_entity_id === professional.id) ||
+        ((isEntityTypeMatch(t.related_entity_type, 'professional') && t.related_entity_id === professional.id) ||
          (t.lead_id && linkedLeadIds.includes(t.lead_id))) &&
-        !!t.reminder && t.status !== 'Completed'
+        !!t.reminder && !isTerminalTaskStatus(t.status)
       )
       .sort((a, b) => new Date(a.due_date).getTime() - new Date(b.due_date).getTime());
   }, [tasks, professional.id, linkedLeadIds]);

@@ -1,4 +1,3 @@
-import { parseISO, isPast, isToday, differenceInHours } from "date-fns";
 import { isCancelledTaskStatus } from "@/lib/taskTerminal";
 
 export type TaskStatus = "Pending" | "In Progress" | "Overdue" | "Completed" | "Cancelled";
@@ -43,24 +42,105 @@ export const TASK_STATUS_CONFIG: Record<TaskStatus, TaskStatusConfig> = {
   },
 };
 
-interface TaskForStatusCalculation {
-  due_date: string;
+export interface TaskForStatusCalculation {
+  due_date?: string | null;
   due_time?: string | null;
   completed_at?: string | null;
-  status?: string;
+  status?: string | null;
+}
+
+const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_PATTERN = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/;
+
+/** Asia/Kolkata is a fixed +05:30 offset with no daylight saving. */
+const IST_OFFSET = "+05:30";
+
+/**
+ * Normalises a stored task status into a comparable token.
+ *
+ * `"In Progress"`, `"in_progress"` and `"in-progress"` all collapse to
+ * `"in progress"` so legacy rows are treated like the canonical value.
+ */
+export function normalizeTaskStatusToken(status: string | null | undefined): string {
+  return (status ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+}
+
+/** True for any spelling of the in-progress status (canonical or legacy). */
+export function isInProgressTaskStatus(status: string | null | undefined): boolean {
+  return normalizeTaskStatusToken(status) === "in progress";
+}
+
+/** True for any spelling of the completed status (canonical or legacy). */
+export function isCompletedTaskStatusToken(status: string | null | undefined): boolean {
+  return normalizeTaskStatusToken(status) === "completed";
+}
+
+/**
+ * Parses a task deadline into an absolute epoch-millisecond value using an
+ * explicit IST (+05:30) offset.
+ *
+ * The previous implementation combined `parseISO` with `setHours`, which
+ * resolved the deadline in the *host* timezone. Any server or CI machine that
+ * did not run in IST therefore produced a different deadline than the browser
+ * that displayed the task, and a task could flip between Pending and Overdue
+ * depending on where it was evaluated.
+ *
+ * - A task with an explicit `due_time` uses that wall-clock time in IST.
+ * - A date-only task is due when the IST calendar day ends (23:59:59.999).
+ * - Malformed values return `null` instead of producing `NaN`.
+ */
+export function parseIstDueDateTimeMs(
+  dueDateRaw: string | null | undefined,
+  dueTimeRaw?: string | null,
+): number | null {
+  const datePart = (dueDateRaw ?? "").trim().slice(0, 10);
+  if (!DATE_ONLY_PATTERN.test(datePart)) return null;
+
+  const rawTime = (dueTimeRaw ?? "").trim();
+  if (rawTime) {
+    const match = rawTime.match(TIME_PATTERN);
+    if (match) {
+      const hours = Number(match[1]);
+      const minutes = Number(match[2]);
+      const seconds = match[3] ? Number(match[3]) : 0;
+      if (
+        Number.isFinite(hours) && hours >= 0 && hours <= 23 &&
+        Number.isFinite(minutes) && minutes >= 0 && minutes <= 59 &&
+        Number.isFinite(seconds) && seconds >= 0 && seconds <= 59
+      ) {
+        const hh = String(hours).padStart(2, "0");
+        const mm = String(minutes).padStart(2, "0");
+        const ss = String(seconds).padStart(2, "0");
+        const ms = Date.parse(`${datePart}T${hh}:${mm}:${ss}${IST_OFFSET}`);
+        if (Number.isFinite(ms)) return ms;
+      }
+    }
+  }
+
+  // Date-only task: overdue only after the IST calendar day ends.
+  const endMs = Date.parse(`${datePart}T23:59:59.999${IST_OFFSET}`);
+  return Number.isFinite(endMs) ? endMs : null;
 }
 
 /**
  * Calculates the task status based on due date and completion status.
+ *
  * This is the SINGLE SOURCE OF TRUTH for task status calculation.
- * 
+ *
  * Rules:
- * 1. If completed_at is set → Completed
- * 2. If due_date has passed → Overdue
- * 3. If due_date is within 24 hours → In Progress
- * 4. Otherwise → Pending
+ * 1. If the status is cancelled → Cancelled (takes precedence over everything).
+ * 2. If completed_at is set → Completed.
+ * 3. If the stored status is completed (any casing) → Completed.
+ * 4. If the IST deadline has passed → Overdue.
+ * 5. Otherwise the stored in-progress status is preserved → In Progress.
+ * 6. Otherwise → Pending.
+ *
+ * @param now injected clock, so deadline comparisons are deterministic in tests.
  */
-export function calculateTaskStatus(task: TaskForStatusCalculation): TaskStatus {
+export function calculateTaskStatus(
+  task: TaskForStatusCalculation,
+  now: Date = new Date(),
+): TaskStatus {
   // Cancellation takes precedence over completion metadata: cancelled tasks
   // stay terminal even if a stale completed_at value is present.
   if (isCancelledTaskStatus(task.status)) {
@@ -72,57 +152,25 @@ export function calculateTaskStatus(task: TaskForStatusCalculation): TaskStatus 
     return "Completed";
   }
 
-  // If stored status is Completed, return it
-  if (task.status === "Completed") {
+  // If the stored status is Completed (case-insensitive), return it
+  if (isCompletedTaskStatusToken(task.status)) {
     return "Completed";
   }
 
-  // Parse due date
-  if (!task.due_date) {
-    return "Pending"; // No due date means pending
-  }
+  // Parse due date — a task without a due date can never be overdue.
+  const dueMs = task.due_date
+    ? parseIstDueDateTimeMs(task.due_date, task.due_time)
+    : null;
 
-  let dueDateTime: Date;
-  
-  try {
-    const dueDate = parseISO(task.due_date);
-    
-    if (task.due_time) {
-      const [hours, minutes] = task.due_time.split(":").map(Number);
-      dueDateTime = new Date(dueDate);
-      dueDateTime.setHours(hours, minutes, 0, 0);
-    } else {
-      // If no time specified, use end of day
-      dueDateTime = new Date(dueDate);
-      dueDateTime.setHours(23, 59, 59, 999);
-    }
-  } catch {
-    return "Pending";
-  }
-
-  const now = new Date();
-
-  // If past due
-  if (isPast(dueDateTime) && !isToday(dueDateTime)) {
+  if (dueMs !== null && now.getTime() > dueMs) {
     return "Overdue";
   }
 
-  // If due today or past the specific time today
-  if (isToday(dueDateTime)) {
-    if (now > dueDateTime) {
-      return "Overdue";
-    }
-    // Due today but not yet - In Progress
+  // Not overdue yet: keep the stored in-progress status, otherwise pending.
+  if (isInProgressTaskStatus(task.status)) {
     return "In Progress";
   }
 
-  // If due within 24 hours
-  const hoursUntilDue = differenceInHours(dueDateTime, now);
-  if (hoursUntilDue <= 24 && hoursUntilDue > 0) {
-    return "In Progress";
-  }
-
-  // Everything else is Pending
   return "Pending";
 }
 
@@ -134,7 +182,7 @@ export function getTaskStatusConfig(status: TaskStatus): TaskStatusConfig {
 }
 
 /**
- * Check if task was completed late (after due date)
+ * Check if task was completed late (after the IST due date)
  */
 export function wasCompletedLate(task: TaskForStatusCalculation): boolean {
   if (!task.completed_at || !task.due_date) {
@@ -142,21 +190,14 @@ export function wasCompletedLate(task: TaskForStatusCalculation): boolean {
   }
 
   const completedAt = new Date(task.completed_at);
-  let dueDateTime: Date;
-
-  try {
-    const dueDate = parseISO(task.due_date);
-    if (task.due_time) {
-      const [hours, minutes] = task.due_time.split(":").map(Number);
-      dueDateTime = new Date(dueDate);
-      dueDateTime.setHours(hours, minutes, 0, 0);
-    } else {
-      dueDateTime = new Date(dueDate);
-      dueDateTime.setHours(23, 59, 59, 999);
-    }
-  } catch {
+  if (Number.isNaN(completedAt.getTime())) {
     return false;
   }
 
-  return completedAt > dueDateTime;
+  const dueMs = parseIstDueDateTimeMs(task.due_date, task.due_time);
+  if (dueMs === null) {
+    return false;
+  }
+
+  return completedAt.getTime() > dueMs;
 }

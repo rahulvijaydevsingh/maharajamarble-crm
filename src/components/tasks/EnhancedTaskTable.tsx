@@ -934,6 +934,9 @@ export function EnhancedTaskTable({
     setCreatedDateRange({ from: undefined, to: undefined });
     setActiveAdvancedRules([]);
     setActiveFilterId(null);
+    // `relatedToFilter` is counted by `hasActiveFilters`, so leaving it set
+    // kept the "Clear Filters" button disabled and the list still narrowed.
+    setRelatedToFilter(null);
   };
 
   const handleSaveFilter = async () => {

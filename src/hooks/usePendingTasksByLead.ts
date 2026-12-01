@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo, createContext, useContext } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import React from "react";
+import { getEntityTypeVariants, isEntityTypeMatch } from "@/lib/entityType";
 
 export interface PendingTaskInfo {
   id: string;
@@ -30,6 +31,26 @@ interface PendingTasksByLeadContextType {
 
 const PendingTasksByLeadContext = createContext<PendingTasksByLeadContextType | undefined>(undefined);
 
+/**
+ * Builds the PostgREST filter that selects lead-scoped tasks.
+ *
+ * The conditions are deliberately flat. Nesting the entity-type variants
+ * inside a single `and(...)` produced
+ * `and(related_entity_type.eq.lead,related_entity_type.eq.leads,...)`, an
+ * impossible conjunction: no row can be both `lead` and `leads`, so the
+ * plural variant silently never matched. Listing them as separate `or`
+ * branches keeps both spellings reachable.
+ *
+ * The `related_entity_id IS NOT NULL` refinement is applied client-side by the
+ * grouping below, which already skips rows without a related entity id.
+ */
+export function buildLeadTaskEntityFilter(): string {
+  return [
+    "lead_id.not.is.null",
+    ...getEntityTypeVariants("lead").map((variant) => `related_entity_type.eq.${variant}`),
+  ].join(",");
+}
+
 function usePendingTasksByLeadStore() {
   const { user, loading: authLoading } = useAuth();
   const [tasks, setTasks] = useState<PendingTaskInfo[]>([]);
@@ -44,7 +65,7 @@ function usePendingTasksByLeadStore() {
         .select("id, title, due_date, due_time, assigned_to, priority, status, lead_id, related_entity_type, related_entity_id")
         .neq("status", "Completed")
         .neq("status", "Cancelled")
-        .or("lead_id.not.is.null,and(related_entity_type.eq.lead,related_entity_id.not.is.null)");
+        .or(buildLeadTaskEntityFilter());
 
       if (error) throw error;
       setTasks(data || []);
@@ -84,7 +105,7 @@ function usePendingTasksByLeadStore() {
 
     tasks.forEach((task: any) => {
       const leadId = task.lead_id
-        || (task.related_entity_type === "lead" ? task.related_entity_id : null);
+        || (isEntityTypeMatch(task.related_entity_type, "lead") ? task.related_entity_id : null);
       if (!leadId) return;
 
       if (!grouped[leadId]) {

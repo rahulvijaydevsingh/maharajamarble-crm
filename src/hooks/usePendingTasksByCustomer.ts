@@ -3,6 +3,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import React from "react";
 import { getEntityTypeVariants } from "@/lib/entityType";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
+import { fetchAllPages } from "@/lib/supabasePagination";
 
 export interface PendingTaskInfo {
   id: string;
@@ -12,6 +14,21 @@ export interface PendingTaskInfo {
   assigned_to: string;
   priority: string;
   status: string;
+}
+
+/** The task columns the customer pending-task counter is computed from. */
+interface CustomerPendingTaskRow {
+  id: string;
+  title: string;
+  due_date: string;
+  due_time: string | null;
+  assigned_to: string;
+  priority: string;
+  status: string;
+  completed_at: string | null;
+  is_deleted: boolean | null;
+  related_entity_id: string | null;
+  related_entity_type: string | null;
 }
 
 export interface CustomerPendingTasks {
@@ -40,14 +57,26 @@ function usePendingTasksByCustomerStore() {
     if (authLoading || !user) return;
     try {
       setLoading(true);
-      const { data, error } = await supabase
-        .from("tasks")
-        .select("id, title, due_date, due_time, assigned_to, priority, status, related_entity_id, related_entity_type")
-        .in("status", ["Pending", "In Progress", "Not Started"])
-        .in("related_entity_type", getEntityTypeVariants("customer"));
+      // Paginated, because a single PostgREST page stops at 1,000 rows.
+      // The old rigid `status in (...)` whitelist also missed legacy rows such
+      // as "in_progress", so the terminal check is done client-side instead.
+      const { data, error } = await fetchAllPages<CustomerPendingTaskRow>(
+        async (from, to) => {
+          const result = await supabase
+            .from("tasks")
+            .select("id, title, due_date, due_time, assigned_to, priority, status, completed_at, is_deleted, related_entity_id, related_entity_type")
+            .eq("is_deleted", false)
+            .is("completed_at", null)
+            .in("related_entity_type", getEntityTypeVariants("customer"))
+            .order("id", { ascending: true })
+            .range(from, to);
+          return { data: result.data, error: result.error };
+        },
+        { pageSize: 1000 },
+      );
 
       if (error) throw error;
-      setTasks(data || []);
+      setTasks((data || []).filter((task) => !isTerminalTaskStatus(task.status)));
     } catch (error) {
       console.error("Error fetching pending tasks:", error);
     } finally {
