@@ -7,6 +7,15 @@
  */
 
 export type EntityKind = 'lead' | 'customer' | 'professional';
+
+/** Exact entity and clicked phone used by the mobile post-call outcome flow. */
+export interface MobileCallTarget {
+  entityType: EntityKind;
+  entityId: string;
+  entityName: string;
+  phone: string;
+  taskId?: string | null;
+}
 export type WorkspacePref = 'mobile' | 'desktop';
 
 export type MainTab = 'today' | 'work' | 'people' | 'more';
@@ -201,6 +210,7 @@ export interface CrmTask {
     full_name: string;
     phone: string;
     site_location?: string | null;
+    site_plus_code?: string | null;
     designation?: string | null;
     status?: string | null;
   } | null;

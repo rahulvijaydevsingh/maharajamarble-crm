@@ -287,7 +287,7 @@ export function useReminderFeed() {
 
     const onPayload = (payload: RemindersRealtimePayload) => {
       if (payload.eventType === 'DELETE') {
-        const deletedId = payload.old.id;
+        const deletedId = (payload.old as { id?: string } | null)?.id;
         if (typeof deletedId === 'string') {
           setReminders((previous) => previous.filter((reminder) => reminder.id !== deletedId));
         }
@@ -296,8 +296,13 @@ export function useReminderFeed() {
 
       const updated = payload.new as unknown as Reminder;
       if (!updated?.id) return;
+      if (updated.is_dismissed === true) {
+        setReminders((previous) => previous.filter((reminder) => reminder.id !== updated.id));
+        return;
+      }
+
       const assignedAlias = (updated.assigned_to ?? '').trim().toLowerCase();
-      if (!userAliasSet.has(assignedAlias) || updated.is_dismissed) {
+      if (!userAliasSet.has(assignedAlias)) {
         setReminders((previous) => previous.filter((reminder) => reminder.id !== updated.id));
         return;
       }

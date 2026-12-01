@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState, useRef } from "react";
+import { isEntityTypeMatch, normalizeEntityType } from "@/lib/entityType";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -78,7 +80,15 @@ export function TaskDetailView({
   const { toast } = useToast();
   const { getOptionLabel } = useControlPanelSettings();
   const { canEdit, canDelete } = usePermissions();
-  const { tasks, updateTask, addTask, deleteTask, snoozeTask } = useTasks();
+  const {
+    tasks,
+    updateTask,
+    addTask,
+    deleteTask,
+    snoozeTask,
+    createNextRecurringInstance,
+    previewNextRecurringDueDate,
+  } = useTasks();
   const { leads } = useLeads();
   const { customers } = useCustomers();
   const { professionals, deleteProfessional } = useProfessionals();
@@ -232,8 +242,8 @@ export function TaskDetailView({
         return;
       }
 
-      if (task.related_entity_type && task.related_entity_id) {
-        const relType = task.related_entity_type as "customer" | "professional" | "lead";
+      const relType = normalizeEntityType(task.related_entity_type);
+      if (relType && task.related_entity_id) {
         const relId = task.related_entity_id;
 
         if (relType === "lead") {
@@ -499,7 +509,7 @@ export function TaskDetailView({
                 variant="outline"
                 size="sm"
                 onClick={() => setCompleteOpen(true)}
-                disabled={!task || task.status === "Completed"}
+                disabled={!task || isTerminalTaskStatus(task.status)}
               >
                 <CheckCircle2 className="h-4 w-4 mr-2" />
                 Complete
@@ -507,7 +517,7 @@ export function TaskDetailView({
 
               <SnoozeMenu
                 variant="button"
-                disabled={!task || task.status === "Completed"}
+                disabled={!task || isTerminalTaskStatus(task.status)}
                 onSnooze={(hours, options) => {
                   if (!task) return;
                   void snoozeTask(task.id, hours, options);
@@ -563,7 +573,7 @@ export function TaskDetailView({
                         relatedEntityId: task.lead_id!,
                       }}
                     />
-                    {task.related_entity_type === 'professional' && task.related_entity_id && (
+                    {isEntityTypeMatch(task.related_entity_type, 'professional') && task.related_entity_id && (
                       <>
                         <span className="text-muted-foreground">•</span>
                         {(() => {
@@ -882,6 +892,8 @@ export function TaskDetailView({
             task={task}
             updateTask={updateTask}
             addTask={addTask}
+            createNextRecurringInstance={createNextRecurringInstance}
+            previewNextRecurringDueDate={previewNextRecurringDueDate}
           />
 
           <AddReminderDialog

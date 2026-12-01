@@ -621,7 +621,8 @@ export function toMobileTask(task: LiveTask): CrmTask {
           id: task.lead.id,
           full_name: task.lead.name ?? '',
           phone: task.lead.phone ?? '',
-          site_location: task.lead.site_plus_code ?? null,
+          site_location: task.lead.site_location ?? null,
+          site_plus_code: task.lead.site_plus_code ?? null,
           designation: null,
           status: task.lead.status ?? null,
         }

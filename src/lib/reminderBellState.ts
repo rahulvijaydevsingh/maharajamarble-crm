@@ -118,6 +118,26 @@ export function getActiveReminders<
     });
 }
 
+/**
+ * Reminders currently due (or overdue) for Bell surfaces (Desktop & Mobile).
+ * Strictly excludes dismissed reminders and future / snoozed-future reminders.
+ * Preserves ascending effective-trigger order so oldest overdue items stay first.
+ */
+export function getDueReminders<
+  T extends Pick<
+    Reminder,
+    'is_dismissed' | 'reminder_datetime' | 'is_snoozed' | 'snooze_until'
+  >,
+>(
+  reminders: readonly T[] | null | undefined,
+  nowMs: number = Date.now(),
+): T[] {
+  return getActiveReminders(reminders).filter((reminder) => {
+    const triggerMs = getEffectiveReminderTriggerMs(reminder);
+    return triggerMs !== null && triggerMs <= nowMs;
+  });
+}
+
 export function partitionRemindersForBell<
   T extends Pick<
     Reminder,

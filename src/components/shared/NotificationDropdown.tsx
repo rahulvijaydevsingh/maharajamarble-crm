@@ -17,6 +17,7 @@ import { useNotificationClearSync } from "@/hooks/useNotificationClearSync";
 import {
   computeSnoozeUntil,
   countDueUnclearedReminders,
+  getDueReminders,
   getEffectiveReminderTriggerMs,
 } from "@/lib/reminderBellState";
 import type { Reminder } from "@/hooks/useReminders";
@@ -58,6 +59,7 @@ export function NotificationDropdown() {
   } = useReminderFeed();
   const { clearedAt } = useNotificationClearSync();
   const now = new Date();
+  const dueReminders = getDueReminders(activeReminders, now.getTime());
   
   // Notifications - query by email since automation engine stores email as user_id
   const userEmail = user?.email || "";
@@ -224,11 +226,11 @@ export function NotificationDropdown() {
             <TabsTrigger value="reminders" className="relative text-xs">
               <Clock className="h-3.5 w-3.5 mr-1" />
               Reminders
-              {activeReminders.length > 0 && (
+              {dueReminders.length > 0 ? (
                 <Badge variant="secondary" className="ml-1 h-4 text-[10px] px-1">
-                  {activeReminders.length}
+                  {dueReminders.length}
                 </Badge>
-              )}
+              ) : null}
             </TabsTrigger>
             <TabsTrigger value="notifications" className="relative text-xs">
               <Bell className="h-3.5 w-3.5 mr-1" />
@@ -315,14 +317,14 @@ export function NotificationDropdown() {
           {/* Reminders Tab */}
           <TabsContent value="reminders" className="m-0">
             <ScrollArea className="h-[300px]">
-              {activeReminders.length === 0 ? (
+              {dueReminders.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-[200px] text-muted-foreground">
                   <Check className="h-8 w-8 mb-2 text-green-500" />
                   <p className="text-sm">No pending reminders</p>
                 </div>
               ) : (
                 <div className="divide-y">
-                  {activeReminders.map((reminder) => {
+                  {dueReminders.map((reminder) => {
                     const triggerMs = getTriggerMs(reminder);
                     const isOverdue = triggerMs !== null && triggerMs <= now.getTime();
                     const actedPending = pendingIds.has(reminder.id);
