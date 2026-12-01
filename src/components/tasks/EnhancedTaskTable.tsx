@@ -1,4 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
+import { parseCalendarDateLocal } from "@/lib/dateRange";
+import type { FilterConfig } from "@/hooks/useSavedFilters";
+import { evaluateSavedFilter } from "@/lib/savedFilterEvaluation";
 import {
   Table,
   TableBody,
@@ -637,8 +640,32 @@ export function EnhancedTaskTable({
   }, [transformedTasks, staffMembers, resolveAssignedToStaff]);
 
   // Filter and sort tasks
+  const matchesTaskSavedFilter = (task: (typeof transformedTasks)[number], config: Partial<FilterConfig>) => {
+    const parseRange = (range: { from: string | null; to: string | null } | undefined) => ({
+      from: parseCalendarDateLocal(range?.from ?? null) ?? undefined,
+      to: parseCalendarDateLocal(range?.to ?? null) ?? undefined,
+    });
+    if (config.dueDateRange && (config.dueDateRange.from || config.dueDateRange.to) &&
+        !isWithinDateRange(task.due_date, parseRange(config.dueDateRange))) return false;
+    if (config.createdDateRange && (config.createdDateRange.from || config.createdDateRange.to) &&
+        !isWithinDateRange(task.created_at, parseRange(config.createdDateRange))) return false;
+    if (relatedToFilter && task.lead_id !== relatedToFilter && task.related_entity_id !== relatedToFilter) return false;
+    return evaluateSavedFilter(
+      { ...task, status: task.computedStatus || task.calculatedStatus || task.status, lead_status: task.lead?.status ?? null } as Record<string, any>,
+      config,
+      "tasks",
+      { staffMembers },
+    );
+  };
+
   const filteredTasks = useMemo(() => {
-    let result = transformedTasks.filter(task => {
+    const liveConfig: Partial<FilterConfig> = {
+      statusFilter: selectedStatuses, priorityFilter: selectedPriorities, sourceFilter: selectedTypes,
+      assignedToFilter: selectedAssignees, leadStatusFilter: selectedLeadStatuses,
+      dueDateRange: { from: dueDateRange.from?.toISOString() ?? null, to: dueDateRange.to?.toISOString() ?? null }, createdDateRange: { from: createdDateRange.from?.toISOString() ?? null, to: createdDateRange.to?.toISOString() ?? null },
+      advancedRules: activeAdvancedRules,
+    };
+    let result = transformedTasks.filter((task) => {
       const normalizedSearch = searchTerm.toLowerCase();
       let matchesSearch = true;
       if (searchTerm.length >= 2) {
@@ -650,99 +677,29 @@ export function EnhancedTaskTable({
           (task.description || "").toLowerCase().includes(normalizedSearch) ||
           (task.assigned_to || "").toLowerCase().includes(normalizedSearch);
       }
-      
-      // Multi-select filters
-      const matchesType = selectedTypes.length === 0 || selectedTypes.includes(task.type);
-      const matchesPriority = selectedPriorities.length === 0 || selectedPriorities.includes(task.priority);
-
-      const taskAssignedTo = task.assigned_to;
-      const matchesAssignee = selectedAssignees.length === 0 || selectedAssignees.some(ruleValue =>
-        taskAssignedTo === ruleValue ||
-        staffMembers.find(s =>
-          (s.name === taskAssignedTo || s.email === taskAssignedTo) &&
-          (s.name === ruleValue || s.email === ruleValue)
-        )
-      );
-      const matchesStatus = selectedStatuses.length === 0 || selectedStatuses.includes(task.computedStatus);
-      const matchesLeadStatus = selectedLeadStatuses.length === 0 ||
-        (task.lead?.status ? selectedLeadStatuses.includes(task.lead?.status) : false);
-      
-      // Date range filters are inclusive and support either one-sided bound.
-      if (dueDateRange.from || dueDateRange.to) {
-        if (!isWithinDateRange(task.due_date, dueDateRange)) return false;
-      }
-      if (createdDateRange.from || createdDateRange.to) {
-        if (!isWithinDateRange(task.created_at, createdDateRange)) return false;
-      }
-      
-      // Related entity filter (for URL param filtering by lead)
-      const matchesRelatedTo = !relatedToFilter || 
-        task.lead_id === relatedToFilter || 
-        task.related_entity_id === relatedToFilter;
-      
-      const advancedMatch = activeAdvancedRules.length === 0 ||
-        evaluateRules(
-          {
-            ...task,
-            status: task.computedStatus || task.calculatedStatus || task.status,
-            lead_status: task.lead?.status ?? null,
-          } as Record<string, any>,
-          activeAdvancedRules,
-          { staffMembers }
-        );
-      return matchesSearch && matchesType && matchesPriority && matchesAssignee && matchesStatus && matchesLeadStatus && matchesRelatedTo && advancedMatch;
+      return matchesSearch && matchesTaskSavedFilter(task, liveConfig);
     });
-
-    // Apply sorting
     if (sortField && sortDirection) {
       result = [...result].sort((a, b) => {
         let aVal: any = a[sortField as keyof typeof a];
         let bVal: any = b[sortField as keyof typeof b];
-        
         if (aVal === null || aVal === undefined) aVal = "";
         if (bVal === null || bVal === undefined) bVal = "";
-        
         if (typeof aVal === "string") aVal = aVal.toLowerCase();
         if (typeof bVal === "string") bVal = bVal.toLowerCase();
-        
         if (aVal < bVal) return sortDirection === "asc" ? -1 : 1;
         if (aVal > bVal) return sortDirection === "asc" ? 1 : -1;
         return 0;
       });
     }
-
     return result;
-  }, [transformedTasks, searchTerm, getRelatedEntityInfo, selectedTypes, selectedPriorities, selectedAssignees, selectedStatuses, selectedLeadStatuses, dueDateRange, createdDateRange, sortField, sortDirection, relatedToFilter, activeAdvancedRules, staffMembers]);
+  }, [transformedTasks, searchTerm, getRelatedEntityInfo, selectedTypes, selectedPriorities,
+      selectedAssignees, selectedStatuses, selectedLeadStatuses, dueDateRange, createdDateRange,
+      sortField, sortDirection, relatedToFilter, activeAdvancedRules, staffMembers]);
 
-  // Saved filter counts - reuse existing filter config structure
-  const getFilterCount = (filter: SavedFilter): number => {
-    const config = filter.filter_config;
-    return transformedTasks.filter(task => {
-      const priorityMatch = (config.priorityFilter?.length || 0) === 0 || config.priorityFilter?.includes(task.priority);
-      const taskAssignedTo = task.assigned_to;
-      const assigneeMatch = (config.assignedToFilter?.length || 0) === 0 || config.assignedToFilter?.some(ruleValue =>
-        taskAssignedTo === ruleValue ||
-        staffMembers.find(s =>
-          (s.name === taskAssignedTo || s.email === taskAssignedTo) &&
-          (s.name === ruleValue || s.email === ruleValue)
-        )
-      );
-      const statusMatch = (config.statusFilter?.length || 0) === 0 || config.statusFilter?.includes(task.computedStatus);
-      // Use sourceFilter to store task types for tasks entity
-      const typeMatch = (config.sourceFilter?.length || 0) === 0 || config.sourceFilter?.includes(task.type);
-      const advancedMatch = ((config as any).advancedRules?.length || 0) === 0 ||
-        evaluateRules(
-          {
-            ...task,
-            status: task.computedStatus || task.calculatedStatus || task.status,
-            lead_status: task.lead?.status ?? null,
-          } as Record<string, any>,
-          (config as any).advancedRules || [],
-          { staffMembers }
-        );
-      return priorityMatch && assigneeMatch && statusMatch && typeMatch && advancedMatch;
-    }).length;
-  };
+  const getFilterCount = (filter: SavedFilter): number =>
+    transformedTasks.filter((task) => matchesTaskSavedFilter(task, filter.filter_config)).length;
+
 
   const handleSort = (field: SortField) => {
     if (sortField === field) {
@@ -916,6 +873,10 @@ export function EnhancedTaskTable({
   // Apply saved filter - map sourceFilter to types for tasks
   const applyFilter = (filter: SavedFilter) => {
     const config = filter.filter_config;
+    setRelatedToFilter(null);
+    setSelectedLeadStatuses(config.leadStatusFilter || []);
+    setDueDateRange({ from: config.dueDateRange?.from ? parseCalendarDateLocal(config.dueDateRange.from) ?? undefined : undefined, to: config.dueDateRange?.to ? parseCalendarDateLocal(config.dueDateRange.to) ?? undefined : undefined });
+    setCreatedDateRange({ from: config.createdDateRange?.from ? parseCalendarDateLocal(config.createdDateRange.from) ?? undefined : undefined, to: config.createdDateRange?.to ? parseCalendarDateLocal(config.createdDateRange.to) ?? undefined : undefined });
     setSelectedTypes(config.sourceFilter || []); // Using sourceFilter for task types
     setSelectedPriorities(config.priorityFilter || []);
     setSelectedAssignees(config.assignedToFilter || []);

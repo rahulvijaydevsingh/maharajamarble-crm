@@ -1,4 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
+import { parseCalendarDateLocal } from "@/lib/dateRange";
+import type { FilterConfig } from "@/hooks/useSavedFilters";
+import { evaluateSavedFilter } from "@/lib/savedFilterEvaluation";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -371,69 +374,31 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
     });
 
 
+  const matchesCustomerSavedFilter = (customer: (typeof customers)[number], config: Partial<FilterConfig>) => {
+    const taskInfo = getCustomerTasks(customer.id);
+    const pendingTasksCategory = taskInfo.overdue > 0 ? "has_overdue" : taskInfo.dueToday > 0 ? "due_today" : taskInfo.total > 0 ? "has_pending" : "no_pending";
+    return evaluateSavedFilter(
+      { ...customer, pending_tasks: pendingTasksCategory, pending_tasks_count: taskInfo.total } as Record<string, any>,
+      config,
+      "customers",
+      { staffMembers, getCustomerTasks },
+    );
+  };
+
   const filteredCustomers = useMemo(() => {
-    let result = customers.filter(c => {
+    const liveConfig: Partial<FilterConfig> = {
+      statusFilter, priorityFilter, assignedToFilter, pendingFollowupFilter, pendingTasksFilter,
+      createdDateRange: { from: createdDateRange.from?.toISOString() ?? null, to: createdDateRange.to?.toISOString() ?? null },
+      advancedRules: normalizePendingTasksRules(activeAdvancedRules),
+    };
+    let result = customers.filter((customer) => {
       const searchMatch = searchTerm.length < 2 ||
-        c.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        c.phone.includes(searchTerm) ||
-        (c.email || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (c.company_name || "").toLowerCase().includes(searchTerm.toLowerCase());
-
-      const statusMatch = statusFilter.length === 0 || statusFilter.includes(c.status);
-      const priorityMatch = priorityFilter.length === 0 || priorityFilter.includes(c.priority.toString());
-      const resolvedAssignee = resolveAssignedToStaff.get(c.assigned_to.toLowerCase()) || c.assigned_to;
-      const assignedMatch = assignedToFilter.length === 0 || assignedToFilter.includes(resolvedAssignee);
-      const pendingFollowupMatch =
-        pendingFollowupFilter.length === 0 ||
-        (c.pending_followups || []).some((value) => pendingFollowupFilter.includes(value));
-
-      // Pending tasks filter
-      let pendingTasksMatch = true;
-      if (pendingTasksFilter.length > 0) {
-        const taskInfo = getCustomerTasks(c.id);
-        if (pendingTasksFilter.includes("has_pending")) {
-          pendingTasksMatch = taskInfo.total > 0;
-        } else if (pendingTasksFilter.includes("no_pending")) {
-          pendingTasksMatch = taskInfo.total === 0;
-        } else if (pendingTasksFilter.includes("has_overdue")) {
-          pendingTasksMatch = taskInfo.overdue > 0;
-        } else if (pendingTasksFilter.includes("due_today")) {
-          pendingTasksMatch = taskInfo.dueToday > 0;
-        }
-      }
-
-      // Date range filter with single-date support, inclusive end-of-day, auto-swap
-      let createdDateMatch = true;
-      if (createdDateRange.from || createdDateRange.to) {
-        const date = new Date(c.created_at);
-        let from = createdDateRange.from;
-        let to = createdDateRange.to;
-        if (from && to && from > to) { [from, to] = [to, from]; }
-        const toEnd = to ? new Date(to.getFullYear(), to.getMonth(), to.getDate(), 23, 59, 59, 999) : undefined;
-        if (from && toEnd) createdDateMatch = date >= from && date <= toEnd;
-        else if (from) createdDateMatch = date >= from;
-        else if (toEnd) createdDateMatch = date <= toEnd;
-      }
-
-      const customerTaskInfo = getCustomerTasks(c.id);
-      const pendingTasksCategory =
-        customerTaskInfo.overdue > 0   ? "has_overdue" :
-        customerTaskInfo.dueToday > 0  ? "due_today"   :
-        customerTaskInfo.total > 0     ? "has_pending"  :
-                                         "no_pending";
-      const advancedMatch = activeAdvancedRules.length === 0 ||
-        evaluateRules(
-          {
-            ...c,
-            pending_tasks: pendingTasksCategory,
-            pending_tasks_count: customerTaskInfo.total,
-          } as Record<string, any>,
-          normalizePendingTasksRules(activeAdvancedRules),
-          { getCustomerTasks }
-        );
-      return searchMatch && statusMatch && priorityMatch && assignedMatch && pendingFollowupMatch && pendingTasksMatch && createdDateMatch && advancedMatch;
+        customer.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        customer.phone.includes(searchTerm) ||
+        (customer.email || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (customer.company_name || "").toLowerCase().includes(searchTerm.toLowerCase());
+      return searchMatch && matchesCustomerSavedFilter(customer, liveConfig);
     });
-
     if (sortField && sortDirection) {
       result = [...result].sort((a, b) => {
         let aVal: any = a[sortField];
@@ -448,52 +413,15 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
       });
     }
     return result;
-  }, [customers, searchTerm, sortField, sortDirection, statusFilter, priorityFilter, assignedToFilter, pendingFollowupFilter, pendingTasksFilter, createdDateRange, getCustomerTasks, activeAdvancedRules]);
+  }, [customers, searchTerm, sortField, sortDirection, statusFilter, priorityFilter,
+      assignedToFilter, pendingFollowupFilter, pendingTasksFilter, createdDateRange, getCustomerTasks,
+      activeAdvancedRules, staffMembers]);
 
-  const handleSort = (field: SortField) => {
-    if (sortField === field) {
-      if (sortDirection === "asc") setSortDirection("desc");
-      else if (sortDirection === "desc") { setSortField(null); setSortDirection(null); }
-    } else {
-      setSortField(field);
-      setSortDirection("asc");
-    }
-  };
-
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    await refetch();
-    setRefreshing(false);
-    toast({ title: "Data refreshed" });
-  };
-
-  const removedLegacyColumnKeys = new Set(["city", "industry", "customerType"]);
-  const safeColumns = columns.filter(
-    (column) => !removedLegacyColumnKeys.has(column.key),
-  );
-  const safeVisibleColumns = visibleColumns.filter(
-    (column) => !removedLegacyColumnKeys.has(column.key),
-  );
-
-  const handleSelectAll = (checked: boolean) => {
-    setSelectedItems(checked ? filteredCustomers.map(c => c.id) : []);
-  };
-
-  const handleSelectItem = (id: string, checked: boolean) => {
-    setSelectedItems(prev => checked ? [...prev, id] : prev.filter(i => i !== id));
-  };
-
-  const toggleColumnVisibility = (column: keyof ColumnVisibility) => {
-    setColumnVisibility(prev => ({ ...prev, [column]: !prev[column] }));
-  };
-
-  const resetColumnVisibility = useCallback(() => {
-    setColumnVisibility(DEFAULT_COLUMN_VISIBILITY);
-    toast({ title: "Column settings reset to defaults" });
-  }, [toast]);
 
   const applyFilter = (filter: SavedFilter) => {
-    const config = filter.filter_config as any;
+    const config = filter.filter_config as FilterConfig;
+    setPendingTasksFilter(config.pendingTasksFilter || []);
+    setCreatedDateRange({ from: config.createdDateRange?.from ? parseCalendarDateLocal(config.createdDateRange.from) ?? undefined : undefined, to: config.createdDateRange?.to ? parseCalendarDateLocal(config.createdDateRange.to) ?? undefined : undefined });
     setStatusFilter(config.statusFilter || []);
     setPriorityFilter(config.priorityFilter || []);
     setAssignedToFilter(config.assignedToFilter || []);
@@ -516,35 +444,10 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
     setActiveFilterId(null);
   };
 
-  const getFilterCount = (filter: SavedFilter): number => {
-    const config = filter.filter_config as any;
-    return customers.filter(c => {
-      const statusMatch = (config.statusFilter?.length || 0) === 0 || (config.statusFilter || []).includes(c.status);
-      const priorityMatch = (config.priorityFilter?.length || 0) === 0 || (config.priorityFilter || []).includes(c.priority.toString());
-      const resolvedAssignee = resolveAssignedToStaff.get(c.assigned_to.toLowerCase()) || c.assigned_to;
-      const assignedMatch = (config.assignedToFilter?.length || 0) === 0 || (config.assignedToFilter || []).includes(resolvedAssignee);
-      const pendingFollowupMatch =
-        (config.pendingFollowupFilter?.length || 0) === 0 ||
-        (c.pending_followups || []).some((value) => config.pendingFollowupFilter.includes(value));
-      const customerTaskInfo = getCustomerTasks(c.id);
-      const pendingTasksCategory =
-        customerTaskInfo.overdue > 0   ? "has_overdue" :
-        customerTaskInfo.dueToday > 0  ? "due_today"   :
-        customerTaskInfo.total > 0     ? "has_pending"  :
-                                         "no_pending";
-      const advancedMatch = ((config.advancedRules?.length) || 0) === 0 ||
-        evaluateRules(
-          {
-            ...c,
-            pending_tasks: pendingTasksCategory,
-            pending_tasks_count: customerTaskInfo.total,
-          } as Record<string, any>,
-          normalizePendingTasksRules(config.advancedRules || []),
-          { getCustomerTasks }
-        );
-      return statusMatch && priorityMatch && assignedMatch && pendingFollowupMatch && advancedMatch;
-    }).length;
-  };
+  const getFilterCount = (filter: SavedFilter): number =>
+    customers.filter((customer) => matchesCustomerSavedFilter(customer, filter.filter_config)).length;
+
+  
 
   const formatCurrency = (amount: number) => `₹${amount.toLocaleString('en-IN')}`;
 
@@ -965,7 +868,7 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
   };
 
   const hasActiveFilters = statusFilter.length > 0 || priorityFilter.length > 0 ||
-    assignedToFilter.length > 0 || pendingFollowupFilter.length > 0 || pendingTasksFilter.length > 0 || createdDateRange.from;
+    assignedToFilter.length > 0 || pendingFollowupFilter.length > 0 || pendingTasksFilter.length > 0 || Boolean(createdDateRange.from || createdDateRange.to);
 
   const pendingTasksOptions = ["has_pending", "no_pending", "has_overdue", "due_today"];
   const pendingTasksLabels: Record<string, string> = {

@@ -1,4 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
+import { parseCalendarDateLocal } from "@/lib/dateRange";
+import type { FilterConfig } from "@/hooks/useSavedFilters";
+import { evaluateSavedFilter } from "@/lib/savedFilterEvaluation";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -187,49 +190,24 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
     return [...canonicalValues, ...new Set(extra)];
   }, [professionals, getFieldOptions]);
 
+  const matchesProfessionalSavedFilter = (professional: (typeof professionals)[number], config: Partial<FilterConfig>) =>
+    evaluateSavedFilter(professional as Record<string, any>, config, "professionals", { staffMembers });
+
   const filteredProfessionals = useMemo(() => {
-    let result = professionals.filter(p => {
+    const liveConfig: Partial<FilterConfig> = {
+      statusFilter, typeFilter, cityFilter, serviceCategoryFilter, assignedToFilter, priorityFilter,
+      createdDateRange: { from: createdDateRange.from?.toISOString() ?? null, to: createdDateRange.to?.toISOString() ?? null },
+      tasksFilter,
+      advancedRules: activeAdvancedRules,
+    };
+    let result = professionals.filter((professional) => {
       const searchMatch = searchTerm.length < 2 ||
-        p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        p.phone.includes(searchTerm) ||
-        (p.email || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (p.firm_name || "").toLowerCase().includes(searchTerm.toLowerCase());
-      
-      const statusMatch = statusFilter.length === 0 || statusFilter.includes(p.status);
-      const typeMatch = typeFilter.length === 0 || typeFilter.includes(p.professional_type);
-      const cityMatch = cityFilter.length === 0 || cityFilter.includes(p.city || "");
-      const serviceCategoryMatch = serviceCategoryFilter.length === 0 || serviceCategoryFilter.includes(p.service_category || "");
-      const resolvedAssignee = resolveAssignedToStaff.get(p.assigned_to.toLowerCase()) || p.assigned_to;
-      const assignedMatch = assignedToFilter.length === 0 || assignedToFilter.includes(resolvedAssignee);
-      const priorityMatch = priorityFilter.length === 0 || priorityFilter.includes(p.priority.toString());
-      
-      // Date range filter
-      let createdDateMatch = true;
-      if (createdDateRange.from || createdDateRange.to) {
-        const date = new Date(p.created_at);
-        let from = createdDateRange.from;
-        let to = createdDateRange.to;
-        if (from && to && from > to) { [from, to] = [to, from]; }
-        const toEnd = to ? new Date(to.getFullYear(), to.getMonth(), to.getDate(), 23, 59, 59, 999) : undefined;
-        if (from && toEnd) createdDateMatch = date >= from && date <= toEnd;
-        else if (from) createdDateMatch = date >= from;
-        else if (toEnd) createdDateMatch = date <= toEnd;
-      }
-      
-      const advancedMatch = activeAdvancedRules.length === 0 ||
-        evaluateRules(p as Record<string, any>, activeAdvancedRules);
-
-      // Tasks filter
-      if (tasksFilter !== "all") {
-        const t = getProfessionalTasks(p.id);
-        if (tasksFilter === "has_overdue") if (t.overdue <= 0) return false;
-        if (tasksFilter === "has_pending") if (!(t.upcoming > 0 || t.dueToday > 0)) return false;
-        if (tasksFilter === "no_tasks") if (t.total !== 0) return false;
-      }
-
-      return searchMatch && statusMatch && typeMatch && cityMatch && serviceCategoryMatch && assignedMatch && priorityMatch && createdDateMatch && advancedMatch;
+        professional.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        professional.phone.includes(searchTerm) ||
+        (professional.email || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (professional.firm_name || "").toLowerCase().includes(searchTerm.toLowerCase());
+      return searchMatch && matchesProfessionalSavedFilter(professional, liveConfig);
     });
-
     if (sortField && sortDirection) {
       result = [...result].sort((a, b) => {
         let aVal: any = a[sortField];
@@ -242,16 +220,17 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
           aVal = getProfessionalTasks(a.id).total;
           bVal = getProfessionalTasks(b.id).total;
         }
-
         if (aVal < bVal) return sortDirection === "asc" ? -1 : 1;
         if (aVal > bVal) return sortDirection === "asc" ? 1 : -1;
         return 0;
       });
     }
     return result;
-  }, [professionals, searchTerm, sortField, sortDirection, statusFilter, typeFilter, cityFilter, assignedToFilter, priorityFilter, createdDateRange, activeAdvancedRules, tasksFilter, getProfessionalTasks]);
-  
-  // MultiSelectFilter component for inline column filters
+  }, [professionals, searchTerm, sortField, sortDirection, statusFilter, typeFilter, cityFilter,
+      serviceCategoryFilter, assignedToFilter, priorityFilter, createdDateRange, activeAdvancedRules,
+      tasksFilter, getProfessionalTasks, staffMembers]);
+
+
   const MultiSelectFilter = ({
     options,
     selected,
@@ -373,20 +352,24 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
 
   const applyFilter = (filter: SavedFilter) => {
     const config = filter.filter_config;
-    // Reset manual column filters to ensure the saved filter is applied cleanly.
-    // We avoid touching assignedToFilter to strictly comply with INVARIANT-04
-    // constraints regarding assigned_to logic.
     setStatusFilter(config.statusFilter || []);
     setPriorityFilter(config.priorityFilter || []);
-    setTypeFilter([]);
-    setCityFilter([]);
-    setServiceCategoryFilter([]);
-    setCreatedDateRange({ from: undefined, to: undefined });
-
-    // Apply advanced rules which contain the professional-specific logic
-    setActiveAdvancedRules((config as any).advancedRules || []);
+    setTypeFilter(config.typeFilter || []);
+    setCityFilter(config.cityFilter || []);
+    setServiceCategoryFilter(config.serviceCategoryFilter || []);
+    setAssignedToFilter(config.assignedToFilter || []);
+    setTasksFilter(Array.isArray(config.tasksFilter) ? config.tasksFilter[0] || "all" : config.tasksFilter || "all");
+    setCreatedDateRange({
+      from: config.createdDateRange?.from ? parseCalendarDateLocal(config.createdDateRange.from) ?? undefined : undefined,
+      to: config.createdDateRange?.to ? parseCalendarDateLocal(config.createdDateRange.to) ?? undefined : undefined,
+    });
+    setActiveAdvancedRules(config.advancedRules || []);
     setActiveFilterId(filter.id);
   };
+
+  
+
+    const hasActiveFilters = statusFilter.length > 0 || typeFilter.length > 0 || cityFilter.length > 0 || serviceCategoryFilter.length > 0 || assignedToFilter.length > 0 || priorityFilter.length > 0 || tasksFilter !== "all" || Boolean(createdDateRange.from || createdDateRange.to) || activeAdvancedRules.length > 0;
 
   const clearFilters = () => {
     setStatusFilter([]);
@@ -394,8 +377,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
     setTypeFilter([]);
     setCityFilter([]);
     setServiceCategoryFilter([]);
-    // We avoid touching assignedToFilter to strictly comply with INVARIANT-04
-    // constraints regarding assigned_to logic.
+    setAssignedToFilter([]);
     setCreatedDateRange({ from: undefined, to: undefined });
     setActiveAdvancedRules([]);
     setActiveFilterId(null);
@@ -593,20 +575,12 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
     setSelectedItems(prev => checked ? [...prev, id] : prev.filter(i => i !== id));
   };
 
-  const getFilterCount = (filter: SavedFilter): number => {
-    const config = filter.filter_config as any;
-    return professionals.filter(p => {
-      const statusMatch = (config.statusFilter?.length || 0) === 0 || (config.statusFilter || []).includes(p.status);
-      const typeMatch = (config.typeFilter?.length || 0) === 0 || (config.typeFilter || []).includes(p.professional_type);
-      const priorityMatch = (config.priorityFilter?.length || 0) === 0 || (config.priorityFilter || []).includes(p.priority.toString());
-      const resolvedAssignee = resolveAssignedToStaff.get(p.assigned_to.toLowerCase()) || p.assigned_to;
-      const assignedMatch = (config.assignedToFilter?.length || 0) === 0 || (config.assignedToFilter || []).includes(resolvedAssignee);
-      const cityMatch = (config.cityFilter?.length || 0) === 0 || (config.cityFilter || []).includes(p.city || "");
-      const advancedMatch = ((config.advancedRules?.length) || 0) === 0 ||
-        evaluateRules(p as Record<string, any>, config.advancedRules || []);
-      return statusMatch && typeMatch && priorityMatch && assignedMatch && cityMatch && advancedMatch;
-    }).length;
-  };
+  const getFilterCount = (filter: SavedFilter): number =>
+    professionals.filter((professional) =>
+      matchesProfessionalSavedFilter(professional, filter.filter_config),
+    ).length;
+
+  
 
   const SortableHeader = ({ field, children }: { field: SortField | "tasks"; children: React.ReactNode }) => (
     <div className="flex items-center gap-1 cursor-pointer select-none" onClick={() => handleSort(field as SortField)}>
@@ -864,7 +838,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
         </div>
       )}
 
-      <div className="text-sm text-muted-foreground">Showing {filteredProfessionals.length} of {professionals.length} professionals</div>
+      <div className="flex items-center justify-between text-sm text-muted-foreground"><span>Showing {filteredProfessionals.length} of {professionals.length} professionals</span>{hasActiveFilters && <Button variant="ghost" size="sm" onClick={clearFilters}>Clear filters</Button>}</div>
 
       <ScrollableTableContainer>
         <table className="w-full caption-bottom text-sm">

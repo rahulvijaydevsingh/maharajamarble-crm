@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
+import type { FilterConfig } from "@/hooks/useSavedFilters";
+import { evaluateSavedFilter } from "@/lib/savedFilterEvaluation";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { 
   Table, 
@@ -416,70 +418,31 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   }, [tasks]);
 
   // Filter and sort leads
+  const matchesLeadSavedFilter = (lead: (typeof leads)[number], config: Partial<FilterConfig>) =>
+    evaluateSavedFilter(lead as Record<string, any>, config, "leads", { staffMembers, getLeadTasks, getLeadTaskTypes });
+
   const filteredLeads = useMemo(() => {
-    let result = leads.filter(lead => {
-      const searchMatch = searchTerm.length < 2 || 
+    const liveConfig: Partial<FilterConfig> = {
+      statusFilter, assignedToFilter, sourceFilter, priorityFilter, materialsFilter,
+      constructionStageFilter, createdByFilter, designationFilter,
+      createdDateRange: { from: createdDateRange.from?.toISOString() ?? null, to: createdDateRange.to?.toISOString() ?? null },
+      lastFollowUpDateRange: { from: lastFollowUpRange.from?.toISOString() ?? null, to: lastFollowUpRange.to?.toISOString() ?? null },
+      nextFollowUpDateRange: { from: nextFollowUpRange.from?.toISOString() ?? null, to: nextFollowUpRange.to?.toISOString() ?? null },
+      tasksFilter, advancedRules: activeAdvancedRules,
+    };
+    let result = leads.filter((lead) => {
+      const searchMatch = searchTerm.length < 2 ||
         lead.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
         lead.phone.includes(searchTerm) ||
         (lead.email || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
         (lead.address || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
         (lead.notes || "").toLowerCase().includes(searchTerm.toLowerCase());
-
-      const statusMatch = statusFilter.length === 0 || statusFilter.includes(lead.status);
-      const assignedMatch = assignedToFilter.length === 0 || assignedToFilter.includes(lead.assigned_to);
-      const sourceMatch = sourceFilter.length === 0 || sourceFilter.includes(lead.source);
-      const priorityMatch = priorityFilter.length === 0 || priorityFilter.includes(lead.priority.toString());
-      const materialsMatch = materialsFilter.length === 0 || materialsFilter.some(material => 
-        ((lead.material_interests as string[]) || []).includes(material)
-      );
-
-      const createdByMatch = (createdByFilter || []).length === 0 || (lead.created_by && (createdByFilter || []).includes(lead.created_by));
-      const designationMatch = (designationFilter || []).length === 0 || (lead.designation && (designationFilter || []).includes(lead.designation));
-      const constructionStageMatch = (constructionStageFilter || []).length === 0 || (lead.construction_stage && (constructionStageFilter || []).includes(lead.construction_stage));
-
-      // Date range helper: supports single-date selection, inclusive end-of-day, auto-swap
-      const dateInRange = (dateStr: string | null, range: DateRange): boolean => {
-        if (!range.from && !range.to) return true;
-        if (!dateStr) return !range.from && !range.to; // if no date on lead, only pass if no filter set
-        const date = new Date(dateStr);
-        let from = range.from;
-        let to = range.to;
-        // Auto-swap if from > to
-        if (from && to && from > to) { [from, to] = [to, from]; }
-        const toEnd = to ? new Date(to.getFullYear(), to.getMonth(), to.getDate(), 23, 59, 59, 999) : undefined;
-        if (from && toEnd) return date >= from && date <= toEnd;
-        if (from) return date >= from;
-        if (toEnd) return date <= toEnd;
-        return true;
-      };
-
-      const createdDateMatch = dateInRange(lead.created_at, createdDateRange);
-      const lastFollowUpMatch = dateInRange(lead.last_follow_up, lastFollowUpRange);
-      const nextFollowUpMatch = dateInRange(lead.next_follow_up, nextFollowUpRange);
-
-      // Tasks filter
-      const tasksMatch = tasksFilter.length === 0 || (() => {
-        const taskInfo = getLeadTasks(lead.id);
-        return tasksFilter.some(f => {
-          if (f === "has_tasks") return taskInfo.total > 0;
-          if (f === "has_overdue") return taskInfo.overdue > 0;
-          if (f === "no_tasks") return taskInfo.total === 0;
-          return true;
-        });
-      })();
-
-      const advancedMatch = activeAdvancedRules.length === 0 ||
-        evaluateRules(lead as Record<string, any>, activeAdvancedRules, { getLeadTasks, getLeadTaskTypes });
-      return searchMatch && statusMatch && assignedMatch && sourceMatch && priorityMatch && 
-             materialsMatch && createdByMatch && designationMatch && constructionStageMatch && createdDateMatch && lastFollowUpMatch && nextFollowUpMatch && tasksMatch && advancedMatch;
+      return searchMatch && matchesLeadSavedFilter(lead, liveConfig);
     });
-
-    // Apply sorting
     if (sortField && sortDirection) {
       result = [...result].sort((a, b) => {
         let aVal: any;
         let bVal: any;
-        
         if (sortField === "tasks") {
           aVal = getLeadTasks(a.id).total;
           bVal = getLeadTasks(b.id).total;
@@ -487,39 +450,24 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
           aVal = a[sortField];
           bVal = b[sortField];
         }
-        
         if (aVal === null || aVal === undefined) aVal = "";
         if (bVal === null || bVal === undefined) bVal = "";
-        
         if (typeof aVal === "string") aVal = aVal.toLowerCase();
         if (typeof bVal === "string") bVal = bVal.toLowerCase();
-        
         if (aVal < bVal) return sortDirection === "asc" ? -1 : 1;
         if (aVal > bVal) return sortDirection === "asc" ? 1 : -1;
         return 0;
       });
     }
-
     return result;
-  }, [leads, searchTerm, statusFilter, assignedToFilter, sourceFilter, priorityFilter, 
-      materialsFilter, constructionStageFilter, createdByFilter, designationFilter, createdDateRange, lastFollowUpRange, nextFollowUpRange, tasksFilter, sortField, sortDirection, getLeadTasks, getLeadTaskTypes, activeAdvancedRules]);
+  }, [leads, searchTerm, statusFilter, assignedToFilter, sourceFilter, priorityFilter, materialsFilter,
+      constructionStageFilter, createdByFilter, designationFilter, createdDateRange, lastFollowUpRange,
+      nextFollowUpRange, tasksFilter, sortField, sortDirection, getLeadTasks, getLeadTaskTypes,
+      activeAdvancedRules, staffMembers]);
 
-  // Filter counts for saved filters
-  const getFilterCount = (filter: SavedFilter): number => {
-    const config = filter.filter_config;
-    return leads.filter(lead => {
-      const statusMatch = config.statusFilter.length === 0 || config.statusFilter.includes(lead.status);
-      const assignedMatch = config.assignedToFilter.length === 0 || config.assignedToFilter.includes(lead.assigned_to);
-      const sourceMatch = config.sourceFilter.length === 0 || config.sourceFilter.includes(lead.source);
-      const priorityMatch = config.priorityFilter.length === 0 || config.priorityFilter.includes(lead.priority.toString());
-      const materialsMatch = config.materialsFilter.length === 0 || config.materialsFilter.some(material => 
-        ((lead.material_interests as string[]) || []).includes(material)
-      );
-      const advancedMatch = ((config as any).advancedRules?.length || 0) === 0 ||
-        evaluateRules(lead as Record<string, any>, (config as any).advancedRules || [], { getLeadTasks, getLeadTaskTypes });
-      return statusMatch && assignedMatch && sourceMatch && priorityMatch && materialsMatch && advancedMatch;
-    }).length;
-  };
+  const getFilterCount = (filter: SavedFilter): number =>
+    leads.filter((lead) => matchesLeadSavedFilter(lead, filter.filter_config)).length;
+
 
   const handleViewModeChange = (mode: "list" | "kanban") => {
     setViewMode(mode);
@@ -611,6 +559,8 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
 
   const applyFilter = (filter: SavedFilter) => {
     const config = filter.filter_config;
+    setCreatedByFilter(config.createdByFilter || []);
+    setTasksFilter(Array.isArray(config.tasksFilter) ? config.tasksFilter : config.tasksFilter ? [config.tasksFilter] : config.pendingTasksFilter || []);
     setStatusFilter(config.statusFilter || []);
     setAssignedToFilter(config.assignedToFilter || []);
     setSourceFilter(config.sourceFilter || []);
@@ -639,13 +589,15 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
       from: config.createdDateRange?.from ? new Date(config.createdDateRange.from) : undefined,
       to: config.createdDateRange?.to ? new Date(config.createdDateRange.to) : undefined,
     });
+    const lastFollowUp = config.lastFollowUpDateRange || config.lastFollowUpRange;
     setLastFollowUpRange({
-      from: config.lastFollowUpRange?.from ? new Date(config.lastFollowUpRange.from) : undefined,
-      to: config.lastFollowUpRange?.to ? new Date(config.lastFollowUpRange.to) : undefined,
+      from: lastFollowUp?.from ? new Date(lastFollowUp.from) : undefined,
+      to: lastFollowUp?.to ? new Date(lastFollowUp.to) : undefined,
     });
+    const nextFollowUp = config.nextFollowUpDateRange || config.nextFollowUpRange;
     setNextFollowUpRange({
-      from: config.nextFollowUpRange?.from ? new Date(config.nextFollowUpRange.from) : undefined,
-      to: config.nextFollowUpRange?.to ? new Date(config.nextFollowUpRange.to) : undefined,
+      from: nextFollowUp?.from ? new Date(nextFollowUp.from) : undefined,
+      to: nextFollowUp?.to ? new Date(nextFollowUp.to) : undefined,
     });
     setActiveAdvancedRules((config as any).advancedRules || []);
     setActiveFilterId(filter.id);
