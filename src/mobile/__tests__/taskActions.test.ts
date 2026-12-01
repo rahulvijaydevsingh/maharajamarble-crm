@@ -322,11 +322,12 @@ describe('Desktop and Mobile completion parity', () => {
     expect(mobileSource).toContain('createFollowUpTaskOnce(followUpTaskIdRef');
     expect(mobileSource).toContain('buildFollowUpTaskPayload');
     expect(useTasksSource).toContain('.insert([taskData])');
-    expect(useTasksSource).toContain('void syncTaskReminder(data)');
+    expect(useTasksSource).toContain('The Postgres task trigger is the sole writer for task reminders.');
+    expect(useTasksSource).not.toContain('syncTaskReminder(');
     expect(mobileSource).not.toContain("functions.invoke('run-automations'");
     expect(mobileSource).not.toContain('addReminder(');
     expect(mobileSource).not.toContain('deleteReminder(');
-    expect(mobileSource).toContain('useTasks.updateTask owns the canonical task-scoped reminder mirror');
+    expect(mobileSource).toContain('The Postgres task trigger owns the task-scoped reminder lifecycle');
     expect(mobileSource).toContain('completion_status: completionStatus');
     expect(mobileSource).toContain('attempt_count: attemptCount');
     expect(mobileSource).toContain('updates.closed_at = nowIso');

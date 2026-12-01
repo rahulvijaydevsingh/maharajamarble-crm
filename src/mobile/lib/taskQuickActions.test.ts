@@ -3,6 +3,7 @@ import {
   buildNativeWhatsAppUrl,
   resolveMobileWhatsAppMode,
   resolveTaskDirectionsUrl,
+  resolveTaskEntityReference,
 } from './taskQuickActions';
 
 describe('resolveTaskDirectionsUrl', () => {
@@ -91,5 +92,59 @@ describe('buildNativeWhatsAppUrl', () => {
 
   it('returns null for an invalid phone number', () => {
     expect(buildNativeWhatsAppUrl('invalid')).toBeNull();
+  });
+});
+
+describe('resolveTaskEntityReference', () => {
+  it('prefers the Lead when a dual-linked task also names a Professional', () => {
+    expect(resolveTaskEntityReference({
+      lead_id: 'l1',
+      related_entity_type: 'professional',
+      related_entity_id: 'p1',
+    })).toEqual({ entityType: 'lead', entityId: 'l1' });
+  });
+
+  it('resolves a Professional when there is no Lead or Customer', () => {
+    expect(resolveTaskEntityReference({
+      lead_id: null,
+      customer_id: null,
+      related_entity_type: 'professional',
+      related_entity_id: 'p1',
+    })).toEqual({ entityType: 'professional', entityId: 'p1' });
+  });
+
+  it('prefers an explicitly related Customer over the linked Lead', () => {
+    expect(resolveTaskEntityReference({
+      lead_id: 'l1',
+      related_entity_type: 'customer',
+      related_entity_id: 'c1',
+    })).toEqual({ entityType: 'customer', entityId: 'c1' });
+  });
+});
+
+describe('Production-safe WhatsApp opt-out gating', () => {
+  it('returns opt_out_unknown only when the v2 module is enabled', () => {
+    expect(resolveMobileWhatsAppMode({
+      phone: '8872500010',
+      moduleEnabled: true,
+      optedOutKnown: false,
+    })).toBe('opt_out_unknown');
+  });
+
+  it('allows the pre-M0 Production native fallback when v2 is disabled', () => {
+    expect(resolveMobileWhatsAppMode({
+      phone: '8872500010',
+      moduleEnabled: false,
+      optedOutKnown: false,
+    })).toBe('native_fallback');
+  });
+
+  it('blocks opted-out contacts even when the v2 module is disabled', () => {
+    expect(resolveMobileWhatsAppMode({
+      phone: '8872500010',
+      moduleEnabled: false,
+      optedOut: true,
+      optedOutKnown: true,
+    })).toBe('opted_out');
   });
 });

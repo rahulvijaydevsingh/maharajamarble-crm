@@ -1,35 +1,53 @@
 -- Single-writer Postgres synchronization for task reminders.
--- Commit to Git only. Apply to Preview, verify, and obtain approval before Production.
+-- Apply to Preview after the PR follow-up commits; Production remains untouched.
 
 ALTER TABLE public.reminders
   ADD COLUMN IF NOT EXISTS is_auto_task_reminder boolean NOT NULL DEFAULT false;
 
-CREATE INDEX IF NOT EXISTS idx_reminders_open_task_entity
-  ON public.reminders (LOWER(entity_type), entity_id)
-  WHERE is_dismissed = false;
-
--- Identify legacy auto rows by their exact application-generated title,
--- task assignee, and creation time. Manual AddReminderDialog rows stay false.
+-- Adopt exact legacy task-generated reminders without rewriting their audit trail.
 UPDATE public.reminders AS r
-SET
-  is_auto_task_reminder = true,
-  created_by = CASE
-    WHEN NULLIF(BTRIM(t.assigned_to), '') IS NOT NULL
-      AND POSITION('@' IN t.assigned_to) = 0
-      AND t.assigned_to !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-      THEN BTRIM(t.assigned_to)
-    ELSE 'System'
-  END
+SET is_auto_task_reminder = true
 FROM public.tasks AS t
 WHERE LOWER(r.entity_type) IN ('task', 'tasks')
   AND r.entity_id = t.id
+  AND r.is_dismissed = false
   AND r.is_auto_task_reminder = false
-  AND r.assigned_to = t.assigned_to
-  AND r.created_at >= t.created_at
   AND r.title IN ('Reminder: ' || t.title, 'Snoozed task: ' || t.title);
 
--- Parse task wall-clock values as Asia/Kolkata. Malformed/missing HH:MM
--- safely falls back to 09:00 IST; invalid dates return NULL, never raise.
+-- Keep only the newest open auto row before enforcing one row per task.
+WITH ranked_open_auto AS (
+  SELECT
+    id,
+    ROW_NUMBER() OVER (
+      PARTITION BY entity_id
+      ORDER BY created_at DESC, id DESC
+    ) AS row_number
+  FROM public.reminders
+  WHERE LOWER(entity_type) IN ('task', 'tasks')
+    AND is_dismissed = false
+    AND is_auto_task_reminder = true
+)
+UPDATE public.reminders AS r
+   SET is_dismissed = true
+  FROM ranked_open_auto AS ranked
+ WHERE r.id = ranked.id
+   AND ranked.row_number > 1;
+
+DROP INDEX IF EXISTS public.idx_reminders_open_task_entity;
+CREATE INDEX idx_reminders_open_task_entity
+  ON public.reminders (entity_id)
+  WHERE LOWER(entity_type) IN ('task', 'tasks')
+    AND is_dismissed = false;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_reminders_one_open_auto_task
+  ON public.reminders (entity_id)
+  WHERE LOWER(entity_type) IN ('task', 'tasks')
+    AND is_dismissed = false
+    AND is_auto_task_reminder = true;
+
+-- Interpret task wall-clock values as Asia/Kolkata.
+-- Missing or malformed time uses 09:00; valid single-digit hours and seconds
+-- are preserved, and invalid dates return NULL without raising.
 CREATE OR REPLACE FUNCTION public.parse_ist_task_timestamp(
   p_due_date text,
   p_due_time text
@@ -37,7 +55,6 @@ CREATE OR REPLACE FUNCTION public.parse_ist_task_timestamp(
 RETURNS timestamptz
 LANGUAGE plpgsql
 IMMUTABLE
-SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
@@ -49,8 +66,11 @@ BEGIN
     RETURN NULL;
   END IF;
 
-  IF v_time IS NOT NULL AND v_time ~ '^(?:[01]\d|2[0-3]):[0-5]\d$' THEN
-    v_clean_time := v_time || ':00';
+  IF v_time IS NOT NULL AND v_time ~ '^(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$' THEN
+    v_clean_time :=
+      LPAD(SPLIT_PART(v_time, ':', 1), 2, '0')
+      || ':' || SPLIT_PART(v_time, ':', 2)
+      || ':' || COALESCE(NULLIF(SPLIT_PART(v_time, ':', 3), ''), '00');
   ELSE
     v_clean_time := '09:00:00';
   END IF;
@@ -70,19 +90,21 @@ SET search_path = public, pg_temp
 AS $$
 DECLARE
   v_status text;
+  v_old_status text;
   v_due_ts timestamptz;
   v_new_trigger timestamptz;
   v_snooze_target timestamptz;
   v_offset_minutes integer := 0;
-  v_rows integer := 0;
   v_preserve_snooze boolean := false;
   v_should_sync boolean := false;
   v_actor_name text;
   v_assigned_name text;
+  v_entity_description text;
 BEGIN
   IF TG_OP = 'DELETE' THEN
     UPDATE public.reminders
-       SET is_dismissed = true
+       SET is_dismissed = true,
+           updated_at = now()
      WHERE LOWER(entity_type) IN ('task', 'tasks')
        AND entity_id = OLD.id
        AND is_dismissed = false;
@@ -91,18 +113,19 @@ BEGIN
 
   v_status := LOWER(BTRIM(COALESCE(NEW.status, '')));
 
-  -- Terminal or soft-deleted tasks dismiss every linked open reminder.
+  -- Terminal and soft-deleted tasks silence every linked open reminder.
   IF NEW.is_deleted IS TRUE
      OR v_status IN ('completed', 'cancelled', 'suspended') THEN
     UPDATE public.reminders
-       SET is_dismissed = true
+       SET is_dismissed = true,
+           updated_at = now()
      WHERE LOWER(entity_type) IN ('task', 'tasks')
        AND entity_id = NEW.id
        AND is_dismissed = false;
     RETURN NEW;
   END IF;
 
-  -- Only full staff names are copied into reminder attribution columns.
+  -- Reminder attribution columns contain staff full names or System, never IDs/emails.
   IF NULLIF(BTRIM(NEW.updated_by), '') IS NOT NULL
      AND POSITION('@' IN NEW.updated_by) = 0
      AND NEW.updated_by !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
@@ -127,55 +150,107 @@ BEGIN
     v_assigned_name := v_actor_name;
   END IF;
 
-  -- Snooze takes priority over the due_date/due_time changes from snooze_task.
-  -- Only auto-synced reminders are mutated in this branch.
+  -- Preserve context with Customer → Lead → Professional priority.
+  v_entity_description := NULL;
+  IF LOWER(BTRIM(COALESCE(NEW.related_entity_type, ''))) = 'customer'
+     AND NEW.related_entity_id IS NOT NULL THEN
+    SELECT 'Customer: ' || c.name
+      INTO v_entity_description
+      FROM public.customers AS c
+     WHERE c.id = NEW.related_entity_id;
+  END IF;
+
+  IF v_entity_description IS NULL AND NEW.lead_id IS NOT NULL THEN
+    SELECT 'Lead: ' || l.name
+      INTO v_entity_description
+      FROM public.leads AS l
+     WHERE l.id = NEW.lead_id;
+  END IF;
+
+  IF v_entity_description IS NULL
+     AND LOWER(BTRIM(COALESCE(NEW.related_entity_type, ''))) = 'lead'
+     AND NEW.related_entity_id IS NOT NULL THEN
+    SELECT 'Lead: ' || l.name
+      INTO v_entity_description
+      FROM public.leads AS l
+     WHERE l.id = NEW.related_entity_id;
+  END IF;
+
+  IF v_entity_description IS NULL
+     AND LOWER(BTRIM(COALESCE(NEW.related_entity_type, ''))) = 'professional'
+     AND NEW.related_entity_id IS NOT NULL THEN
+    SELECT 'Professional: ' || p.name
+      INTO v_entity_description
+      FROM public.professionals AS p
+     WHERE p.id = NEW.related_entity_id;
+  END IF;
+
+  -- A snooze change is handled atomically here; a shorter replacement snooze
+  -- replaces the old target rather than being extended to the prior target.
   IF TG_OP = 'UPDATE' THEN
     IF OLD.snoozed_until IS DISTINCT FROM NEW.snoozed_until
        AND NEW.snoozed_until IS NOT NULL THEN
       IF NEW.reminder IS NOT TRUE THEN
-      UPDATE public.reminders
-         SET is_dismissed = true
-       WHERE LOWER(entity_type) IN ('task', 'tasks')
-         AND entity_id = NEW.id
-         AND is_dismissed = false
-         AND is_auto_task_reminder = true;
-      RETURN NEW;
-    END IF;
-
-      IF NEW.reminder IS TRUE THEN
-        UPDATE public.reminders AS r
-         SET is_snoozed = true,
-             snooze_until = GREATEST(
-               COALESCE(r.snooze_until, r.reminder_datetime, now()),
-               NEW.snoozed_until
-             ),
-             assigned_to = v_assigned_name,
-             created_by = v_actor_name
-       WHERE LOWER(r.entity_type) IN ('task', 'tasks')
-         AND r.entity_id = NEW.id
-         AND r.is_dismissed = false
-         AND r.is_auto_task_reminder = true;
-
-      GET DIAGNOSTICS v_rows = ROW_COUNT;
-        IF v_rows = 0 THEN
-          v_snooze_target := GREATEST(NEW.snoozed_until, now());
-          INSERT INTO public.reminders (
-            title, reminder_datetime, entity_type, entity_id, is_dismissed,
-            is_snoozed, snooze_until, is_auto_task_reminder, created_by, assigned_to
-          ) VALUES (
-            'Snoozed task: ' || NEW.title, NEW.snoozed_until, 'task', NEW.id,
-            false, true, v_snooze_target, true, v_actor_name, v_assigned_name
-          );
-        END IF;
+        UPDATE public.reminders
+           SET is_dismissed = true,
+               updated_at = now()
+         WHERE LOWER(entity_type) IN ('task', 'tasks')
+           AND entity_id = NEW.id
+           AND is_dismissed = false
+           AND is_auto_task_reminder = true;
+        RETURN NEW;
       END IF;
+
+      v_snooze_target := GREATEST(NEW.snoozed_until, now());
+
+      INSERT INTO public.reminders (
+        title,
+        description,
+        reminder_datetime,
+        entity_type,
+        entity_id,
+        is_dismissed,
+        is_snoozed,
+        snooze_until,
+        is_auto_task_reminder,
+        created_by,
+        assigned_to
+      ) VALUES (
+        'Snoozed task: ' || NEW.title,
+        v_entity_description,
+        v_snooze_target,
+        'task',
+        NEW.id,
+        false,
+        true,
+        v_snooze_target,
+        true,
+        v_actor_name,
+        v_assigned_name
+      )
+      ON CONFLICT (entity_id)
+        WHERE (LOWER(entity_type) IN ('task', 'tasks')
+          AND is_dismissed = false
+          AND is_auto_task_reminder = true)
+      DO UPDATE SET
+        title = EXCLUDED.title,
+        description = EXCLUDED.description,
+        reminder_datetime = EXCLUDED.reminder_datetime,
+        is_snoozed = true,
+        snooze_until = EXCLUDED.snooze_until,
+        created_by = EXCLUDED.created_by,
+        assigned_to = EXCLUDED.assigned_to,
+        updated_at = now();
+
       RETURN NEW;
     END IF;
   END IF;
 
-  -- New tasks, task restore, schedule/reminder changes, and snooze clearing.
+  -- The trigger runs after INSERT and UPDATE. No OLD field is evaluated on INSERT.
   IF TG_OP = 'INSERT' THEN
     v_should_sync := true;
   ELSIF TG_OP = 'UPDATE' THEN
+    v_old_status := LOWER(BTRIM(COALESCE(OLD.status, '')));
     v_should_sync :=
       NEW.due_date IS DISTINCT FROM OLD.due_date
       OR NEW.due_time IS DISTINCT FROM OLD.due_time
@@ -184,13 +259,20 @@ BEGIN
       OR NEW.reminder_offset_hours IS DISTINCT FROM OLD.reminder_offset_hours
       OR NEW.custom_reminder_at IS DISTINCT FROM OLD.custom_reminder_at
       OR NEW.snoozed_until IS DISTINCT FROM OLD.snoozed_until
-      OR (OLD.is_deleted IS TRUE AND NEW.is_deleted IS FALSE);
+      OR NEW.assigned_to IS DISTINCT FROM OLD.assigned_to
+      OR NEW.title IS DISTINCT FROM OLD.title
+      OR (OLD.is_deleted IS TRUE AND NEW.is_deleted IS FALSE)
+      OR (
+        v_old_status IN ('completed', 'cancelled', 'suspended')
+        AND v_status NOT IN ('completed', 'cancelled', 'suspended')
+      );
   END IF;
 
   IF v_should_sync THEN
     IF NEW.reminder IS NOT TRUE THEN
       UPDATE public.reminders
-         SET is_dismissed = true
+         SET is_dismissed = true,
+             updated_at = now()
        WHERE LOWER(entity_type) IN ('task', 'tasks')
          AND entity_id = NEW.id
          AND is_dismissed = false
@@ -217,63 +299,69 @@ BEGIN
       RETURN NEW;
     END IF;
 
-    -- Preserve a future task snooze when snoozeTask() re-arms reminder=true.
-    v_preserve_snooze :=
-      NEW.snoozed_until IS NOT NULL
-      AND NEW.snoozed_until > now();
+    -- Preserve snooze only for the re-arm write that leaves the schedule unchanged.
+    v_preserve_snooze := false;
+    IF TG_OP = 'UPDATE' THEN
+      v_preserve_snooze :=
+        NEW.due_date IS NOT DISTINCT FROM OLD.due_date
+        AND NEW.due_time IS NOT DISTINCT FROM OLD.due_time
+        AND NEW.snoozed_until IS NOT NULL
+        AND NEW.snoozed_until > now();
+    END IF;
+
     IF v_preserve_snooze THEN
       v_snooze_target := GREATEST(NEW.snoozed_until, v_new_trigger);
     END IF;
 
-    UPDATE public.reminders AS r
-       SET reminder_datetime = v_new_trigger,
-           is_snoozed = v_preserve_snooze,
-           snooze_until = CASE WHEN v_preserve_snooze THEN v_snooze_target ELSE NULL END,
-           title = CASE
-             WHEN v_preserve_snooze THEN 'Snoozed task: ' || NEW.title
-             ELSE 'Reminder: ' || NEW.title
-           END,
-           assigned_to = v_assigned_name,
-           created_by = v_actor_name
-     WHERE LOWER(r.entity_type) IN ('task', 'tasks')
-       AND r.entity_id = NEW.id
-       AND r.is_dismissed = false
-       AND r.is_auto_task_reminder = true
-       AND (
-         r.reminder_datetime IS DISTINCT FROM v_new_trigger
-         OR r.is_snoozed IS DISTINCT FROM v_preserve_snooze
-         OR r.snooze_until IS DISTINCT FROM CASE WHEN v_preserve_snooze THEN v_snooze_target ELSE NULL END
-       );
-
-    IF NOT EXISTS (
-      SELECT 1
-        FROM public.reminders AS existing
-       WHERE LOWER(existing.entity_type) IN ('task', 'tasks')
-         AND existing.entity_id = NEW.id
-         AND existing.is_dismissed = false
-         AND existing.is_auto_task_reminder = true
-    ) THEN
-      INSERT INTO public.reminders (
-        title, reminder_datetime, entity_type, entity_id, is_dismissed,
-        is_snoozed, snooze_until, is_auto_task_reminder, created_by, assigned_to
-      ) VALUES (
-        CASE
-          WHEN v_preserve_snooze THEN 'Snoozed task: ' || NEW.title
-          ELSE 'Reminder: ' || NEW.title
-        END,
-        v_new_trigger, 'task', NEW.id, false, v_preserve_snooze,
-        CASE WHEN v_preserve_snooze THEN v_snooze_target ELSE NULL END,
-        true, v_actor_name, v_assigned_name
-      );
-    END IF;
+    INSERT INTO public.reminders (
+      title,
+      description,
+      reminder_datetime,
+      entity_type,
+      entity_id,
+      is_dismissed,
+      is_snoozed,
+      snooze_until,
+      is_auto_task_reminder,
+      created_by,
+      assigned_to
+    ) VALUES (
+      CASE
+        WHEN v_preserve_snooze THEN 'Snoozed task: ' || NEW.title
+        ELSE 'Reminder: ' || NEW.title
+      END,
+      v_entity_description,
+      v_new_trigger,
+      'task',
+      NEW.id,
+      false,
+      v_preserve_snooze,
+      CASE WHEN v_preserve_snooze THEN v_snooze_target ELSE NULL END,
+      true,
+      v_actor_name,
+      v_assigned_name
+    )
+    ON CONFLICT (entity_id)
+      WHERE (LOWER(entity_type) IN ('task', 'tasks')
+        AND is_dismissed = false
+        AND is_auto_task_reminder = true)
+    DO UPDATE SET
+      title = EXCLUDED.title,
+      description = EXCLUDED.description,
+      reminder_datetime = EXCLUDED.reminder_datetime,
+      is_snoozed = EXCLUDED.is_snoozed,
+      snooze_until = EXCLUDED.snooze_until,
+      created_by = EXCLUDED.created_by,
+      assigned_to = EXCLUDED.assigned_to,
+      updated_at = now();
   END IF;
 
   RETURN NEW;
 END;
 $$;
 
--- Keep the task snooze RPC responsible for task/history/activity writes only.
--- The task reminder trigger installed by this migration owns the linked reminder.
+-- The RPC writes task/history/activity data only. The task trigger above owns
+-- the reminder row in the same transaction.
 CREATE OR REPLACE FUNCTION public.snooze_task(
   p_task_id uuid,
   p_snoozed_until timestamp with time zone,
@@ -297,7 +385,14 @@ DECLARE
   v_original_due_date date;
   v_original_due_time text;
   v_title text;
+  v_staff_name text;
 BEGIN
+  v_staff_name := COALESCE(NULLIF(BTRIM(p_user_name), ''), 'System');
+  IF POSITION('@' IN v_staff_name) > 0
+     OR v_staff_name ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    v_staff_name := 'System';
+  END IF;
+
   SELECT *
     INTO v_task
     FROM public.tasks
@@ -315,18 +410,21 @@ BEGIN
     task_id,
     original_due_date,
     original_due_time,
-    snoozed_until
+    snoozed_until,
+    created_by
   ) VALUES (
     p_task_id,
     v_original_due_date,
     v_original_due_time,
-    p_snoozed_until
+    p_snoozed_until,
+    v_staff_name
   );
 
   UPDATE public.tasks
      SET due_date = p_due_date,
          due_time = p_due_time,
          snoozed_until = p_snoozed_until,
+         updated_by = v_staff_name,
          updated_at = now()
    WHERE id = p_task_id
    RETURNING * INTO v_task;
@@ -341,7 +439,7 @@ BEGIN
     p_task_id,
     'snoozed',
     p_user_id,
-    COALESCE(p_user_name, 'System'),
+    v_staff_name,
     jsonb_build_object(
       'snoozed_until', p_snoozed_until,
       'hours_added', p_hours_added,
@@ -367,8 +465,9 @@ BEGIN
       'task_snoozed',
       'task',
       p_user_id::text,
-      COALESCE(p_user_name, 'System'),
-      'Task Snoozed: ' || v_title || ' — until ' || to_char(p_snoozed_until, 'DD Mon YYYY'),
+      v_staff_name,
+      'Task Snoozed: ' || v_title || ' — until ' ||
+        to_char(p_snoozed_until AT TIME ZONE 'Asia/Kolkata', 'DD Mon YYYY'),
       jsonb_build_object(
         'task_id', p_task_id,
         'snoozed_until', p_snoozed_until,
@@ -382,7 +481,6 @@ BEGIN
     );
   END IF;
 
-  -- Linked reminder synchronization is delegated to trg_sync_task_reminders_on_task_change.
   RETURN v_task;
 END;
 $function$;
@@ -393,9 +491,11 @@ CREATE TRIGGER trg_sync_task_reminders_on_task_change
   FOR EACH ROW
   EXECUTE FUNCTION public.sync_task_reminders_on_task_change();
 
--- Idempotent cleanup for task reminders whose task is terminal, deleted, or gone.
+-- Keep the table free of actionable reminders for terminal, soft-deleted, or
+-- missing tasks. This cleanup is safe to re-run.
 UPDATE public.reminders AS r
-   SET is_dismissed = true
+   SET is_dismissed = true,
+       updated_at = now()
  WHERE LOWER(r.entity_type) IN ('task', 'tasks')
    AND r.is_dismissed = false
    AND (

@@ -66,6 +66,7 @@ import {
   buildNativeWhatsAppUrl,
   resolveMobileWhatsAppMode,
   resolveTaskDirectionsUrl,
+  resolveTaskEntityReference,
 } from '@/mobile/lib/taskQuickActions';
 import { useActiveStaffOptions } from '@/hooks/useActiveStaff';
 
@@ -328,19 +329,28 @@ function resolveTaskEntity(
   professionalCandidates: ProfessionalLeadCandidate[],
   getOptionLabel: OptionLabelFn,
 ): TaskEntityInfo {
-  const relatedType = (task.related_entity_type ?? '').trim().toLowerCase();
-  const relatedId = task.related_entity_id ?? null;
+  const reference = resolveTaskEntityReference(task);
+  if (!reference) {
+    return {
+      entityType: 'lead',
+      entityId: '',
+      name: 'Unassigned Task',
+      phone: '',
+      phone10: null,
+      location: null,
+      plusCode: null,
+      role: 'Follow-up',
+      whatsappOptOut: false,
+      whatsappOptOutKnown: false,
+    };
+  }
 
-  // Converted Customer/Professional tasks can retain their original lead_id.
-  // Prefer the explicit current related entity and use that lead only as a
-  // fallback for directions or a genuinely lead-linked task.
-  const customerId = relatedType === 'customer' ? relatedId : task.customer_id;
-  if (customerId) {
-    const customer = customers.get(customerId) ?? null;
-    const phone = customer?.phone ?? '';
+  if (reference.entityType === 'customer') {
+    const customer = customers.get(reference.entityId) ?? null;
+    const phone = customer?.phone ?? task.customer?.phone ?? '';
     return {
       entityType: 'customer',
-      entityId: customerId,
+      entityId: reference.entityId,
       name: customer?.name || task.customer?.full_name || 'Customer',
       phone,
       phone10: normalizePhone10(phone),
@@ -351,29 +361,8 @@ function resolveTaskEntity(
     };
   }
 
-  const professionalId = relatedType === 'professional' ? relatedId : task.professional_id;
-  if (professionalId) {
-    const professional = professionals.get(professionalId) ?? null;
-    const phone = professional?.phone ?? '';
-    const type = professional?.professional_type ?? task.professional?.professional_type ?? '';
-    return {
-      entityType: 'professional',
-      entityId: professionalId,
-      name: professional?.name || task.professional?.full_name || 'Professional',
-      phone,
-      phone10: normalizePhone10(phone),
-      location: professional?.address ?? task.professional?.office_location ?? null,
-      plusCode: professional?.site_plus_code ?? null,
-      role: type
-        ? getOptionLabel('professionals', 'professional_type', type) || type
-        : 'Professional',
-      ...getWhatsAppOptOutState(professional),
-    };
-  }
-
-  const leadId = relatedType === 'lead' ? relatedId : task.lead_id;
-  if (leadId) {
-    const liveLead = leads.get(leadId) ?? null;
+  if (reference.entityType === 'lead') {
+    const liveLead = leads.get(reference.entityId) ?? null;
     const designation = liveLead?.designation ?? task.lead?.designation ?? '';
     const phone = liveLead?.phone ?? task.lead?.phone ?? '';
     const professional = resolveLeadProfessional(
@@ -386,10 +375,9 @@ function resolveTaskEntity(
       | (NonNullable<CrmTask['lead']> & { site_plus_code?: string | null })
       | null
       | undefined;
-
     return {
       entityType: 'lead',
-      entityId: leadId,
+      entityId: reference.entityId,
       name: liveLead?.name || task.lead?.full_name || 'Lead',
       phone,
       phone10: normalizePhone10(phone),
@@ -400,17 +388,21 @@ function resolveTaskEntity(
     };
   }
 
+  const professional = professionals.get(reference.entityId) ?? null;
+  const phone = professional?.phone ?? task.professional?.phone ?? '';
+  const type = professional?.professional_type ?? task.professional?.professional_type ?? '';
   return {
-    entityType: 'lead',
-    entityId: '',
-    name: 'Unassigned Task',
-    phone: '',
-    phone10: null,
-    location: null,
-    plusCode: null,
-    role: 'Follow-up',
-    whatsappOptOut: false,
-    whatsappOptOutKnown: false,
+    entityType: 'professional',
+    entityId: reference.entityId,
+    name: professional?.name || task.professional?.full_name || 'Professional',
+    phone,
+    phone10: normalizePhone10(phone),
+    location: professional?.address ?? task.professional?.office_location ?? null,
+    plusCode: professional?.site_plus_code ?? null,
+    role: type
+      ? getOptionLabel('professionals', 'professional_type', type) || type
+      : 'Professional',
+    ...getWhatsAppOptOutState(professional),
   };
 }
 
@@ -1561,19 +1553,22 @@ export const TaskDetailSheet: React.FC<{
         }
       : null,
   });
-  const whatsappSessions = Object.values(sessionsBySlot);
-  const whatsappSlotSummaries = Object.values(
-    (whatsappSlotStatus?.slots ?? {}) as Record<string, { paused?: boolean; status?: string }>,
+  const mainSession = sessionsBySlot.main;
+  const personalSession = sessionsBySlot.personal;
+  const mainSlotCanSend = whatsappSlotStatus?.slots?.main?.can_send === true;
+  const personalSlotCanSend = whatsappSlotStatus?.slots?.personal?.can_send === true;
+  const canUseMainWhatsAppSlot = Boolean(
+    mainSlotCanSend && mainSession?.status === 'connected' && mainSession.paused !== true,
   );
+  const canUsePersonalWhatsAppSlot = Boolean(
+    personalSlotCanSend && personalSession?.status === 'connected' && personalSession.paused !== true,
+  );
+  const hasUsableWhatsAppSlot = canUseMainWhatsAppSlot || canUsePersonalWhatsAppSlot;
   const isWhatsAppSafetyPaused =
-    whatsappSessions.some((session) => session?.paused === true || session?.status === 'paused_safety') ||
-    whatsappSlotSummaries.some((slot) => slot.paused === true || slot.status === 'paused_safety');
-  const hasUsableWhatsAppSlot = whatsappSessions.some(
-    (session) =>
-      session?.status === 'connected' &&
-      session.paused !== true &&
-      session.can_send !== false,
-  );
+    mainSession?.status === 'paused_safety' ||
+    personalSession?.status === 'paused_safety' ||
+    whatsappSlotStatus?.slots?.main?.status === 'paused_safety' ||
+    whatsappSlotStatus?.slots?.personal?.status === 'paused_safety';
   const callTarget: MobileCallTarget = {
     entityType: entity.entityType,
     entityId: entity.entityId,
@@ -1591,21 +1586,13 @@ export const TaskDetailSheet: React.FC<{
   };
   const handleMobileWhatsApp = () => {
     if (!entity.phone10) return;
-    if (!entity.whatsappOptOutKnown) {
-      toast({
-        title: 'WhatsApp opt-out status cannot be verified',
-        description: 'This contact cannot be messaged until its opt-out status is available.',
-        variant: 'destructive',
-      });
-      return;
-    }
-
     const mode = resolveMobileWhatsAppMode({
       phone: entity.phone,
       optedOut: entity.whatsappOptOut,
+      optedOutKnown: entity.whatsappOptOutKnown,
       moduleEnabled: whatsappSettings?.module_enabled === true,
       killSwitch: whatsappSettings?.kill_switch === true,
-      isGatewayOnline,
+      isGatewayOnline: isGatewayOnline || hasUsableWhatsAppSlot,
       isSafetyPaused: isWhatsAppSafetyPaused,
       hasUsableConnectedSlot: hasUsableWhatsAppSlot,
     });
@@ -1616,7 +1603,18 @@ export const TaskDetailSheet: React.FC<{
     }
     if (mode === 'native_fallback') {
       const nativeUrl = buildNativeWhatsAppUrl(entity.phone);
-      if (nativeUrl) window.location.assign(nativeUrl);
+      if (nativeUrl) {
+        const opened = window.open(nativeUrl, '_blank', 'noopener,noreferrer');
+        if (!opened) window.location.assign(nativeUrl);
+      }
+      return;
+    }
+    if (mode === 'opt_out_unknown') {
+      toast({
+        title: 'WhatsApp opt-out status cannot be verified',
+        description: 'This contact cannot be messaged until its opt-out status is available.',
+        variant: 'destructive',
+      });
       return;
     }
     if (mode === 'opted_out') {
@@ -1696,6 +1694,7 @@ export const TaskDetailSheet: React.FC<{
       const updates: Partial<TaskInsert> & { completed_at?: string | null } = {
         due_date: dateStr,
         due_time: timeStr,
+        snoozed_until: null,
         reminder: reminderOn,
         reschedule_reason: rescheduleReason.trim(),
         reschedule_count: (liveTask.reschedule_count ?? 0) + 1,
@@ -1926,40 +1925,60 @@ export const TaskDetailSheet: React.FC<{
 
           <SnoozeMenu
             variant="button"
+            triggerLayout="stacked"
             triggerClassName="w-full min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#1A1A2E] text-white flex flex-col items-center justify-center gap-0.5 hover:bg-[#2E3148] active:scale-[0.98] transition-transform"
             contentClassName="z-[200]"
-            disabled={!canEditTasks || isTerminalTaskStatus(liveTask?.status)}
-            onSnooze={(hours, options) => {
+            disabled={!canEditTasks || busy || isTerminalTaskStatus(liveTask?.status)}
+            onSnooze={async (hours, options) => {
               if (!liveTask) return;
-              void snoozeTask(liveTask.id, hours, options);
+              setBusy(true);
+              setActionError(null);
+              try {
+                await snoozeTask(liveTask.id, hours, options);
+                onClose();
+              } catch (error) {
+                setActionError(
+                  error instanceof Error
+                    ? error.message
+                    : 'The task could not be snoozed. Please try again.',
+                );
+              } finally {
+                setBusy(false);
+              }
             }}
           />
 
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (!entity.entityId) return;
-            onNavigate({
-              name: 'entity_profile',
+        <div className="w-full min-h-[54px] px-3.5 rounded-[12px] border border-[#E2E8F0] bg-white flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (!entity.entityId) return;
+              onNavigate({
+                name: 'entity_profile',
+                entityType: entity.entityType,
+                entityId: entity.entityId,
+              });
+            }}
+            className="min-w-0 flex items-center gap-2.5 text-left"
+          >
+            <EntityBadge kind={entity.entityType} subLabel={entity.role} />
+            <span className="text-sm font-bold text-[#1A1A2E] truncate">{entity.name}</span>
+            <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
+          </button>
+          <MobilePhoneLink
+            phone={entity.phone}
+            target={{
               entityType: entity.entityType,
               entityId: entity.entityId,
-            });
-          }}
-          className="w-full min-h-[54px] px-3.5 rounded-[12px] border border-[#E2E8F0] bg-white flex items-center justify-between gap-2"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <EntityBadge kind={entity.entityType} subLabel={entity.role} />
-            <div className="text-left min-w-0">
-              <div className="text-sm font-bold text-[#1A1A2E] truncate">{entity.name}</div>
-              <div className="font-utility text-xs text-[#47464C]">
-                {formatPhoneDisplay(entity.phone)}
-              </div>
-            </div>
-          </div>
-          <ChevronRight className="w-5 h-5 text-[#47464C] shrink-0" />
-        </button>
+              entityName: entity.name,
+              taskId: task.id,
+            }}
+            onBeginCall={onBeginCall}
+            onOpenCallOutcome={onOpenCallOutcome}
+          />
+        </div>
 
         {rescheduleOpen && (
           <div className="p-3.5 rounded-[12px] bg-[#F8F9FA] border border-[#E2E8F0] space-y-3">
@@ -2099,6 +2118,7 @@ export const TaskDetailSheet: React.FC<{
           firmName={whatsappSettings?.showroom_name ?? undefined}
           assignedTo={task.assigned_to}
           contentClassName="z-[200]"
+          overlayClassName="z-[199]"
           relatedEntityType={entity.entityType}
           relatedEntityId={entity.entityId}
         />
@@ -2117,13 +2137,14 @@ export const CallOutcomeSheet: React.FC<{
   openedAfterCall: boolean;
   target: MobileCallTarget | null;
   onDismiss: () => void;
+  onBeginCall?: (target: MobileCallTarget) => void;
   onTaskClosed?: (taskId: string) => void;
   onLeadLifecycleAction?: (
     action: 'convert' | 'lost',
     leadId: string,
     handoff: PendingTaskCompletionHandoff,
   ) => void;
-}> = ({ open, mode = 'call', openedAfterCall, target, onDismiss, onTaskClosed, onLeadLifecycleAction }) => {
+}> = ({ open, mode = 'call', openedAfterCall, target, onDismiss, onBeginCall, onTaskClosed, onLeadLifecycleAction }) => {
   const { leads } = useLeads();
   const { tasks, updateTask, createNextRecurringInstance, addTask } = useTasks();
   const { options: activeStaffOptions } = useActiveStaffOptions();
@@ -2689,9 +2710,17 @@ export const CallOutcomeSheet: React.FC<{
               {mode === 'complete' ? 'Complete Task' : 'Log Call Outcome'}
             </h2>
             <div className="font-utility text-xs text-[#47464C] truncate">{target.entityName}</div>
-            <div className="font-utility text-xs text-[#47464C]">
-              {target.phone ? formatPhoneDisplay(target.phone) : 'No phone number'}
-            </div>
+            <MobilePhoneLink
+              phone={target.phone}
+              target={{
+                entityType: target.entityType,
+                entityId: target.entityId,
+                entityName: target.entityName,
+                taskId: target.taskId,
+              }}
+              onBeginCall={onBeginCall}
+              className="font-utility text-xs text-[#47464C]"
+            />
           </div>
           <button
             type="button"

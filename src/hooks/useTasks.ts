@@ -1089,13 +1089,15 @@ function useTasksStore() {
       // toggled tasks.reminder OFF, snooze must re-arm the alarm track so the
       // lead can't go silent. See plan Task 2.
       try {
-        await supabase
+        const { error: rearmError } = await supabase
           .from("tasks")
           .update({
             reminder: true,
             reminder_time: task.reminder_time ?? '0',
+            updated_by: profile?.full_name?.trim() || "System",
           })
           .eq("id", id);
+        if (rearmError) throw rearmError;
         // Reflect locally so the EditTask dialog toggle shows ON immediately
         setTasks((prev) => prev.map((t) =>
           t.id === id ? { ...t, reminder: true, reminder_time: t.reminder_time ?? '0' } as Task : t

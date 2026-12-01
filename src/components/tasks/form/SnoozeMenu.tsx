@@ -16,6 +16,7 @@ interface SnoozeMenuProps {
   disabled?: boolean;
   variant?: "icon" | "button";
   triggerClassName?: string;
+  triggerLayout?: "horizontal" | "stacked";
   contentClassName?: string;
 }
 
@@ -36,6 +37,7 @@ export function SnoozeMenu({
   disabled = false,
   variant = "button",
   triggerClassName,
+  triggerLayout = "horizontal",
   contentClassName,
 }: SnoozeMenuProps) {
   const quickActions = SNOOZE_PRESETS.filter((p) =>
@@ -59,7 +61,7 @@ export function SnoozeMenu({
             className={triggerClassName}
             disabled={disabled}
           >
-            {triggerClassName ? (
+            {triggerLayout === "stacked" ? (
               <>
                 <Clock className="w-4 h-4 shrink-0 text-[#C9A84C]" />
                 <span className="font-utility text-[11px] font-semibold whitespace-nowrap">Snooze</span>
