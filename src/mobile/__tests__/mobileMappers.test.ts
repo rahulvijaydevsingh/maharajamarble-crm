@@ -87,6 +87,7 @@ function liveTask(overrides: Partial<LiveTaskRow> = {}): LiveTaskRow {
       name: 'Test Customer',
       phone: '9829112233',
       site_plus_code: '7JRQWR6P+XW',
+      site_location: 'Civil Lines, Jaipur',
       status: 'new',
     },
     ...overrides,
@@ -170,9 +171,11 @@ describe('task mapper', () => {
     expect(toMobileTask(liveTask({ reminder: false })).reminder_enabled).toBe(false);
   });
 
-  it('maps the joined lead', () => {
+  it('maps the joined lead address and Plus Code independently', () => {
     const task = toMobileTask(liveTask());
     expect(task.lead?.full_name).toBe('Test Customer');
+    expect(task.lead?.site_location).toBe('Civil Lines, Jaipur');
+    expect(task.lead?.site_plus_code).toBe('7JRQWR6P+XW');
   });
 
   it('routes the related entity columns to the customer/professional ids', () => {

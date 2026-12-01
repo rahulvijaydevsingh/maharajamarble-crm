@@ -29,6 +29,7 @@ import { useSystemSettings } from '@/hooks/useSystemSettings';
 import { useReminders, type Reminder } from '@/hooks/useReminders';
 import {
   computeSnoozeUntil,
+  getDueReminders,
   getEffectiveReminderTriggerMs,
   partitionRemindersForBell,
 } from '@/lib/reminderBellState';
@@ -1198,10 +1199,11 @@ export const NotificationsDrawer: React.FC<{
   // The tick lives here in the leaf, and it stays OUT of the entity-mapping
   // memo below — entity names/roles only change with the data, not the clock.
   const nowMs = useNow(30_000);
+  const dueReminders = useMemo(() => getDueReminders(reminders, nowMs), [nowMs, reminders]);
 
   const notifications = useMemo(
     () =>
-      buildMobileNotifications(reminders, {
+      buildMobileNotifications(dueReminders, {
         leads: leads.map(toMobileLead),
         customers: customers.map(toMobileCustomer),
         professionals: professionals.map(toMobileProfessional),
@@ -1210,11 +1212,11 @@ export const NotificationsDrawer: React.FC<{
         customersLive: customers,
         professionalsLive: professionals,
       }),
-    [customers, getOptionLabel, leads, professionals, reminders, tasks],
+    [customers, dueReminders, getOptionLabel, leads, professionals, tasks],
   );
   const partition = useMemo(
-    () => partitionRemindersForBell(reminders, clearedAt, nowMs),
-    [clearedAt, nowMs, reminders],
+    () => partitionRemindersForBell(dueReminders, clearedAt, nowMs),
+    [clearedAt, dueReminders, nowMs],
   );
   const newItems = useMemo(() => {
     const notificationByReminderId = new Map(

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { calculateTaskStatus, parseIstDueDateTimeMs } from "@/lib/taskStatusService";
 import { isCountableActiveTask } from "@/lib/taskPartition";
-import { normalizeReminderAssignees, matchesReminderScope } from "@/hooks/useReminders";
+import { normalizeReminderAssignees, matchesReminderScope, escapeSqlLikePattern, escapePostgrestIlikeOrValue } from "@/hooks/useReminders";
 import {
   buildKanbanGroups,
   countKanbanGroupRecords,
@@ -732,5 +732,38 @@ describe("Staff assignment matching", () => {
 
   it("excludes another staff member's task", () => {
     expect(matchesStaffAssignment("Other Staff", ["Mandeep Singh"], staffMembers)).toBe(false);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* F8 — Literal SQL ILIKE and PostgREST filter escaping                         */
+/* -------------------------------------------------------------------------- */
+
+describe("Reminder ILIKE wildcard escaping", () => {
+  it("escapes underscores in staff email aliases as literal characters", () => {
+    expect(escapeSqlLikePattern("first_last@example.com")).toBe("first\\_last@example.com");
+  });
+
+  it("escapes percent, underscore and an existing backslash", () => {
+    expect(escapeSqlLikePattern("100%_a\\b")).toBe("100\\%\\_a\\\\b");
+  });
+
+  it("doubles SQL LIKE escape backslashes for a quoted PostgREST value", () => {
+    expect(escapePostgrestIlikeOrValue("first_last@example.com")).toBe("first\\\\_last@example.com");
+  });
+
+  it("escapes quotes and both ILIKE wildcard characters together", () => {
+    expect(escapePostgrestIlikeOrValue('a"b%c_d')).toBe('a\\"b\\\\%c\\\\_d');
+  });
+
+  it("keeps the fallback realtime channel independent of raw assignee aliases", () => {
+    const remindersSource = readRepoFile("src/hooks/useReminders.ts");
+    const channelStart = remindersSource.indexOf("const rawChannelName =");
+    const channelEnd = remindersSource.indexOf("const unsubscribe =", channelStart);
+    expect(channelStart).toBeGreaterThan(-1);
+    expect(channelEnd).toBeGreaterThan(channelStart);
+    const channelBlock = remindersSource.slice(channelStart, channelEnd);
+    expect(channelBlock).toMatch(/const rawChannelName = `reminders-\$\{entityType \|\| 'all'\}-\$\{assigneeScope\.mode\}`;/);
+    expect(channelBlock).not.toMatch(/\$\{\s*(?:assignedTo|assigneeScope\.rawList|assigneeScope\.key)\s*\}/);
   });
 });

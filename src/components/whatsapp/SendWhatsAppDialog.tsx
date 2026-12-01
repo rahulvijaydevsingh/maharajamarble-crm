@@ -54,6 +54,8 @@ interface SendWhatsAppDialogProps {
   validUntil?: string;
   relatedEntityType?: string;
   relatedEntityId?: string;
+  contentClassName?: string;
+  overlayClassName?: string;
 }
 
 const placeholders = [
@@ -89,6 +91,8 @@ export function SendWhatsAppDialog({
   validUntil,
   relatedEntityType,
   relatedEntityId,
+  contentClassName,
+  overlayClassName,
 }: SendWhatsAppDialogProps) {
   const [slot, setSlot] = useState<"main" | "personal">("main");
   const [message, setMessage] = useState(defaultMessage);
@@ -119,7 +123,14 @@ export function SendWhatsAppDialog({
   const placeholderChips =
     quotationNumber || quotationTotal || validUntil ? placeholders.concat(quotationPlaceholders) : placeholders;
 
+  const canUseMain = Boolean(slotStatus?.slots?.main?.can_send);
   const canUsePersonal = Boolean(slotStatus?.slots?.personal?.can_send);
+
+  useEffect(() => {
+    if (!open) return;
+    if (!canUseMain && canUsePersonal) setSlot("personal");
+    else if (canUseMain) setSlot("main");
+  }, [open, canUseMain, canUsePersonal]);
   const availableLibraryItems = useMemo(
     () => libraryItems.filter(usableLibraryItem),
     [libraryItems],
@@ -309,7 +320,12 @@ export function SendWhatsAppDialog({
         }
       }}
     >
-      <DialogContent className="sm:max-w-xl max-h-[90vh] overflow-y-auto">
+      <DialogContent
+        overlayClassName={overlayClassName}
+        className={contentClassName
+          ? `sm:max-w-xl max-h-[90vh] overflow-y-auto ${contentClassName}`
+          : "sm:max-w-xl max-h-[90vh] overflow-y-auto"}
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <MessageCircle className="h-5 w-5 text-green-600" />

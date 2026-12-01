@@ -13,8 +13,8 @@
  *  - task types and configured completion outcomes come from the live Control Panel;
  *    completion outcomes fall back to the shared six-option constant while the
  *    configured field has no active values, and `KIT*` task types are excluded,
- *  - task reschedules use `useTasks().updateTask()`, whose canonical reminder
- *    mirror DELETEs and INSERTs one task-scoped row with `is_dismissed=false`.
+ *  - task reschedules use `useTasks().updateTask()`; the Postgres task trigger
+ *    owns the task-scoped reminder lifecycle and updates only auto-synced rows.
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -49,7 +49,7 @@ import { useCustomers } from '@/hooks/useCustomers';
 import { useLeads } from '@/hooks/useLeads';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useProfessionals } from '@/hooks/useProfessionals';
-import { useReminders, type Reminder } from '@/hooks/useReminders';
+import type { Reminder } from '@/hooks/useReminders';
 import {
   computeSnoozeUntil,
   getEffectiveReminderTriggerMs,
@@ -57,14 +57,31 @@ import {
 import { resolveReminderTarget } from '@/mobile/lib/mobileNotifications';
 import { useSystemSettings } from '@/hooks/useSystemSettings';
 import { useTasks } from '@/hooks/useTasks';
+import { useWhatsAppSettings } from '@/hooks/useWhatsAppSettings';
+import { useWhatsAppSession } from '@/hooks/useWhatsAppSession';
+import { SendWhatsAppDialog } from '@/components/whatsapp/SendWhatsAppDialog';
+import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
+import { SnoozeMenu } from '@/components/tasks/form/SnoozeMenu';
+import { isTerminalTaskStatus } from '@/lib/taskTerminal';
+import {
+  buildNativeWhatsAppUrl,
+  resolveMobileWhatsAppMode,
+  resolveTaskDirectionsUrl,
+  resolveTaskEntityReference,
+} from '@/mobile/lib/taskQuickActions';
 import { useActiveStaffOptions } from '@/hooks/useActiveStaff';
 
 import { normalizePhone10 } from '@/lib/phone';
+import { isEntityTypeMatch } from '@/lib/entityType';
 import {
   isProfessionalDesignation,
   resolveProfessionalForProfessionalLead,
   type ProfessionalLeadCandidate,
 } from '@/lib/professionalResolver';
+import {
+  buildTaskSheetContacts,
+  type TaskSheetAdditionalContactInput,
+} from '@/mobile/lib/taskSheetContacts';
 import { getRescheduleReasonSuggestions, OUTCOME_OPTIONS } from '@/constants/taskConstants';
 import type { ActivityType } from '@/constants/activityLogConstants';
 
@@ -127,21 +144,13 @@ import type {
   EntityKind,
   MobileRoute,
   PendingTaskCompletionHandoff,
+  MobileCallTarget,
   WorkFilter,
 } from '@/mobile/types/crmTypes';
 
 /* -------------------------------------------------------------------------- */
 /* Shared types                                                               */
 /* -------------------------------------------------------------------------- */
-
-/** The target a call is placed against (or logged against). */
-interface MobileCallTarget {
-  entityType: EntityKind;
-  entityId: string;
-  entityName: string;
-  phone: string;
-  taskId?: string | null;
-}
 
 /** Everything a task card needs to know about the person it belongs to. */
 interface TaskEntityInfo {
@@ -156,9 +165,25 @@ interface TaskEntityInfo {
   plusCode: string | null;
   /** The specific role shown on the entity badge ("Architect", "Homeowner"…). */
   role: string;
+  whatsappOptOut: boolean;
+  whatsappOptOutKnown: boolean;
 }
 
 type OptionLabelFn = (moduleName: string, fieldName: string, value: string) => string;
+
+function getWhatsAppOptOutState(value: unknown): {
+  whatsappOptOut: boolean;
+  whatsappOptOutKnown: boolean;
+} {
+  if (!value || typeof value !== 'object') {
+    return { whatsappOptOut: false, whatsappOptOutKnown: false };
+  }
+  const flag = (value as { whatsapp_opt_out?: unknown }).whatsapp_opt_out;
+  return {
+    whatsappOptOut: flag === true,
+    whatsappOptOutKnown: typeof flag === 'boolean',
+  };
+}
 
 const TASK_STATUS_COMPLETED = 'Completed';
 const TASK_STATUS_CANCELLED = 'Cancelled';
@@ -263,6 +288,26 @@ function resolveLeadProfessional(
 }
 
 /**
+ * Normalized name used to compare two people for a possible merge.
+ */
+function normalizedContactName(value: string | null | undefined): string {
+  return (value ?? '').trim().toLocaleLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * True when both values resolve to the same normalized 10-digit phone.
+ */
+function isSamePhone(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  const leftKey = normalizePhone10(left ?? '');
+  const rightKey = normalizePhone10(right ?? '');
+  if (!leftKey || !rightKey) return false;
+  return leftKey === rightKey;
+}
+
+/**
  * The role shown on an entity badge. A lead that is not a professional is a
  * homeowner; a professional is labelled with their professional type.
  */
@@ -302,10 +347,40 @@ function resolveTaskEntity(
   professionalCandidates: ProfessionalLeadCandidate[],
   getOptionLabel: OptionLabelFn,
 ): TaskEntityInfo {
-  // A task that points at a lead is a lead task even when the joined lead
-  // snapshot is missing — the snapshot is only a convenience.
-  if (task.lead_id) {
-    const liveLead = leads.get(task.lead_id) ?? null;
+  const reference = resolveTaskEntityReference(task);
+  if (!reference) {
+    return {
+      entityType: 'lead',
+      entityId: '',
+      name: 'Unassigned Task',
+      phone: '',
+      phone10: null,
+      location: null,
+      plusCode: null,
+      role: 'Follow-up',
+      whatsappOptOut: false,
+      whatsappOptOutKnown: false,
+    };
+  }
+
+  if (reference.entityType === 'customer') {
+    const customer = customers.get(reference.entityId) ?? null;
+    const phone = customer?.phone ?? task.customer?.phone ?? '';
+    return {
+      entityType: 'customer',
+      entityId: reference.entityId,
+      name: customer?.name || task.customer?.full_name || 'Customer',
+      phone,
+      phone10: normalizePhone10(phone),
+      location: customer?.address ?? task.customer?.address ?? null,
+      plusCode: customer?.site_plus_code ?? null,
+      role: customer?.profession?.trim() || customer?.customer_type?.trim() || 'Customer',
+      ...getWhatsAppOptOutState(customer),
+    };
+  }
+
+  if (reference.entityType === 'lead') {
+    const liveLead = leads.get(reference.entityId) ?? null;
     const designation = liveLead?.designation ?? task.lead?.designation ?? '';
     const phone = liveLead?.phone ?? task.lead?.phone ?? '';
     const professional = resolveLeadProfessional(
@@ -314,61 +389,38 @@ function resolveTaskEntity(
       professionalCandidates,
       professionals,
     );
-
+    const linkedLeadSnapshot = task.lead as
+      | (NonNullable<CrmTask['lead']> & { site_plus_code?: string | null })
+      | null
+      | undefined;
     return {
       entityType: 'lead',
-      entityId: task.lead_id,
+      entityId: reference.entityId,
       name: liveLead?.name || task.lead?.full_name || 'Lead',
       phone,
       phone10: normalizePhone10(phone),
-      location: liveLead?.site_location ?? task.lead?.site_location ?? null,
-      plusCode: liveLead?.site_plus_code ?? null,
+      location: liveLead?.site_location ?? linkedLeadSnapshot?.site_location ?? null,
+      plusCode: liveLead?.site_plus_code ?? linkedLeadSnapshot?.site_plus_code ?? null,
       role: roleForLead(designation, professional, getOptionLabel),
+      ...getWhatsAppOptOutState(liveLead ?? task.lead),
     };
   }
 
-  if (task.customer_id) {
-    const customer = customers.get(task.customer_id) ?? null;
-    const phone = customer?.phone ?? '';
-    return {
-      entityType: 'customer',
-      entityId: task.customer_id,
-      name: customer?.name || 'Customer',
-      phone,
-      phone10: normalizePhone10(phone),
-      location: customer?.address ?? null,
-      plusCode: customer?.site_plus_code ?? null,
-      role: customer?.profession?.trim() || customer?.customer_type?.trim() || 'Customer',
-    };
-  }
-
-  if (task.professional_id) {
-    const professional = professionals.get(task.professional_id) ?? null;
-    const phone = professional?.phone ?? '';
-    const type = professional?.professional_type ?? '';
-    return {
-      entityType: 'professional',
-      entityId: task.professional_id,
-      name: professional?.name || 'Professional',
-      phone,
-      phone10: normalizePhone10(phone),
-      location: professional?.address ?? null,
-      plusCode: professional?.site_plus_code ?? null,
-      role: type
-        ? getOptionLabel('professionals', 'professional_type', type) || type
-        : 'Professional',
-    };
-  }
-
+  const professional = professionals.get(reference.entityId) ?? null;
+  const phone = professional?.phone ?? task.professional?.phone ?? '';
+  const type = professional?.professional_type ?? task.professional?.professional_type ?? '';
   return {
-    entityType: 'lead',
-    entityId: task.lead_id ?? '',
-    name: 'Unassigned Task',
-    phone: '',
-    phone10: null,
-    location: null,
-    plusCode: null,
-    role: 'Follow-up',
+    entityType: 'professional',
+    entityId: reference.entityId,
+    name: professional?.name || task.professional?.full_name || 'Professional',
+    phone,
+    phone10: normalizePhone10(phone),
+    location: professional?.address ?? task.professional?.office_location ?? null,
+    plusCode: professional?.site_plus_code ?? null,
+    role: type
+      ? getOptionLabel('professionals', 'professional_type', type) || type
+      : 'Professional',
+    ...getWhatsAppOptOutState(professional),
   };
 }
 
@@ -798,8 +850,8 @@ export const TodayPage: React.FC<{
 
   const scopedTasks = useMemo(
     () => filterTasksByScope(mobileTasks, scope, {
-      user_id: user?.id,
       id: profile?.id ?? user?.id,
+      user_id: user?.id,
       full_name: profile?.full_name,
       email: profile?.email || user?.email,
     }),
@@ -1263,8 +1315,8 @@ export const WorkPage: React.FC<{
 
   const scopedTasks = useMemo(
     () => filterTasksByScope(mobileTasks, scope, {
-      user_id: user?.id,
       id: profile?.id ?? user?.id,
+      user_id: user?.id,
       full_name: profile?.full_name,
       email: profile?.email || user?.email,
     }),
@@ -1461,12 +1513,14 @@ export const TaskDetailSheet: React.FC<{
   onBeginCall?: (target: MobileCallTarget) => void;
   onTaskClosed?: (taskId: string) => void;
 }> = ({ open, taskId, onClose, onNavigate, onOpenCallOutcome, onOpenCompletionSheet, onBeginCall, onTaskClosed }) => {
-  const { tasks, updateTask, createNextRecurringInstance } = useTasks();
+  const { tasks, updateTask, createNextRecurringInstance, snoozeTask } = useTasks();
+  const {
+    settings: whatsappSettings,
+    slotStatus: whatsappSlotStatus,
+    isGatewayOnline,
+  } = useWhatsAppSettings();
+  const { sessionsBySlot } = useWhatsAppSession();
   const { defaultRemindersEnabled } = useSystemSettings();
-  const { dismissReminder, reminders } = useReminders(
-    taskId ? 'task' : undefined,
-    taskId ?? undefined,
-  );
   const { profile, user } = useAuth();
   const { hasPermission } = usePermissions();
   const { logActivity } = useLogActivity();
@@ -1474,12 +1528,24 @@ export const TaskDetailSheet: React.FC<{
   const { toast } = useToast();
   const control = useControlPanelView();
   const resolveEntity = useTaskEntityResolver(control.getOptionLabel);
+  const { leads: taskSheetLeads } = useLeads();
+  const { customers: taskSheetCustomers } = useCustomers();
+  const { professionals: taskSheetProfessionals } = useProfessionals();
 
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [rescheduleReason, setRescheduleReason] = useState('');
   const [busy, setBusy] = useState(false);
   /** The last failure of a sheet action — shown inline, the sheet stays open. */
   const [actionError, setActionError] = useState<string | null>(null);
+  const [waDialogOpen, setWaDialogOpen] = useState(false);
+  /**
+   * `lead_professionals` rows for the lead the sheet is open on. A professional
+   * linked to the lead is a contact of the task even when the lead row never
+   * saved them as an additional contact.
+   */
+  const [leadProfessionalLinks, setLeadProfessionalLinks] = useState<
+    Array<{ professional_id: string; is_primary_contact: boolean }>
+  >([]);
   /** Writing a task needs `tasks.edit` — a read-only role gets no CTAs. */
   const canEditTasks = hasPermission('tasks.edit');
 
@@ -1505,9 +1571,345 @@ export const TaskDetailSheet: React.FC<{
     setActionError(null);
   }, [open, task]);
 
+  useEffect(() => {
+    setWaDialogOpen(false);
+  }, [open, taskId]);
+
+  /**
+   * The lead whose professional links the sheet needs. The same resolver the
+   * sheet body uses decides it, so the junction query always targets the lead
+   * whose contacts are on screen.
+   */
+  const taskSheetTargetLeadId = useMemo(() => {
+    if (!open || !task) return null;
+    const resolved = resolveEntity(task);
+    if (resolved.entityType === 'lead' && resolved.entityId) return resolved.entityId;
+    return liveTask?.lead_id ?? null;
+  }, [open, task, resolveEntity, liveTask?.lead_id]);
+
+  /**
+   * Loads the `lead_professionals` junction rows for the open lead.
+   *
+   * The hook is unconditional — the sheet body returns early when it is
+   * closed, so the query has to live above that guard.
+   */
+  useEffect(() => {
+    if (!open || !taskSheetTargetLeadId) {
+      setLeadProfessionalLinks([]);
+      return;
+    }
+
+    // The links of the previously opened lead must not leak into the new one
+    // while the query is still in flight.
+    setLeadProfessionalLinks((current) => (current.length === 0 ? current : []));
+
+    let cancelled = false;
+    void (async () => {
+      const { data, error } = await supabase
+        .from('lead_professionals')
+        .select('professional_id, is_primary_contact')
+        .eq('lead_id', taskSheetTargetLeadId);
+      if (cancelled) return;
+      if (error) {
+        console.warn('[task sheet] failed to load lead professional links', error);
+        setLeadProfessionalLinks([]);
+        return;
+      }
+      const rows = (data ?? []) as Array<{
+        professional_id?: string | null;
+        is_primary_contact?: boolean | null;
+      }>;
+      setLeadProfessionalLinks(
+        rows
+          .filter((row) => Boolean(row.professional_id))
+          .map((row) => ({
+            professional_id: String(row.professional_id),
+            is_primary_contact: row.is_primary_contact === true,
+          })),
+      );
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, taskSheetTargetLeadId]);
+
   if (!open || !task) return null;
 
   const entity = resolveEntity(task);
+  const taskSheetProfessionalById = new Map<string, LiveProfessional>(
+    taskSheetProfessionals.map((professional) => [professional.id, professional]),
+  );
+  const taskSheetProfessionalCandidates: ProfessionalLeadCandidate[] =
+    taskSheetProfessionals.map((professional) => ({
+      id: professional.id,
+      phone: professional.phone,
+      alternate_phone: professional.alternate_phone,
+      status: professional.status,
+    }));
+  const taskSheetAdditionalContacts: TaskSheetAdditionalContactInput[] = [];
+  let primaryAlternatePhone: string | null = null;
+
+  /**
+   * The Control Panel label of a professional type — the raw column value is a
+   * code, the badge has to show the human-readable role.
+   */
+  const formatProfRole = (raw?: string | null) =>
+    raw ? control.getOptionLabel('professionals', 'professional_type', raw) || raw : 'Professional';
+
+  /**
+   * Adds a professional as a contact of the task. The professional record is
+   * the canonical source for the name and the badge role.
+   */
+  const pushLinkedProfessional = (
+    professional: LiveProfessional,
+    options: { id?: string; isPrimaryContact?: boolean } = {},
+  ) => {
+    taskSheetAdditionalContacts.push({
+      id: options.id ?? `linked-professional-${professional.id}`,
+      name: professional.name,
+      phone: professional.phone,
+      alternate_phone: professional.alternate_phone,
+      designation: formatProfRole(professional.professional_type),
+      professional_id: professional.id,
+      is_primary_contact: options.isPrimaryContact ?? false,
+      linkedProfessional: {
+        id: professional.id,
+        name: professional.name,
+        professional_type: formatProfRole(professional.professional_type),
+        phone: professional.phone,
+        alternate_phone: professional.alternate_phone,
+      },
+    });
+  };
+
+  if (entity.entityId && entity.entityType === 'lead') {
+    const liveLead = taskSheetLeads.find((lead) => lead.id === entity.entityId) ?? null;
+    const mobileLead = liveLead ? toMobileLead(liveLead) : null;
+    primaryAlternatePhone = mobileLead?.alternate_phone ?? null;
+    mobileLead?.additional_contacts.forEach((contact) => {
+      const linkedProfessional = contact.professional_id
+        ? taskSheetProfessionalById.get(contact.professional_id) ?? null
+        : null;
+      taskSheetAdditionalContacts.push({
+        id: contact.id,
+        name: contact.name,
+        phone: contact.phone,
+        alternate_phone: contact.alternate_phone,
+        relation: contact.relation,
+        designation: contact.designation,
+        professional_id: contact.professional_id,
+        is_primary_contact: contact.is_primary_contact,
+        is_professional: contact.is_professional,
+        linkedProfessional: linkedProfessional
+          ? {
+              id: linkedProfessional.id,
+              name: linkedProfessional.name,
+              professional_type: formatProfRole(linkedProfessional.professional_type),
+              phone: linkedProfessional.phone,
+              alternate_phone: linkedProfessional.alternate_phone,
+            }
+          : null,
+      });
+    });
+
+    const linkedLeadProfessional = resolveLeadProfessional(
+      liveLead?.designation ?? task.lead?.designation,
+      liveLead?.phone ?? task.lead?.phone,
+      taskSheetProfessionalCandidates,
+      taskSheetProfessionalById,
+    );
+    // The lead may be the professional. When both the lead row and the
+    // professional row describe the same person, the primary row already shows
+    // them — a second card with the same name and phone is a duplicate, not
+    // another contact.
+    const linkedLeadProfessionalIsPrimaryEntity =
+      Boolean(linkedLeadProfessional) && linkedLeadProfessional!.id === entity.entityId;
+    const linkedLeadProfessionalDuplicatesPrimary =
+      Boolean(linkedLeadProfessional) &&
+      normalizedContactName(linkedLeadProfessional!.name) ===
+        normalizedContactName(entity.name) &&
+      isSamePhone(linkedLeadProfessional!.phone, entity.phone);
+    if (
+      linkedLeadProfessional &&
+      !linkedLeadProfessionalIsPrimaryEntity &&
+      !linkedLeadProfessionalDuplicatesPrimary &&
+      !taskSheetAdditionalContacts.some(
+        (contact) => contact.professional_id === linkedLeadProfessional.id,
+      )
+    ) {
+      pushLinkedProfessional(linkedLeadProfessional, {
+        id: `linked-professional-${linkedLeadProfessional.id}`,
+      });
+    }
+  } else if (entity.entityId && entity.entityType === 'customer') {
+    const liveCustomer =
+      taskSheetCustomers.find((customer) => customer.id === entity.entityId) ?? null;
+    const mobileCustomer = liveCustomer ? toMobileCustomer(liveCustomer) : null;
+    primaryAlternatePhone = mobileCustomer?.alternate_phone ?? null;
+    mobileCustomer?.additional_contacts.forEach((contact) => {
+      const linkedProfessional = contact.professional_id
+        ? taskSheetProfessionalById.get(contact.professional_id) ?? null
+        : null;
+      taskSheetAdditionalContacts.push({
+        id: contact.id,
+        name: contact.name,
+        phone: contact.phone,
+        alternate_phone: contact.alternate_phone,
+        relation: contact.relation,
+        designation: contact.designation,
+        professional_id: contact.professional_id,
+        is_primary_contact: contact.is_primary_contact,
+        is_professional: contact.is_professional,
+        linkedProfessional: linkedProfessional
+          ? {
+              id: linkedProfessional.id,
+              name: linkedProfessional.name,
+              professional_type: formatProfRole(linkedProfessional.professional_type),
+              phone: linkedProfessional.phone,
+              alternate_phone: linkedProfessional.alternate_phone,
+            }
+          : null,
+      });
+    });
+  } else if (entity.entityId && entity.entityType === 'professional') {
+    const liveProfessional = taskSheetProfessionalById.get(entity.entityId) ?? null;
+    const mobileProfessional = liveProfessional ? toMobileProfessional(liveProfessional) : null;
+    primaryAlternatePhone = mobileProfessional?.alternate_phone ?? null;
+  }
+
+  // A task can point at a professional directly. That professional is a contact
+  // of the task even when the lead never saved them as an additional contact.
+  if (
+    isEntityTypeMatch(task.related_entity_type, 'professional') &&
+    task.related_entity_id &&
+    !(entity.entityType === 'professional' && entity.entityId === task.related_entity_id)
+  ) {
+    const dualLinkedProfessional = taskSheetProfessionalById.get(task.related_entity_id);
+    if (dualLinkedProfessional) {
+      pushLinkedProfessional(dualLinkedProfessional, {
+        id: `task-professional-${dualLinkedProfessional.id}`,
+      });
+    }
+  }
+
+  // Every professional linked to the lead through `lead_professionals`. The
+  // junction row is the link — the lead row does not have to repeat it as an
+  // additional contact.
+  leadProfessionalLinks.forEach((link) => {
+    if (entity.entityType === 'professional' && entity.entityId === link.professional_id) return;
+    if (
+      taskSheetAdditionalContacts.some(
+        (contact) => contact.professional_id === link.professional_id,
+      )
+    ) {
+      return;
+    }
+    const professional = taskSheetProfessionalById.get(link.professional_id);
+    if (!professional) return;
+    pushLinkedProfessional(professional, {
+      id: `lead-professional-${professional.id}`,
+      isPrimaryContact: link.is_primary_contact === true,
+    });
+  });
+
+  const taskSheetContacts = buildTaskSheetContacts({
+    taskId: task.id,
+    primaryEntity: {
+      entityType: entity.entityType,
+      entityId: entity.entityId,
+      name: entity.name,
+      role: entity.role,
+      phone: entity.phone,
+      alternatePhone: primaryAlternatePhone,
+    },
+    additionalContacts: taskSheetAdditionalContacts,
+  });
+  const directionsUrl = resolveTaskDirectionsUrl({
+    primaryEntity: {
+      site_plus_code: entity.plusCode,
+      plus_code: entity.plusCode,
+      site_location: entity.location,
+      address: entity.location,
+    },
+    linkedLead: liveTask?.lead
+      ? {
+          site_plus_code: liveTask.lead.site_plus_code ?? null,
+          site_location: liveTask.lead.site_location ?? null,
+        }
+      : null,
+  });
+  const mainSession = sessionsBySlot.main;
+  const personalSession = sessionsBySlot.personal;
+  const mainSlotCanSend = whatsappSlotStatus?.slots?.main?.can_send === true;
+  const personalSlotCanSend = whatsappSlotStatus?.slots?.personal?.can_send === true;
+  const canUseMainWhatsAppSlot = Boolean(
+    mainSlotCanSend && mainSession?.status === 'connected' && mainSession.paused !== true,
+  );
+  const canUsePersonalWhatsAppSlot = Boolean(
+    personalSlotCanSend && personalSession?.status === 'connected' && personalSession.paused !== true,
+  );
+  const hasUsableWhatsAppSlot = canUseMainWhatsAppSlot || canUsePersonalWhatsAppSlot;
+  const isWhatsAppSafetyPaused =
+    mainSession?.status === 'paused_safety' ||
+    personalSession?.status === 'paused_safety' ||
+    whatsappSlotStatus?.slots?.main?.status === 'paused_safety' ||
+    whatsappSlotStatus?.slots?.personal?.status === 'paused_safety';
+  const callTarget: MobileCallTarget = {
+    entityType: entity.entityType,
+    entityId: entity.entityId,
+    entityName: entity.name,
+    phone: entity.phone,
+    taskId: task.id,
+  };
+  const handleMobileCall = () => {
+    if (!entity.phone10) return;
+    if (onBeginCall) {
+      onBeginCall(callTarget);
+    } else {
+      onOpenCallOutcome(callTarget);
+    }
+  };
+  const handleMobileWhatsApp = () => {
+    if (!entity.phone10) return;
+    const mode = resolveMobileWhatsAppMode({
+      phone: entity.phone,
+      optedOut: entity.whatsappOptOut,
+      optedOutKnown: entity.whatsappOptOutKnown,
+      moduleEnabled: whatsappSettings?.module_enabled === true,
+      killSwitch: whatsappSettings?.kill_switch === true,
+      isGatewayOnline,
+      isSafetyPaused: isWhatsAppSafetyPaused,
+      hasUsableConnectedSlot: hasUsableWhatsAppSlot,
+    });
+
+    if (mode === 'crm_dialog') {
+      setWaDialogOpen(true);
+      return;
+    }
+    if (mode === 'native_fallback') {
+      const nativeUrl = buildNativeWhatsAppUrl(entity.phone);
+      if (nativeUrl) {
+        const opened = window.open(nativeUrl, '_blank', 'noopener,noreferrer');
+        if (!opened) window.location.assign(nativeUrl);
+      }
+      return;
+    }
+    if (mode === 'opt_out_unknown') {
+      toast({
+        title: 'WhatsApp opt-out status cannot be verified',
+        description: 'This contact cannot be messaged until its opt-out status is available.',
+        variant: 'destructive',
+      });
+      return;
+    }
+    if (mode === 'opted_out') {
+      toast({
+        title: 'This contact has opted out of WhatsApp messages.',
+        variant: 'destructive',
+      });
+    }
+  };
   const urgency = getTaskUrgency(task);
   const typeLabel = taskTypeLabel(task.task_type, control.typeLabelMap);
   const staffName = requireSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null);
@@ -1516,8 +1918,6 @@ export const TaskDetailSheet: React.FC<{
   const taskActionDeps: TaskActionDeps = {
     updateTask,
     createNextRecurringInstance,
-    dismissReminder,
-    reminders,
     onError: (message: string) => setActionError(message),
   };
 
@@ -1577,9 +1977,10 @@ export const TaskDetailSheet: React.FC<{
     setActionError(null);
     setBusy(true);
     try {
-      const updates: Partial<TaskInsert> & { completed_at?: string | null } = {
+      const updates: Partial<TaskInsert> & { completed_at?: string | null; snoozed_until?: string | null } = {
         due_date: dateStr,
         due_time: timeStr,
+        snoozed_until: null,
         reminder: reminderOn,
         reschedule_reason: rescheduleReason.trim(),
         reschedule_count: (liveTask.reschedule_count ?? 0) + 1,
@@ -1603,8 +2004,7 @@ export const TaskDetailSheet: React.FC<{
         return;
       }
 
-      // useTasks.updateTask owns the canonical task-scoped reminder mirror:
-      // it DELETEs old rows and INSERTs one new row with is_dismissed=false.
+      // The Postgres task trigger owns the task-scoped reminder lifecycle.
       await updateTask(task.id, updates);
       await recordReschedule(liveTask.due_date ?? null, dateStr);
       onClose();
@@ -1673,6 +2073,7 @@ export const TaskDetailSheet: React.FC<{
   };
 
   return (
+    <>
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50">
       <div
         role="dialog"
@@ -1760,29 +2161,154 @@ export const TaskDetailSheet: React.FC<{
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (!entity.entityId) return;
-            onNavigate({
-              name: 'entity_profile',
-              entityType: entity.entityType,
-              entityId: entity.entityId,
-            });
-          }}
-          className="w-full min-h-[54px] px-3.5 rounded-[12px] border border-[#E2E8F0] bg-white flex items-center justify-between gap-2"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <EntityBadge kind={entity.entityType} subLabel={entity.role} />
-            <div className="text-left min-w-0">
-              <div className="text-sm font-bold text-[#1A1A2E] truncate">{entity.name}</div>
-              <div className="font-utility text-xs text-[#47464C]">
-                {formatPhoneDisplay(entity.phone)}
+        <div className="grid grid-cols-4 gap-2" aria-label="Task quick actions">
+          <a
+            href={entity.phone10 ? buildTelUrl(entity.phone10) : undefined}
+            aria-disabled={!entity.phone10}
+            tabIndex={entity.phone10 ? 0 : -1}
+            onClick={(event) => {
+              if (!entity.phone10) {
+                event.preventDefault();
+                return;
+              }
+              handleMobileCall();
+            }}
+            className={entity.phone10
+              ? "min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#EEF2F6] text-[#1A1A2E] flex flex-col items-center justify-center gap-0.5 hover:bg-[#E2E8F0] active:scale-[0.98] transition-transform"
+              : "min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#F3F4F6] text-[#8A8A94] flex flex-col items-center justify-center gap-0.5 cursor-not-allowed"}
+          >
+            <Phone className="w-4 h-4 shrink-0" />
+            <span className="font-utility text-[11px] font-semibold whitespace-nowrap">Call</span>
+          </a>
+
+          <button
+            type="button"
+            disabled={!entity.phone10}
+            onClick={handleMobileWhatsApp}
+            className="min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#ECFDF5] text-[#059669] flex flex-col items-center justify-center gap-0.5 hover:bg-[#D1FAE5] active:scale-[0.98] transition-transform disabled:opacity-45 disabled:cursor-not-allowed"
+            aria-label="Open WhatsApp"
+          >
+            <MessageCircle className="w-4 h-4 shrink-0" />
+            <span className="font-utility text-[11px] font-semibold whitespace-nowrap">WA</span>
+          </button>
+
+          <a
+            href={directionsUrl ?? undefined}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Open Maps"
+            aria-disabled={!directionsUrl}
+            tabIndex={directionsUrl ? 0 : -1}
+            onClick={(event) => {
+              if (!directionsUrl) event.preventDefault();
+            }}
+            className={directionsUrl
+              ? "min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#F8F9FA] border border-[#E2E8F0] text-[#1A1A2E] flex flex-col items-center justify-center gap-0.5 hover:bg-[#EEF2F6] active:scale-[0.98] transition-transform"
+              : "min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#F8F9FA] border border-[#E2E8F0] text-[#8A8A94] flex flex-col items-center justify-center gap-0.5 cursor-not-allowed"}
+          >
+            <Navigation className="w-4 h-4 shrink-0" />
+            <span className="font-utility text-[11px] font-semibold whitespace-nowrap">Maps</span>
+          </a>
+
+          <SnoozeMenu
+            variant="button"
+            triggerLayout="stacked"
+            triggerClassName="w-full min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#1A1A2E] text-white flex flex-col items-center justify-center gap-0.5 hover:bg-[#2E3148] active:scale-[0.98] transition-transform"
+            contentClassName="z-[200]"
+            disabled={!canEditTasks || busy || isTerminalTaskStatus(liveTask?.status)}
+            onSnooze={async (hours, options) => {
+              if (!liveTask) return;
+              setBusy(true);
+              setActionError(null);
+              try {
+                await snoozeTask(liveTask.id, hours, options);
+                onClose();
+              } catch (error) {
+                setActionError(
+                  error instanceof Error
+                    ? error.message
+                    : 'The task could not be snoozed. Please try again.',
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />
+
+        </div>
+
+        {taskSheetContacts.length > 0 ? (
+          <section className="w-full overflow-hidden rounded-[12px] border border-[#E2E8F0] bg-white">
+            {taskSheetContacts.length > 1 ? (
+              <div className="px-3.5 pt-3">
+                <h3 className="font-utility text-xs font-bold uppercase tracking-wider text-[#47464C]">
+                  Contacts ({taskSheetContacts.length})
+                </h3>
               </div>
+            ) : null}
+            <div className="divide-y divide-[#F1F5F9]">
+              {taskSheetContacts.map((person) => (
+                <div key={person.key} className="px-3.5 py-3">
+                  {person.profileTarget ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onNavigate({
+                          name: 'entity_profile',
+                          entityType: person.profileTarget!.entityType,
+                          entityId: person.profileTarget!.entityId,
+                        })
+                      }
+                      className="w-full min-w-0 min-h-[44px] flex items-center gap-2 text-left"
+                    >
+                      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
+                        <span
+                          className={
+                            person.isPrimary
+                              ? 'text-base font-bold text-[#1A1A2E] leading-snug break-words'
+                              : 'text-[15px] font-bold text-[#1A1A2E] leading-snug break-words'
+                          }
+                        >
+                          {person.name}
+                        </span>
+                        <EntityBadge kind={person.badgeKind} subLabel={person.role} />
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
+                    </button>
+                  ) : (
+                    <div className="w-full min-w-0 min-h-[44px] flex items-center gap-2">
+                      <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
+                        <span className="text-[15px] font-bold text-[#1A1A2E] leading-snug break-words">
+                          {person.name}
+                        </span>
+                        <EntityBadge kind={person.badgeKind} subLabel={person.role} />
+                      </div>
+                    </div>
+                  )}
+                  {person.phones.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1.5">
+                      {person.phones.map((phone) => (
+                        <MobilePhoneLink
+                          key={`${person.key}:phone:${phone}`}
+                          phone={phone}
+                          target={person.callTargetBase}
+                          onBeginCall={onBeginCall}
+                          onOpenCallOutcome={onOpenCallOutcome}
+                          displayText={formatPhoneDisplay(phone)}
+                          className="inline-flex min-h-[44px] items-center py-1 font-utility text-[13px] font-semibold text-[#1A1A2E] underline decoration-[#C9A84C] underline-offset-2 active:opacity-70"
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="inline-flex min-h-[44px] items-center text-xs text-[#8A8A94]">
+                      No phone number
+                    </span>
+                  )}
+                </div>
+              ))}
             </div>
-          </div>
-          <ChevronRight className="w-5 h-5 text-[#47464C] shrink-0" />
-        </button>
+          </section>
+        ) : null}
 
         {rescheduleOpen && (
           <div className="p-3.5 rounded-[12px] bg-[#F8F9FA] border border-[#E2E8F0] space-y-3">
@@ -1908,6 +2434,26 @@ export const TaskDetailSheet: React.FC<{
         </div>
       </div>
     </div>
+      {waDialogOpen && entity.whatsappOptOutKnown && !entity.whatsappOptOut ? (
+        <SendWhatsAppDialog
+          open={waDialogOpen}
+          onOpenChange={setWaDialogOpen}
+          recipientName={entity.name}
+          recipientPhone={entity.phone}
+          leadId={entity.entityType === 'lead' ? entity.entityId : undefined}
+          customerId={entity.entityType === 'customer' ? entity.entityId : undefined}
+          professionalId={entity.entityType === 'professional' ? entity.entityId : undefined}
+          sitePlusCode={entity.plusCode ?? undefined}
+          siteLocation={entity.location ?? undefined}
+          firmName={whatsappSettings?.showroom_name ?? undefined}
+          assignedTo={task.assigned_to}
+          contentClassName="z-[200]"
+          overlayClassName="z-[199]"
+          relatedEntityType={entity.entityType}
+          relatedEntityId={entity.entityId}
+        />
+      ) : null}
+    </>
   );
 };
 
@@ -1921,13 +2467,14 @@ export const CallOutcomeSheet: React.FC<{
   openedAfterCall: boolean;
   target: MobileCallTarget | null;
   onDismiss: () => void;
+  onBeginCall?: (target: MobileCallTarget) => void;
   onTaskClosed?: (taskId: string) => void;
   onLeadLifecycleAction?: (
     action: 'convert' | 'lost',
     leadId: string,
     handoff: PendingTaskCompletionHandoff,
   ) => void;
-}> = ({ open, mode = 'call', openedAfterCall, target, onDismiss, onTaskClosed, onLeadLifecycleAction }) => {
+}> = ({ open, mode = 'call', openedAfterCall, target, onDismiss, onBeginCall, onTaskClosed, onLeadLifecycleAction }) => {
   const { leads } = useLeads();
   const { tasks, updateTask, createNextRecurringInstance, addTask } = useTasks();
   const { options: activeStaffOptions } = useActiveStaffOptions();
@@ -1937,11 +2484,6 @@ export const CallOutcomeSheet: React.FC<{
   const staffName = requireSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null);
   const { hasPermission } = usePermissions();
   const control = useControlPanelView();
-
-  const { dismissReminder, reminders } = useReminders(
-    target?.taskId ? 'task' : undefined,
-    target?.taskId ?? undefined,
-  );
 
   /** Writing a task needs `tasks.edit` — a read-only role never writes one. */
   const canEditTasks = hasPermission('tasks.edit');
@@ -2283,8 +2825,8 @@ export const CallOutcomeSheet: React.FC<{
         steps.add('task_update');
       }
 
-      // 2 — complete or cancel the task through the shared helper, so a
-      //     recurring task rolls forward and the task's alarm is dismissed.
+      // 2 — complete or cancel the task through the shared helper. The
+      //     Postgres task trigger dismisses linked reminders transactionally.
       if (
         target.taskId &&
         canEditTasks &&
@@ -2296,8 +2838,6 @@ export const CallOutcomeSheet: React.FC<{
         const actionDeps: TaskActionDeps = {
           updateTask,
           createNextRecurringInstance,
-          dismissReminder,
-          reminders,
           onError: (message: string) => {
             actionOutcome.error = message;
           },
@@ -2500,9 +3040,17 @@ export const CallOutcomeSheet: React.FC<{
               {mode === 'complete' ? 'Complete Task' : 'Log Call Outcome'}
             </h2>
             <div className="font-utility text-xs text-[#47464C] truncate">{target.entityName}</div>
-            <div className="font-utility text-xs text-[#47464C]">
-              {target.phone ? formatPhoneDisplay(target.phone) : 'No phone number'}
-            </div>
+            <MobilePhoneLink
+              phone={target.phone}
+              target={{
+                entityType: target.entityType,
+                entityId: target.entityId,
+                entityName: target.entityName,
+                taskId: target.taskId,
+              }}
+              onBeginCall={onBeginCall}
+              className="font-utility text-xs text-[#47464C]"
+            />
           </div>
           <button
             type="button"

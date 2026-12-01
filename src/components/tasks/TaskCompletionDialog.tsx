@@ -462,7 +462,7 @@ export function TaskCompletionDialog({
         task_id: taskId,
         event_type: eventType,
         user_id: user?.id || null,
-        user_name: user?.email?.split("@")[0] || "System",
+        user_name: profile?.full_name?.trim() || "System",
         metadata,
         notes: null,
       });
@@ -479,7 +479,7 @@ export function TaskCompletionDialog({
         activity_type: "task_outcome_recorded",
         activity_category: "task",
         user_id: user?.id || null,
-        user_name: profile?.full_name || user?.email?.split("@")[0] || "System",
+        user_name: profile?.full_name?.trim() || "System",
         title,
         metadata: metadata as any,
         is_manual: false,
@@ -561,6 +561,7 @@ export function TaskCompletionDialog({
         await updateTask(task.id, {
           due_date: nextDueDate,
           due_time: nextTime || null,
+          snoozed_until: null,
           reschedule_count: (task.reschedule_count ?? 0) + 1,
           reschedule_reason: rescheduleReason.trim(),
           reminder: reminderOffsetHours !== "",
@@ -668,7 +669,7 @@ export function TaskCompletionDialog({
                 activity_type: "task_created",
                 activity_category: "task",
                 user_id: user?.id || null,
-                user_name: profile?.full_name || user?.email?.split("@")[0] || "System",
+                user_name: profile?.full_name?.trim() || "System",
                 title: `Follow-up Task Created: ${newTask.title}`,
                 metadata: {
                   task_id: newTask.id,

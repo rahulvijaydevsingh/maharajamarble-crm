@@ -116,13 +116,24 @@ export function matchesReminderScope(
 }
 
 /**
- * Escapes a value for use inside a PostgREST `or=(...)` filter.
+ * Escapes SQL LIKE metacharacters so an assignee alias is matched literally.
  *
- * Backslashes and double quotes are the only characters that can terminate or
- * escape the quoted value; everything else is passed through untouched.
+ * Postgres treats backslash as the LIKE escape character; escaping it first
+ * preserves literal backslashes while the following replacements neutralise
+ * the wildcard meaning of percent and underscore.
  */
-function escapePostgrestOrValue(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+export function escapeSqlLikePattern(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+}
+
+/**
+ * Escapes a literal ILIKE value inside a quoted PostgREST logical filter.
+ *
+ * The SQL LIKE escapes are applied first; backslashes are then doubled for
+ * PostgREST's quoted-value grammar, and double quotes are escaped last.
+ */
+export function escapePostgrestIlikeOrValue(value: string): string {
+  return escapeSqlLikePattern(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
 /**
@@ -172,7 +183,7 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
       if (assigneeScope.rawList.length === 0) return query;
 
       const orFilter = assigneeScope.rawList
-        .map((value) => `assigned_to.ilike."${escapePostgrestOrValue(value)}"`)
+        .map((value) => `assigned_to.ilike."${escapePostgrestIlikeOrValue(value)}"`)
         .join(",");
       if (!orFilter) return query;
 

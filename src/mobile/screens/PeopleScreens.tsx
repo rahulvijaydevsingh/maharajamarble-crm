@@ -78,6 +78,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 
 import { SecureAttachmentUploader } from '@/components/customers/SecureAttachmentUploader';
 import { EntityProfileTaskCard } from '@/mobile/components/EntityProfileTaskCard';
+import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
 import { resolveEntityProfileTab } from '@/mobile/lib/entityProfileTaskRouting';
 
 import { supabase } from '@/integrations/supabase/client';
@@ -118,6 +119,7 @@ import type {
   CrmTask,
   EntityKind,
   EntityProfileTab,
+  MobileCallTarget,
   MobileRoute,
   PeopleFilter,
 } from '@/mobile/types/crmTypes';
@@ -135,13 +137,7 @@ import type {
 const PEOPLE_LIST_WINDOW_CHUNK = 40;
 
 /** The call-outcome target the shell hands to this screen. */
-interface CallOutcomeTargetPayload {
-  entityType: EntityKind;
-  entityId: string;
-  entityName: string;
-  phone: string;
-  taskId?: string | null;
-}
+type CallOutcomeTargetPayload = MobileCallTarget;
 
 interface UnifiedPersonItem {
   key: string;
@@ -486,9 +482,6 @@ export const PeoplePage: React.FC<{
                   {person.subtitle ? (
                     <p className="text-xs font-medium text-[#47464C] leading-snug">{person.subtitle}</p>
                   ) : null}
-                  <div className="font-utility text-xs font-semibold text-[#1A1A2E]">
-                    {formatPhoneDisplay(person.phone)}
-                  </div>
                   {person.location ? (
                     <div className="flex items-start gap-1 text-xs text-[#47464C]">
                       <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -498,6 +491,19 @@ export const PeoplePage: React.FC<{
                 </div>
                 <ChevronRight className="w-5 h-5 text-[#47464C] shrink-0 mt-1" />
               </button>
+
+              <MobilePhoneLink
+                phone={person.phone}
+                target={{
+                  entityType: person.entityType,
+                  entityId: person.entityId,
+                  entityName: person.fullName,
+                }}
+                onBeginCall={onBeginCall}
+                onOpenCallOutcome={onOpenCallOutcome}
+                displayText={formatPhoneDisplay(person.phone)}
+                className="inline-flex min-h-[24px] items-center font-utility text-xs font-semibold text-[#1A1A2E] underline decoration-[#C9A84C] underline-offset-2 active:opacity-70"
+              />
 
               <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#F1F5F9]">
                 {normalizePhone10(person.phone) ? (
@@ -1307,10 +1313,13 @@ export const EntityProfilePage: React.FC<{
                 <>
                   <DetailRow label="Designation" value={humanizeToken(lead.designation) || '—'} />
                   <DetailRow label="Firm" value={lead.firm_name || '—'} />
-                  <DetailRow label="Phone" value={formatPhoneDisplay(lead.phone)} />
+                  <DetailRow
+                    label="Phone"
+                    value={<MobilePhoneLink phone={lead.phone} target={{ entityType: 'lead', entityId: lead.id, entityName: lead.full_name }} onBeginCall={onBeginCall} onOpenCallOutcome={onOpenCallOutcome} />}
+                  />
                   <DetailRow
                     label="Alternate phone"
-                    value={lead.alternate_phone ? formatPhoneDisplay(lead.alternate_phone) : '—'}
+                    value={<MobilePhoneLink phone={lead.alternate_phone} target={{ entityType: 'lead', entityId: lead.id, entityName: lead.full_name }} onBeginCall={onBeginCall} onOpenCallOutcome={onOpenCallOutcome} />}
                   />
                   <DetailRow label="Email" value={lead.email || '—'} />
                   <DetailRow label="Site location" value={lead.site_location || '—'} />
@@ -1350,12 +1359,13 @@ export const EntityProfilePage: React.FC<{
                 <>
                   <DetailRow label="Status" value={humanizeToken(customer.customer_status) || '—'} />
                   <DetailRow label="Firm" value={customer.firm_name || '—'} />
-                  <DetailRow label="Phone" value={formatPhoneDisplay(customer.phone)} />
+                  <DetailRow
+                    label="Phone"
+                    value={<MobilePhoneLink phone={customer.phone} target={{ entityType: 'customer', entityId: customer.id, entityName: customer.full_name }} onBeginCall={onBeginCall} onOpenCallOutcome={onOpenCallOutcome} />}
+                  />
                   <DetailRow
                     label="Alternate phone"
-                    value={
-                      customer.alternate_phone ? formatPhoneDisplay(customer.alternate_phone) : '—'
-                    }
+                    value={<MobilePhoneLink phone={customer.alternate_phone} target={{ entityType: 'customer', entityId: customer.id, entityName: customer.full_name }} onBeginCall={onBeginCall} onOpenCallOutcome={onOpenCallOutcome} />}
                   />
                   <DetailRow label="Email" value={customer.email || '—'} />
                   <DetailRow label="Address" value={customer.address || '—'} />
@@ -1386,14 +1396,13 @@ export const EntityProfilePage: React.FC<{
                 <>
                   <DetailRow label="Professional type" value={humanizeToken(professional.professional_type) || '—'} />
                   <DetailRow label="Firm" value={professional.firm_name || '—'} />
-                  <DetailRow label="Phone" value={formatPhoneDisplay(professional.phone)} />
+                  <DetailRow
+                    label="Phone"
+                    value={<MobilePhoneLink phone={professional.phone} target={{ entityType: 'professional', entityId: professional.id, entityName: professional.full_name }} onBeginCall={onBeginCall} onOpenCallOutcome={onOpenCallOutcome} />}
+                  />
                   <DetailRow
                     label="Alternate phone"
-                    value={
-                      professional.alternate_phone
-                        ? formatPhoneDisplay(professional.alternate_phone)
-                        : '—'
-                    }
+                    value={<MobilePhoneLink phone={professional.alternate_phone} target={{ entityType: 'professional', entityId: professional.id, entityName: professional.full_name }} onBeginCall={onBeginCall} onOpenCallOutcome={onOpenCallOutcome} />}
                   />
                   <DetailRow label="Email" value={professional.email || '—'} />
                   <DetailRow label="Office location" value={professional.office_location || '—'} />
@@ -1456,18 +1465,18 @@ export const EntityProfilePage: React.FC<{
                       <div className="text-sm font-semibold text-[#1A1A2E] truncate">
                         {contact.name}
                       </div>
-                      <div className="text-xs text-[#47464C]">
-                        {contact.relation || contact.designation || 'Site Contact'} ·{' '}
-                        {formatPhoneDisplay(contact.phone)}
+                      <div className="flex flex-wrap items-center gap-1 text-xs text-[#47464C]">
+                        <span>{contact.relation || contact.designation || 'Site Contact'}</span>
+                        <span aria-hidden="true">·</span>
+                        <MobilePhoneLink
+                          phone={contact.phone}
+                          target={{ entityType, entityId, entityName: contact.name }}
+                          onBeginCall={onBeginCall}
+                          onOpenCallOutcome={onOpenCallOutcome}
+                          displayText={formatPhoneDisplay(contact.phone)}
+                        />
                       </div>
                     </div>
-                    <a
-                      href={buildTelUrl(contact.phone)}
-                      aria-label={`Call ${contact.name}`}
-                      className="min-h-[44px] min-w-[44px] rounded-[10px] bg-[#EEF2F6] text-[#1A1A2E] flex items-center justify-center shrink-0"
-                    >
-                      <Phone className="w-4 h-4" />
-                    </a>
                   </div>
                 ))}
               </section>
@@ -1480,33 +1489,43 @@ export const EntityProfilePage: React.FC<{
                   Linked Professional
                 </h2>
                 {linkedProfessionalForLead ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onNavigate({
-                        name: 'entity_profile',
+                  <div className="w-full min-h-[44px] p-3 rounded-[10px] bg-[#F8F9FA] border border-[#E2E8F0] flex items-center justify-between gap-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onNavigate({
+                          name: 'entity_profile',
+                          entityType: 'professional',
+                          entityId: linkedProfessionalForLead.id,
+                        })
+                      }
+                      className="min-w-0 flex-1 text-left flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="text-sm font-bold text-[#1A1A2E] truncate">
+                          {linkedProfessionalForLead.full_name}
+                        </div>
+                        <div className="text-xs text-[#47464C] truncate">
+                          {humanizeToken(linkedProfessionalForLead.professional_type)}
+                          {linkedProfessionalForLead.firm_name
+                            ? ` · ${linkedProfessionalForLead.firm_name}`
+                            : ''}
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
+                    </button>
+                    <MobilePhoneLink
+                      phone={linkedProfessionalForLead.phone}
+                      target={{
                         entityType: 'professional',
                         entityId: linkedProfessionalForLead.id,
-                      })
-                    }
-                    className="w-full min-h-[44px] p-3 rounded-[10px] bg-[#F8F9FA] border border-[#E2E8F0] text-left flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="text-sm font-bold text-[#1A1A2E] truncate">
-                        {linkedProfessionalForLead.full_name}
-                      </div>
-                      <div className="text-xs text-[#47464C] truncate">
-                        {humanizeToken(linkedProfessionalForLead.professional_type)}
-                        {linkedProfessionalForLead.firm_name
-                          ? ` · ${linkedProfessionalForLead.firm_name}`
-                          : ''}
-                      </div>
-                      <div className="font-utility text-[11px] text-[#47464C]">
-                        {formatPhoneDisplay(linkedProfessionalForLead.phone)}
-                      </div>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
-                  </button>
+                        entityName: linkedProfessionalForLead.full_name,
+                      }}
+                      onBeginCall={onBeginCall}
+                      onOpenCallOutcome={onOpenCallOutcome}
+                      displayText={formatPhoneDisplay(linkedProfessionalForLead.phone)}
+                    />
+                  </div>
                 ) : (
                   <p className="text-xs text-[#47464C]">
                     No professional is linked to this lead yet.
