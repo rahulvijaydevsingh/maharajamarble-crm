@@ -479,7 +479,7 @@ export function TaskCompletionDialog({
         activity_type: "task_outcome_recorded",
         activity_category: "task",
         user_id: user?.id || null,
-        user_name: profile?.full_name || profile?.full_name?.trim() || "System",
+        user_name: profile?.full_name?.trim() || "System",
         title,
         metadata: metadata as any,
         is_manual: false,
@@ -669,7 +669,7 @@ export function TaskCompletionDialog({
                 activity_type: "task_created",
                 activity_category: "task",
                 user_id: user?.id || null,
-                user_name: profile?.full_name || profile?.full_name?.trim() || "System",
+                user_name: profile?.full_name?.trim() || "System",
                 title: `Follow-up Task Created: ${newTask.title}`,
                 metadata: {
                   task_id: newTask.id,

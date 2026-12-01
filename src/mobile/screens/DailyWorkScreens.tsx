@@ -1585,7 +1585,7 @@ export const TaskDetailSheet: React.FC<{
       optedOutKnown: entity.whatsappOptOutKnown,
       moduleEnabled: whatsappSettings?.module_enabled === true,
       killSwitch: whatsappSettings?.kill_switch === true,
-      isGatewayOnline: isGatewayOnline || hasUsableWhatsAppSlot,
+      isGatewayOnline,
       isSafetyPaused: isWhatsAppSafetyPaused,
       hasUsableConnectedSlot: hasUsableWhatsAppSlot,
     });
@@ -1684,7 +1684,7 @@ export const TaskDetailSheet: React.FC<{
     setActionError(null);
     setBusy(true);
     try {
-      const updates: Partial<TaskInsert> & { completed_at?: string | null } = {
+      const updates: Partial<TaskInsert> & { completed_at?: string | null; snoozed_until?: string | null } = {
         due_date: dateStr,
         due_time: timeStr,
         snoozed_until: null,
@@ -1943,34 +1943,37 @@ export const TaskDetailSheet: React.FC<{
 
         </div>
 
-        <div className="w-full min-h-[54px] px-3.5 rounded-[12px] border border-[#E2E8F0] bg-white flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              if (!entity.entityId) return;
-              onNavigate({
-                name: 'entity_profile',
+        <div className="w-full min-h-[54px] px-3.5 py-2.5 rounded-[12px] border border-[#E2E8F0] bg-white flex items-center gap-2.5">
+          <EntityBadge kind={entity.entityType} subLabel={entity.role} />
+          <div className="min-w-0 flex-1 flex flex-col items-start gap-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (!entity.entityId) return;
+                onNavigate({
+                  name: 'entity_profile',
+                  entityType: entity.entityType,
+                  entityId: entity.entityId,
+                });
+              }}
+              className="w-full min-w-0 min-h-[44px] flex items-center justify-between gap-2 text-left"
+            >
+              <span className="text-sm font-bold text-[#1A1A2E] truncate">{entity.name}</span>
+              <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
+            </button>
+            <MobilePhoneLink
+              phone={entity.phone}
+              target={{
                 entityType: entity.entityType,
                 entityId: entity.entityId,
-              });
-            }}
-            className="min-w-0 flex items-center gap-2.5 text-left"
-          >
-            <EntityBadge kind={entity.entityType} subLabel={entity.role} />
-            <span className="text-sm font-bold text-[#1A1A2E] truncate">{entity.name}</span>
-            <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
-          </button>
-          <MobilePhoneLink
-            phone={entity.phone}
-            target={{
-              entityType: entity.entityType,
-              entityId: entity.entityId,
-              entityName: entity.name,
-              taskId: task.id,
-            }}
-            onBeginCall={onBeginCall}
-            onOpenCallOutcome={onOpenCallOutcome}
-          />
+                entityName: entity.name,
+                taskId: task.id,
+              }}
+              onBeginCall={onBeginCall}
+              onOpenCallOutcome={onOpenCallOutcome}
+              className="inline-flex items-center gap-1 min-h-[44px] font-utility text-xs font-semibold text-[#1A1A2E] underline decoration-[#C9A84C] underline-offset-2 active:opacity-70"
+            />
+          </div>
         </div>
 
         {rescheduleOpen && (
