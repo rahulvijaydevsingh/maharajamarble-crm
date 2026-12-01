@@ -222,7 +222,7 @@ export function buildTaskSheetContacts({
     ]);
     const callTargetEntityType = profileTarget?.entityType ?? primaryEntity.entityType;
     const callTargetEntityId = profileTarget?.entityId ?? entityId;
-    const callTargetName = profileTarget ? name : name;
+    const callTargetName = name;
     const fallbackKey = [
       normalizedName(name),
       [...phoneKeys(phones)].sort().join(','),
