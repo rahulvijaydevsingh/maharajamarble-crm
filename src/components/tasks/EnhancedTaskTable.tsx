@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
-import { parseCalendarDateLocal } from "@/lib/dateRange";
-import type { FilterConfig } from "@/hooks/useSavedFilters";
-import { evaluateSavedFilter } from "@/lib/savedFilterEvaluation";
+import { formatDateOnlyLocal, parseCalendarDateLocal } from "@/lib/dateRange";
+import { buildDynamicFilterOptions } from "@/lib/filterOptions";
+import { buildAssigneeFilterOptions, UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
+import { evaluateSavedFilter, normalizeSavedFilterConfig } from "@/lib/savedFilterEvaluation";
 import {
   Table,
   TableBody,
@@ -89,7 +90,6 @@ import { cn } from "@/lib/utils";
 import { useNavigate } from "react-router-dom";
 import { useTasks, Task } from "@/hooks/useTasks";
 import { calculateTaskStatus } from "@/lib/taskStatusService";
-import { isWithinDateRange } from "@/lib/dateRange";
 import { isActiveBoardTask, isLostLeadTask, isRecycleBinTask } from "@/lib/taskPartition";
 import { TASK_STATUSES } from "@/constants/taskConstants";
 import { useLeads, Lead } from "@/hooks/useLeads";
@@ -106,7 +106,7 @@ import { ColumnManagerDialog } from "@/components/shared/ColumnManagerDialog";
 import { PhoneLink } from "@/components/shared/PhoneLink";
 import { PlusCodeLink } from "@/components/shared/PlusCodeLink";
 import { useTaskDetailModal } from "@/contexts/TaskDetailModalContext";
-import { evaluateRules, AdvancedRule } from "@/lib/filterRuleEngine";
+import { AdvancedRule } from "@/lib/filterRuleEngine";
 import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 
 // Priority styles
@@ -558,9 +558,6 @@ export function EnhancedTaskTable({
   const [filterDialogOpen, setFilterDialogOpen] = useState(false);
   const [manageFiltersDialogOpen, setManageFiltersDialogOpen] = useState(false);
   const [editingFilter, setEditingFilter] = useState<SavedFilter | null>(null);
-  const [filterName, setFilterName] = useState("");
-  const [isDefaultFilter, setIsDefaultFilter] = useState(false);
-  const [isSharedFilter, setIsSharedFilter] = useState(false);
 
   // Transform tasks to include computed status
   const transformedTasks = useMemo(() => {
@@ -573,77 +570,72 @@ export function EnhancedTaskTable({
     return mapped.filter(isActiveBoardTask);
   }, [tasks, boardMode]);
 
-  // Get unique values for filters
-  const uniqueTypes = useMemo(() => {
-    const canonical = getFieldOptions('tasks', 'type');
-    const canonicalValues = canonical.map(o => o.value);
-    const extra = transformedTasks.map(t => t.type).filter(type => type && !canonicalValues.includes(type));
-    return [...canonicalValues, ...new Set(extra)];
-  }, [transformedTasks, getFieldOptions]);
-
-  const uniquePriorities = useMemo(() => {
-    const canonical = getFieldOptions('tasks', 'priority');
-    const canonicalValues = canonical.map(o => o.value);
-    const extra = transformedTasks.map(t => t.priority).filter(priority => priority && !canonicalValues.includes(priority));
-    return [...canonicalValues, ...new Set(extra)];
-  }, [transformedTasks, getFieldOptions]);
-  const uniqueStatuses = useMemo(() => {
-    const observedStatuses = transformedTasks.map((task) => task.computedStatus);
-    return [...TASK_STATUSES, ...new Set(observedStatuses.filter((status) => !TASK_STATUSES.includes(status)))];
-  }, [transformedTasks]);
+  // Preserve raw observations for saved-filter dialogs; derive merged options for inline controls.
+  const uniqueTypes = useMemo(
+    () => Array.from(new Set(transformedTasks.map((task) => task.type ?? ""))),
+    [transformedTasks],
+  );
+  const uniquePriorities = useMemo(
+    () => Array.from(new Set(transformedTasks.map((task) => task.priority ?? ""))),
+    [transformedTasks],
+  );
+  const uniqueStatuses = useMemo(
+    () => Array.from(new Set(transformedTasks.map((task) => task.computedStatus ?? ""))),
+    [transformedTasks],
+  );
   const uniqueLeadStatuses = useMemo(
-    () => [...new Set(
-      transformedTasks
-        .map(task => task.lead?.status)
-        .filter((s): s is string => Boolean(s))
-    )],
-    [transformedTasks]
+    () => Array.from(new Set(transformedTasks.map((task) => task.lead?.status ?? ""))),
+    [transformedTasks],
+  );
+  const inlineUniqueTypes = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("tasks", "type"), uniqueTypes, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueTypes],
+  );
+  const inlineUniquePriorities = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("tasks", "priority"), uniquePriorities, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniquePriorities],
+  );
+  const inlineUniqueStatuses = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("tasks", "status"), uniqueStatuses, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueStatuses],
+  );
+  const inlineUniqueLeadStatuses = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("leads", "status"), uniqueLeadStatuses, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueLeadStatuses],
   );
 
-  // Build staff-based assignee filter: resolve all assigned_to values to staff profiles
-  const resolveAssignedToStaff = useMemo(() => {
-    // Create a lookup: any possible assigned_to value → staff name (canonical key)
-    const lookup = new Map<string, string>();
-    for (const s of staffMembers) {
-      // Match by email
-      if (s.email) lookup.set(s.email.toLowerCase(), s.name || s.email);
-      // Match by name
-      if (s.name) lookup.set(s.name.toLowerCase(), s.name || s.email);
-      // Match by "Role - Name" format (what getStaffDisplayName produces)
-      const displayName = getStaffDisplayName(s.name || s.email, staffMembers);
-      if (displayName) lookup.set(displayName.toLowerCase(), s.name || s.email);
+  // Canonical staff-name options resolve email/UUID aliases in the shared evaluator.
+  const uniqueAssignees = useMemo(() => {
+    const options = buildAssigneeFilterOptions(transformedTasks, staffMembers).map((option) => ({
+      ...option,
+      label: option.value === UNASSIGNED_FILTER_VALUE
+        ? option.label
+        : getStaffDisplayName(option.value, staffMembers) || option.label,
+    }));
+    if (!options.some((option) => option.value === UNASSIGNED_FILTER_VALUE)) {
+      options.push({ value: UNASSIGNED_FILTER_VALUE, label: "Unassigned" });
     }
-    return lookup;
-  }, [staffMembers]);
-
-  // Build clean assignee options from profiles that have tasks assigned
-  const { uniqueAssignees, assigneeDisplayMap } = useMemo(() => {
-    // Collect which staff emails appear in tasks
-    const assignedStaffEmails = new Set<string>();
-    for (const task of transformedTasks) {
-      const key = resolveAssignedToStaff.get(task.assigned_to.toLowerCase());
-      if (key) assignedStaffEmails.add(key);
-    }
-    // Build options from staffMembers that have tasks
-    const displayMap = new Map<string, string>(); // email → display name
-    const options: { value: string; label: string }[] = [];
-    for (const s of staffMembers) {
-      const canonicalKey = s.name || s.email;
-      if (assignedStaffEmails.has(s.email || s.name) || assignedStaffEmails.has(s.name)) {
-        const label = getStaffDisplayName(s.name || s.email, staffMembers);
-        displayMap.set(canonicalKey, label);
-        options.push({ value: s.name || s.email, label });
-      }
-    }
-    options.sort((a, b) => a.label.localeCompare(b.label));
-    return { uniqueAssignees: options, assigneeDisplayMap: displayMap };
-  }, [transformedTasks, staffMembers, resolveAssignedToStaff]);
+    return options;
+  }, [transformedTasks, staffMembers]);
 
   // Filter and sort tasks
   const matchesTaskSavedFilter = (task: (typeof transformedTasks)[number], config: Partial<FilterConfig>, respectRelatedTo = true) => {
     if (respectRelatedTo && relatedToFilter && task.lead_id !== relatedToFilter && task.related_entity_id !== relatedToFilter) return false;
     return evaluateSavedFilter(
-      { ...task, status: task.computedStatus || task.calculatedStatus || task.status, lead_status: task.lead?.status ?? null } as Record<string, any>,
+      {
+        ...task,
+        status: task.computedStatus || task.calculatedStatus || task.status,
+        lead_status: task.lead?.status ?? null,
+        is_overdue: (task.computedStatus || task.calculatedStatus) === "Overdue",
+        lead_id: Boolean(task.lead_id),
+        deal_ready: Boolean(task.deal_ready),
+        has_subtasks: (task.subtasks_count ?? 0) > 0,
+        subtasks_status: (task.subtasks_count ?? 0) > 0 && (task.subtasks_completed ?? 0) >= (task.subtasks_count ?? 0)
+          ? "all_complete"
+          : (task.subtasks_completed ?? 0) > 0
+            ? "partial"
+            : "none_complete",
+      } as Record<string, any>,
       config,
       "tasks",
       { staffMembers },
@@ -654,7 +646,14 @@ export function EnhancedTaskTable({
     const liveConfig: Partial<FilterConfig> = {
       statusFilter: selectedStatuses, priorityFilter: selectedPriorities, sourceFilter: selectedTypes,
       assignedToFilter: selectedAssignees, leadStatusFilter: selectedLeadStatuses,
-      dueDateRange: { from: dueDateRange.from?.toISOString() ?? null, to: dueDateRange.to?.toISOString() ?? null }, createdDateRange: { from: createdDateRange.from?.toISOString() ?? null, to: createdDateRange.to?.toISOString() ?? null },
+      dueDateRange: {
+        from: dueDateRange.from ? formatDateOnlyLocal(dueDateRange.from) : null,
+        to: dueDateRange.to ? formatDateOnlyLocal(dueDateRange.to) : null,
+      },
+      createdDateRange: {
+        from: createdDateRange.from ? formatDateOnlyLocal(createdDateRange.from) : null,
+        to: createdDateRange.to ? formatDateOnlyLocal(createdDateRange.to) : null,
+      },
       advancedRules: activeAdvancedRules,
     };
     let result = transformedTasks.filter((task) => {
@@ -689,8 +688,20 @@ export function EnhancedTaskTable({
       selectedAssignees, selectedStatuses, selectedLeadStatuses, dueDateRange, createdDateRange,
       sortField, sortDirection, relatedToFilter, activeAdvancedRules, staffMembers]);
 
+  const savedFilterCounts = useMemo(
+    () => new Map(
+      savedFilters.map((filter) => [
+        filter.id,
+        transformedTasks.filter((task) =>
+          matchesTaskSavedFilter(task, normalizeSavedFilterConfig(filter.filter_config, "tasks"), false),
+        ).length,
+      ]),
+    ),
+    [savedFilters, transformedTasks, staffMembers],
+  );
+
   const getFilterCount = (filter: SavedFilter): number =>
-    transformedTasks.filter((task) => matchesTaskSavedFilter(task, filter.filter_config, false)).length;
+    savedFilterCounts.get(filter.id) ?? 0;
 
 
   const handleSort = (field: SortField) => {
@@ -864,7 +875,8 @@ export function EnhancedTaskTable({
 
   // Apply saved filter - map sourceFilter to types for tasks
   const applyFilter = (filter: SavedFilter) => {
-    const config = filter.filter_config;
+    const config = normalizeSavedFilterConfig(filter.filter_config, "tasks");
+    setRelatedToFilter(null);
     setSelectedLeadStatuses(config.leadStatusFilter || []);
     setDueDateRange({ from: config.dueDateRange?.from ? parseCalendarDateLocal(config.dueDateRange.from) ?? undefined : undefined, to: config.dueDateRange?.to ? parseCalendarDateLocal(config.dueDateRange.to) ?? undefined : undefined });
     setCreatedDateRange({ from: config.createdDateRange?.from ? parseCalendarDateLocal(config.createdDateRange.from) ?? undefined : undefined, to: config.createdDateRange?.to ? parseCalendarDateLocal(config.createdDateRange.to) ?? undefined : undefined });
@@ -889,34 +901,6 @@ export function EnhancedTaskTable({
     // `relatedToFilter` is counted by `hasActiveFilters`, so leaving it set
     // kept the "Clear Filters" button disabled and the list still narrowed.
     setRelatedToFilter(null);
-  };
-
-  const handleSaveFilter = async () => {
-    if (!filterName.trim()) return;
-    
-    // Map task filters to existing FilterConfig structure
-    const config: FilterConfig = {
-      sourceFilter: selectedTypes, // Using sourceFilter for task types
-      priorityFilter: selectedPriorities,
-      assignedToFilter: selectedAssignees,
-      statusFilter: selectedStatuses,
-      materialsFilter: [],
-      createdDateRange: { from: null, to: null },
-      lastFollowUpRange: { from: null, to: null },
-      nextFollowUpRange: { from: null, to: null },
-    };
-    
-    await addFilter({
-      name: filterName,
-      filter_config: config,
-      is_default: isDefaultFilter,
-      is_shared: isSharedFilter,
-    });
-    setFilterDialogOpen(false);
-    setFilterName("");
-    setIsDefaultFilter(false);
-    setIsSharedFilter(false);
-    toast({ title: "Filter saved" });
   };
 
   const exportToExcel = () => {
@@ -972,7 +956,7 @@ export function EnhancedTaskTable({
               {columnLabel}
             </SortableHeader>
             <MultiSelectFilter
-              options={uniqueTypes}
+              options={inlineUniqueTypes}
               selectedValues={selectedTypes}
               onSelectionChange={setSelectedTypes}
               placeholder="All"
@@ -987,7 +971,7 @@ export function EnhancedTaskTable({
               {columnLabel}
             </SortableHeader>
             <MultiSelectFilter
-              options={uniquePriorities}
+              options={inlineUniquePriorities}
               selectedValues={selectedPriorities}
               onSelectionChange={setSelectedPriorities}
               placeholder="All"
@@ -1014,7 +998,7 @@ export function EnhancedTaskTable({
           <div className="flex items-center gap-1">
             {columnLabel}
             <MultiSelectFilter
-              options={uniqueLeadStatuses}
+              options={inlineUniqueLeadStatuses}
               selectedValues={selectedLeadStatuses}
               onSelectionChange={setSelectedLeadStatuses}
               placeholder="Lead Status"
@@ -1045,7 +1029,7 @@ export function EnhancedTaskTable({
               {columnLabel}
             </SortableHeader>
             <MultiSelectFilter
-              options={uniqueStatuses}
+              options={inlineUniqueStatuses}
               selectedValues={selectedStatuses}
               onSelectionChange={setSelectedStatuses}
               placeholder="All"
@@ -1429,24 +1413,37 @@ export function EnhancedTaskTable({
       )}
       
       {/* Saved Filter Quick Access */}
-      <div className="flex flex-wrap gap-2 items-center">
-        {savedFilters.map(filter => (
-          <Button
-            key={filter.id}
-            variant={activeFilterId === filter.id ? "default" : "outline"}
-            size="sm"
-            onClick={() => applyFilter(filter)}
-            className="text-xs"
-          >
-            {getFilterCount(filter)} {filter.name}
-          </Button>
-        ))}
+      <div className="flex items-center gap-2 mb-4 overflow-x-auto pb-2 scrollbar-none">
+        {savedFilters.map((filter) => {
+          const count = getFilterCount(filter);
+          const isActive = activeFilterId === filter.id;
+          return (
+            <Button
+              key={filter.id}
+              variant={isActive ? "default" : "outline"}
+              size="sm"
+              onClick={() => applyFilter(filter)}
+              className="rounded-full px-4 h-8 shrink-0"
+            >
+              {filter.name}
+              <Badge
+                variant="secondary"
+                className={cn(
+                  "ml-2 h-5 min-w-[20px] px-1 justify-center rounded-full text-[10px] border-none font-medium",
+                  isActive ? "bg-primary-foreground/20 text-primary-foreground" : "bg-background/50 text-muted-foreground",
+                )}
+              >
+                {count}
+              </Badge>
+            </Button>
+          );
+        })}
         {activeFilterId && (
-          <Button variant="ghost" size="sm" onClick={clearFilters} className="text-xs text-red-600">
+          <Button variant="ghost" size="sm" onClick={clearFilters} className="text-xs text-red-600 shrink-0">
             <X className="mr-1 h-3 w-3" /> Clear Filter
           </Button>
         )}
-        <div className="ml-auto flex gap-2">
+        <div className="ml-auto flex gap-2 shrink-0">
           <Button 
             variant="outline" 
             size="sm" 
@@ -1690,7 +1687,7 @@ export function EnhancedTaskTable({
                       <SelectValue placeholder="Select priority" />
                     </SelectTrigger>
                     <SelectContent className="z-[200]">
-                      {uniquePriorities.map(priority => (
+                      {inlineUniquePriorities.map(priority => (
                         <SelectItem key={priority} value={priority}>
                           {getOptionLabel('tasks', 'priority', priority)}
                         </SelectItem>
@@ -1708,7 +1705,7 @@ export function EnhancedTaskTable({
                       <SelectValue placeholder="Select task type" />
                     </SelectTrigger>
                     <SelectContent className="z-[200]">
-                      {uniqueTypes.map(type => (
+                      {inlineUniqueTypes.map(type => (
                         <SelectItem key={type} value={type}>
                           {getOptionLabel('tasks', 'type', type)}
                         </SelectItem>
@@ -1790,7 +1787,7 @@ export function EnhancedTaskTable({
         onUpdate={updateFilter}
         editingFilter={editingFilter}
         uniqueTypes={uniqueTypes}
-        uniqueAssignedTo={uniqueAssignees.map(a => a.value)}
+        uniqueAssignedTo={uniqueAssignees}
         uniqueStatuses={uniqueStatuses}
         uniquePriorities={uniquePriorities}
         uniqueLeadStatuses={uniqueLeadStatuses}

@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useEffect } from "react";
-import { parseCalendarDateLocal } from "@/lib/dateRange";
+import { formatDateOnlyLocal, parseCalendarDateLocal } from "@/lib/dateRange";
 import type { FilterConfig } from "@/hooks/useSavedFilters";
-import { evaluateSavedFilter } from "@/lib/savedFilterEvaluation";
+import { evaluateSavedFilter, normalizeSavedFilterConfig } from "@/lib/savedFilterEvaluation";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
+import { buildDynamicFilterOptions } from "@/lib/filterOptions";
+import { buildAssigneeFilterOptions, UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Calendar } from "@/components/ui/calendar";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -43,7 +45,7 @@ import { ProfessionalManageFiltersDialog } from "./filters/ProfessionalManageFil
 import { ColumnManagerDialog } from "@/components/shared/ColumnManagerDialog";
 import { ScrollableTableContainer } from "@/components/shared/ScrollableTableContainer";
 import { PhoneLink } from "@/components/shared/PhoneLink";
-import { evaluateRules, AdvancedRule } from "@/lib/filterRuleEngine";
+import { AdvancedRule } from "@/lib/filterRuleEngine";
 import { PlusCodeLink } from "@/components/shared/PlusCodeLink";
 
 interface DateRange {
@@ -125,70 +127,64 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
   const [priorityFilter, setPriorityFilter] = useState<string[]>([]);
   const [createdDateRange, setCreatedDateRange] = useState<DateRange>({ from: undefined, to: undefined });
 
-  // Build staff-based assignee filter
-  const resolveAssignedToStaff = useMemo(() => {
-    const lookup = new Map<string, string>();
-    for (const s of staffMembers) {
-      if (s.email) lookup.set(s.email.toLowerCase(), s.email);
-      if (s.name) lookup.set(s.name.toLowerCase(), s.email || s.name);
+  const { uniqueAssignedTo, uniqueAssignedToOptions, assigneeDisplayMap } = useMemo(() => {
+    const options = buildAssigneeFilterOptions(professionals, staffMembers).map((option) => ({
+      ...option,
+      label: option.value === UNASSIGNED_FILTER_VALUE
+        ? option.label
+        : getStaffDisplayName(option.value, staffMembers) || option.label,
+    }));
+    if (!options.some((option) => option.value === UNASSIGNED_FILTER_VALUE)) {
+      options.push({ value: UNASSIGNED_FILTER_VALUE, label: "Unassigned" });
     }
-    return lookup;
-  }, [staffMembers]);
+    return {
+      uniqueAssignedTo: options.map((option) => option.value),
+      uniqueAssignedToOptions: options,
+      assigneeDisplayMap: new Map(options.map((option) => [option.value, option.label])),
+    };
+  }, [professionals, staffMembers]);
 
-  const { uniqueAssignedTo, assigneeDisplayMap } = useMemo(() => {
-    const assignedStaffKeys = new Set<string>();
-    for (const p of professionals) {
-      const key = resolveAssignedToStaff.get(p.assigned_to.toLowerCase());
-      if (key) assignedStaffKeys.add(key);
-    }
-    const displayMap = new Map<string, string>();
-    const options: string[] = [];
-    for (const s of staffMembers) {
-      const canonicalKey = s.email || s.name;
-      if (assignedStaffKeys.has(canonicalKey)) {
-        const label = getStaffDisplayName(canonicalKey, staffMembers);
-        displayMap.set(canonicalKey, label);
-        options.push(canonicalKey);
-      }
-    }
-    options.sort((a, b) => (displayMap.get(a) || a).localeCompare(displayMap.get(b) || b));
-    return { uniqueAssignedTo: options, assigneeDisplayMap: displayMap };
-  }, [professionals, staffMembers, resolveAssignedToStaff]);
-
-  const uniqueCities = useMemo(() => {
-    const canonical = getFieldOptions('professionals', 'city');
-    const canonicalValues = canonical.map(o => o.value);
-    const extra = professionals.map(p => p.city).filter((c): c is string => !!c && !canonicalValues.includes(c));
-    return [...canonicalValues, ...new Set(extra)];
-  }, [professionals, getFieldOptions]);
-
-  const uniqueStatuses = useMemo(() => {
-    const canonical = getFieldOptions('professionals', 'professional_status');
-    const canonicalValues = canonical.map(o => o.value);
-    const extra = professionals.map(p => p.status).filter(status => status && !canonicalValues.includes(status));
-    return [...canonicalValues, ...new Set(extra)];
-  }, [professionals, getFieldOptions]);
-
-  const uniqueTypes = useMemo(() => {
-    const canonical = getFieldOptions('professionals', 'professional_type');
-    const canonicalValues = canonical.map(o => o.value);
-    const extra = professionals.map(p => p.professional_type).filter(type => type && !canonicalValues.includes(type));
-    return [...canonicalValues, ...new Set(extra)];
-  }, [professionals, getFieldOptions]);
-
-  const uniquePriorities = useMemo(() => {
-    const canonical = getFieldOptions('professionals', 'priority');
-    const canonicalValues = canonical.map(o => o.value);
-    const extra = professionals.map(p => p.priority.toString()).filter(pri => pri && !canonicalValues.includes(pri));
-    return [...canonicalValues, ...new Set(extra)];
-  }, [professionals, getFieldOptions]);
-
-  const uniqueServiceCategories = useMemo(() => {
-    const canonical = getFieldOptions('professionals', 'service_category');
-    const canonicalValues = canonical.map(o => o.value);
-    const extra = professionals.map(p => p.service_category).filter((s): s is string => !!s && !canonicalValues.includes(s));
-    return [...canonicalValues, ...new Set(extra)];
-  }, [professionals, getFieldOptions]);
+  // Observed values preserve blanks for the dialogs' explicit Unspecified option.
+  const uniqueCities = useMemo(
+    () => Array.from(new Set(professionals.map((professional) => professional.city ?? ""))),
+    [professionals],
+  );
+  const uniqueStatuses = useMemo(
+    () => Array.from(new Set(professionals.map((professional) => professional.status ?? ""))),
+    [professionals],
+  );
+  const uniqueTypes = useMemo(
+    () => Array.from(new Set(professionals.map((professional) => professional.professional_type ?? ""))),
+    [professionals],
+  );
+  const uniquePriorities = useMemo(
+    () => Array.from(new Set(professionals.map((professional) => String(professional.priority ?? "")))),
+    [professionals],
+  );
+  const uniqueServiceCategories = useMemo(
+    () => Array.from(new Set(professionals.map((professional) => professional.service_category ?? ""))),
+    [professionals],
+  );
+  const inlineUniqueCities = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("professionals", "city"), uniqueCities, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueCities],
+  );
+  const inlineUniqueStatuses = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("professionals", "professional_status"), uniqueStatuses, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueStatuses],
+  );
+  const inlineUniqueTypes = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("professionals", "professional_type"), uniqueTypes, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueTypes],
+  );
+  const inlineUniquePriorities = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("professionals", "priority"), uniquePriorities, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniquePriorities],
+  );
+  const inlineUniqueServiceCategories = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("professionals", "service_category"), uniqueServiceCategories, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueServiceCategories],
+  );
 
   const matchesProfessionalSavedFilter = (professional: (typeof professionals)[number], config: Partial<FilterConfig>) =>
     evaluateSavedFilter(professional as Record<string, any>, config, "professionals", { staffMembers, getProfessionalTasks });
@@ -196,7 +192,10 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
   const filteredProfessionals = useMemo(() => {
     const liveConfig: Partial<FilterConfig> = {
       statusFilter, typeFilter, cityFilter, serviceCategoryFilter, assignedToFilter, priorityFilter,
-      createdDateRange: { from: createdDateRange.from?.toISOString() ?? null, to: createdDateRange.to?.toISOString() ?? null },
+      createdDateRange: {
+        from: createdDateRange.from ? formatDateOnlyLocal(createdDateRange.from) : null,
+        to: createdDateRange.to ? formatDateOnlyLocal(createdDateRange.to) : null,
+      },
       tasksFilter,
       advancedRules: activeAdvancedRules,
     };
@@ -351,7 +350,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
   );
 
   const applyFilter = (filter: SavedFilter) => {
-    const config = filter.filter_config;
+    const config = normalizeSavedFilterConfig(filter.filter_config, "professionals");
     setStatusFilter(config.statusFilter || []);
     setPriorityFilter(config.priorityFilter || []);
     setTypeFilter(config.typeFilter || []);
@@ -576,10 +575,20 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
     setSelectedItems(prev => checked ? [...prev, id] : prev.filter(i => i !== id));
   };
 
+  const savedFilterCounts = useMemo(
+    () => new Map(
+      savedFilters.map((filter) => [
+        filter.id,
+        professionals.filter((professional) =>
+          matchesProfessionalSavedFilter(professional, normalizeSavedFilterConfig(filter.filter_config, "professionals")),
+        ).length,
+      ]),
+    ),
+    [savedFilters, professionals, staffMembers, getProfessionalTasks],
+  );
+
   const getFilterCount = (filter: SavedFilter): number =>
-    professionals.filter((professional) =>
-      matchesProfessionalSavedFilter(professional, filter.filter_config),
-    ).length;
+    savedFilterCounts.get(filter.id) ?? 0;
 
   
 
@@ -799,14 +808,6 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
       {/* Saved Filters Quick Access */}
       {savedFilters.length > 0 && (
         <div className="flex items-center gap-2 mb-4 overflow-x-auto pb-2 scrollbar-none">
-          <Button
-            variant={!activeFilterId ? "default" : "outline"}
-            size="sm"
-            onClick={clearFilters}
-            className={cn("rounded-full px-4 h-8 shrink-0", !activeFilterId && "font-bold")}
-          >
-            All <span className="ml-1.5 opacity-70">{professionals.length}</span>
-          </Button>
           {savedFilters.map((filter) => {
             const count = getFilterCount(filter);
             const isActive = activeFilterId === filter.id;
@@ -868,7 +869,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
                     )}
                     {column.key === "status" && (
                       <MultiSelectFilter
-                        options={uniqueStatuses}
+                        options={inlineUniqueStatuses}
                         selected={statusFilter}
                         onSelectionChange={setStatusFilter}
                         placeholder="Filter by Status"
@@ -877,7 +878,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
                     )}
                     {column.key === "professionalType" && (
                       <MultiSelectFilter
-                        options={uniqueTypes}
+                        options={inlineUniqueTypes}
                         selected={typeFilter}
                         onSelectionChange={setTypeFilter}
                         placeholder="Filter by Type"
@@ -886,7 +887,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
                     )}
                     {column.key === "city" && (
                       <MultiSelectFilter
-                        options={uniqueCities}
+                        options={inlineUniqueCities}
                         selected={cityFilter}
                         onSelectionChange={setCityFilter}
                         placeholder="Filter by City"
@@ -895,7 +896,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
                     )}
                     {column.key === "serviceCategory" && (
                       <MultiSelectFilter
-                        options={uniqueServiceCategories}
+                        options={inlineUniqueServiceCategories}
                         selected={serviceCategoryFilter}
                         onSelectionChange={setServiceCategoryFilter}
                         placeholder="Filter by Service Category"
@@ -913,7 +914,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
                     )}
                     {column.key === "priority" && (
                       <MultiSelectFilter
-                        options={uniquePriorities}
+                        options={inlineUniquePriorities}
                         selected={priorityFilter}
                         onSelectionChange={setPriorityFilter}
                         placeholder="Filter by Priority"
@@ -985,7 +986,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
         onSave={addFilter} 
         onUpdate={updateFilter} 
         editingFilter={editingFilter} 
-        uniqueAssignedTo={uniqueAssignedTo} 
+        uniqueAssignedTo={uniqueAssignedToOptions} 
         uniqueCities={uniqueCities}
         uniqueStatuses={uniqueStatuses}
         uniquePriorities={uniquePriorities}
@@ -1043,7 +1044,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
               <Select value={bulkActionValue} onValueChange={setBulkActionValue}>
                 <SelectTrigger><SelectValue placeholder="Select status" /></SelectTrigger>
                 <SelectContent>
-                  {uniqueStatuses.map((key) => (
+                  {inlineUniqueStatuses.map((key) => (
                     <SelectItem key={key} value={key}>
                       {getOptionLabel('professionals', 'professional_status', key)}
                     </SelectItem>
@@ -1060,7 +1061,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
               <Select value={bulkActionValue} onValueChange={setBulkActionValue}>
                 <SelectTrigger><SelectValue placeholder="Select priority" /></SelectTrigger>
                 <SelectContent>
-                  {uniquePriorities.map((key) => (
+                  {inlineUniquePriorities.map((key) => (
                     <SelectItem key={key} value={key}>
                       {getOptionLabel('professionals', 'priority', key)}
                     </SelectItem>

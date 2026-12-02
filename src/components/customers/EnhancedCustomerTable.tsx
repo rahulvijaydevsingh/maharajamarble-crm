@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
-import { parseCalendarDateLocal } from "@/lib/dateRange";
+import { formatDateOnlyLocal, parseCalendarDateLocal } from "@/lib/dateRange";
 import type { FilterConfig } from "@/hooks/useSavedFilters";
-import { evaluateSavedFilter } from "@/lib/savedFilterEvaluation";
+import { evaluateSavedFilter, normalizeSavedFilterConfig } from "@/lib/savedFilterEvaluation";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
+import { buildDynamicFilterOptions } from "@/lib/filterOptions";
+import { buildAssigneeFilterOptions, UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
@@ -81,7 +83,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { ScrollableTableContainer } from "@/components/shared/ScrollableTableContainer";
 import { usePendingTasksByCustomer, CustomerPendingTasks } from "@/hooks/usePendingTasksByCustomer";
 import { ColumnManagerDialog } from "@/components/shared/ColumnManagerDialog";
-import { evaluateRules, AdvancedRule } from "@/lib/filterRuleEngine";
+import { AdvancedRule } from "@/lib/filterRuleEngine";
 import {
   Tooltip,
   TooltipContent,
@@ -299,35 +301,23 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
     }
   }, [searchParams, customers, setSearchParams]);
 
-  // Build staff-based assignee filter
-  const resolveAssignedToStaff = useMemo(() => {
-    const lookup = new Map<string, string>();
-    for (const s of staffMembers) {
-      if (s.email) lookup.set(s.email.toLowerCase(), s.email);
-      if (s.name) lookup.set(s.name.toLowerCase(), s.email || s.name);
+  // Canonical assignee values are safe staff names, with an explicit read-side Unassigned option.
+  const { uniqueAssignedTo, uniqueAssignedToOptions, assigneeDisplayMap } = useMemo(() => {
+    const options = buildAssigneeFilterOptions(customers, staffMembers).map((option) => ({
+      ...option,
+      label: option.value === UNASSIGNED_FILTER_VALUE
+        ? option.label
+        : getStaffDisplayName(option.value, staffMembers) || option.label,
+    }));
+    if (!options.some((option) => option.value === UNASSIGNED_FILTER_VALUE)) {
+      options.push({ value: UNASSIGNED_FILTER_VALUE, label: "Unassigned" });
     }
-    return lookup;
-  }, [staffMembers]);
-
-  const { uniqueAssignedTo, assigneeDisplayMap } = useMemo(() => {
-    const assignedStaffKeys = new Set<string>();
-    for (const c of customers) {
-      const key = resolveAssignedToStaff.get(c.assigned_to.toLowerCase());
-      if (key) assignedStaffKeys.add(key);
-    }
-    const displayMap = new Map<string, string>();
-    const options: string[] = [];
-    for (const s of staffMembers) {
-      const canonicalKey = s.email || s.name;
-      if (assignedStaffKeys.has(canonicalKey)) {
-        const label = getStaffDisplayName(canonicalKey, staffMembers);
-        displayMap.set(canonicalKey, label);
-        options.push(canonicalKey);
-      }
-    }
-    options.sort((a, b) => (displayMap.get(a) || a).localeCompare(displayMap.get(b) || b));
-    return { uniqueAssignedTo: options, assigneeDisplayMap: displayMap };
-  }, [customers, staffMembers, resolveAssignedToStaff]);
+    return {
+      uniqueAssignedTo: options.map((option) => option.value),
+      uniqueAssignedToOptions: options,
+      assigneeDisplayMap: new Map(options.map((option) => [option.value, option.label])),
+    };
+  }, [customers, staffMembers]);
 
   const uniquePendingFollowups = useMemo(() => {
     const canonical = getFieldOptions("customers", "pending_followup").map((option) => option.value);
@@ -342,19 +332,27 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
     [getOptionLabel],
   );
 
-  const uniqueStatuses = useMemo(() => {
-    const canonical = getFieldOptions('customers', 'customer_status');
-    const canonicalValues = canonical.map(o => o.value);
-    const extra = customers.map(c => c.status).filter(status => status && !canonicalValues.includes(status));
-    return [...canonicalValues, ...new Set(extra)];
-  }, [customers, getFieldOptions]);
-
-  const uniquePriorities = useMemo(() => {
-    const canonical = getFieldOptions('customers', 'priority');
-    const canonicalValues = canonical.map(o => o.value);
-    const extra = customers.map(c => c.priority.toString()).filter(pri => pri && !canonicalValues.includes(pri));
-    return [...canonicalValues, ...new Set(extra)];
-  }, [customers, getFieldOptions]);
+  // Preserve blank observations for dialog "Unspecified" choices.
+  const uniqueStatuses = useMemo(
+    () => Array.from(new Set(customers.map((customer) => customer.status ?? ""))),
+    [customers],
+  );
+  const uniquePriorities = useMemo(
+    () => Array.from(new Set(customers.map((customer) => String(customer.priority ?? "")))),
+    [customers],
+  );
+  const uniqueSources = useMemo(
+    () => Array.from(new Set(customers.map((customer) => customer.source ?? ""))),
+    [customers],
+  );
+  const inlineStatusOptions = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("customers", "customer_status"), uniqueStatuses, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueStatuses],
+  );
+  const inlinePriorityOptions = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("customers", "priority"), uniquePriorities, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniquePriorities],
+  );
   // Backward-compat: older saved filters stored the human label
   // (e.g. "Has Overdue Tasks") instead of the canonical snake_case value.
   // Normalize before evaluation so old filters still match.
@@ -378,7 +376,12 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
     const taskInfo = getCustomerTasks(customer.id);
     const pendingTasksCategory = taskInfo.overdue > 0 ? "has_overdue" : taskInfo.dueToday > 0 ? "due_today" : taskInfo.total > 0 ? "has_pending" : "no_pending";
     return evaluateSavedFilter(
-      { ...customer, pending_tasks: pendingTasksCategory, pending_tasks_count: taskInfo.total } as Record<string, any>,
+      {
+        ...customer,
+        pending_tasks: pendingTasksCategory,
+        pending_tasks_count: taskInfo.total,
+        has_notes: Boolean(customer.notes?.trim()),
+      } as Record<string, any>,
       config,
       "customers",
       { staffMembers, getCustomerTasks },
@@ -388,7 +391,10 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
   const filteredCustomers = useMemo(() => {
     const liveConfig: Partial<FilterConfig> = {
       statusFilter, priorityFilter, assignedToFilter, pendingFollowupFilter, pendingTasksFilter,
-      createdDateRange: { from: createdDateRange.from?.toISOString() ?? null, to: createdDateRange.to?.toISOString() ?? null },
+      createdDateRange: {
+        from: createdDateRange.from ? formatDateOnlyLocal(createdDateRange.from) : null,
+        to: createdDateRange.to ? formatDateOnlyLocal(createdDateRange.to) : null,
+      },
       advancedRules: normalizePendingTasksRules(activeAdvancedRules),
     };
     let result = customers.filter((customer) => {
@@ -418,8 +424,50 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
       activeAdvancedRules, staffMembers]);
 
 
+  const handleSort = (field: SortField) => {
+    if (sortField === field) {
+      if (sortDirection === "asc") setSortDirection("desc");
+      else if (sortDirection === "desc") { setSortField(null); setSortDirection(null); }
+    } else {
+      setSortField(field);
+      setSortDirection("asc");
+    }
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    await refetch();
+    setRefreshing(false);
+    toast({ title: "Data refreshed" });
+  };
+
+  const removedLegacyColumnKeys = new Set(["city", "industry", "customerType"]);
+  const safeColumns = columns.filter(
+    (column) => !removedLegacyColumnKeys.has(column.key),
+  );
+  const safeVisibleColumns = visibleColumns.filter(
+    (column) => !removedLegacyColumnKeys.has(column.key),
+  );
+
+  const handleSelectAll = (checked: boolean) => {
+    setSelectedItems(checked ? filteredCustomers.map(c => c.id) : []);
+  };
+
+  const handleSelectItem = (id: string, checked: boolean) => {
+    setSelectedItems(prev => checked ? [...prev, id] : prev.filter(i => i !== id));
+  };
+
+  const toggleColumnVisibility = (column: keyof ColumnVisibility) => {
+    setColumnVisibility(prev => ({ ...prev, [column]: !prev[column] }));
+  };
+
+  const resetColumnVisibility = useCallback(() => {
+    setColumnVisibility(DEFAULT_COLUMN_VISIBILITY);
+    toast({ title: "Column settings reset to defaults" });
+  }, [toast]);
+
   const applyFilter = (filter: SavedFilter) => {
-    const config = filter.filter_config as FilterConfig;
+    const config = normalizeSavedFilterConfig(filter.filter_config, "customers");
     setPendingTasksFilter(config.pendingTasksFilter || []);
     setCreatedDateRange({ from: config.createdDateRange?.from ? parseCalendarDateLocal(config.createdDateRange.from) ?? undefined : undefined, to: config.createdDateRange?.to ? parseCalendarDateLocal(config.createdDateRange.to) ?? undefined : undefined });
     setStatusFilter(config.statusFilter || []);
@@ -444,8 +492,20 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
     setActiveFilterId(null);
   };
 
+  const savedFilterCounts = useMemo(
+    () => new Map(
+      savedFilters.map((filter) => [
+        filter.id,
+        customers.filter((customer) =>
+          matchesCustomerSavedFilter(customer, normalizeSavedFilterConfig(filter.filter_config, "customers")),
+        ).length,
+      ]),
+    ),
+    [savedFilters, customers, getCustomerTasks, staffMembers],
+  );
+
   const getFilterCount = (filter: SavedFilter): number =>
-    customers.filter((customer) => matchesCustomerSavedFilter(customer, filter.filter_config)).length;
+    savedFilterCounts.get(filter.id) ?? 0;
 
   
 
@@ -649,7 +709,7 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
           <div className="flex items-center gap-1">
             <SortableHeader field="status">{columnLabel}</SortableHeader>
             <MultiSelectFilter
-              options={uniqueStatuses}
+              options={inlineStatusOptions}
               selected={statusFilter}
               onSelectionChange={setStatusFilter}
               placeholder="Filter by Status"
@@ -662,7 +722,7 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
           <div className="flex items-center gap-1">
             <SortableHeader field="priority">{columnLabel}</SortableHeader>
             <MultiSelectFilter
-              options={uniquePriorities}
+              options={inlinePriorityOptions}
               selected={priorityFilter}
               onSelectionChange={setPriorityFilter}
               placeholder="Filter by Priority"
@@ -884,23 +944,35 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
 
   return (
     <div className="space-y-4">
-      {/* Saved Filters Quick Access — matches Leads page styling */}
+      {/* Saved Filters Quick Access */}
       {savedFilters.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {savedFilters.map((filter) => (
-            <Button
-              key={filter.id}
-              variant={activeFilterId === filter.id ? "default" : "outline"}
-              size="sm"
-              onClick={() => applyFilter(filter)}
-              className="gap-1"
-            >
-              <span className="font-semibold">{getFilterCount(filter)}</span>
-              <span>{filter.name}</span>
-            </Button>
-          ))}
+        <div className="flex items-center gap-2 mb-4 overflow-x-auto pb-2 scrollbar-none">
+          {savedFilters.map((filter) => {
+            const count = getFilterCount(filter);
+            const isActive = activeFilterId === filter.id;
+            return (
+              <Button
+                key={filter.id}
+                variant={isActive ? "default" : "outline"}
+                size="sm"
+                onClick={() => applyFilter(filter)}
+                className="rounded-full px-4 h-8 shrink-0"
+              >
+                {filter.name}
+                <Badge
+                  variant="secondary"
+                  className={cn(
+                    "ml-2 h-5 min-w-[20px] px-1 justify-center rounded-full text-[10px] border-none font-medium",
+                    isActive ? "bg-primary-foreground/20 text-primary-foreground" : "bg-background/50 text-muted-foreground",
+                  )}
+                >
+                  {count}
+                </Badge>
+              </Button>
+            );
+          })}
           {activeFilterId && (
-            <Button variant="ghost" size="sm" onClick={clearFilters}>
+            <Button variant="ghost" size="sm" className="shrink-0" onClick={clearFilters}>
               <X className="h-4 w-4 mr-1" />
               Clear
             </Button>
@@ -1051,7 +1123,7 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
         }}
       />
 
-      <CustomerSavedFilterDialog open={filterDialogOpen} onOpenChange={setFilterDialogOpen} onSave={addFilter} onUpdate={updateFilter} editingFilter={editingFilter} uniqueAssignedTo={uniqueAssignedTo} uniqueStatuses={uniqueStatuses} uniquePriorities={uniquePriorities} uniqueSources={getFieldOptions("leads", "source").map((option) => option.value)} />
+      <CustomerSavedFilterDialog open={filterDialogOpen} onOpenChange={setFilterDialogOpen} onSave={addFilter} onUpdate={updateFilter} editingFilter={editingFilter} uniqueAssignedTo={uniqueAssignedToOptions} uniqueStatuses={uniqueStatuses} uniquePriorities={uniquePriorities} uniqueSources={uniqueSources} />
       <CustomerManageFiltersDialog open={manageFiltersDialogOpen} onOpenChange={setManageFiltersDialogOpen} filters={savedFilters} onEdit={(f) => { setEditingFilter(f); setFilterDialogOpen(true); }} onDelete={deleteFilter} getFilterCount={getFilterCount} />
       <ColumnManagerDialog
         open={columnManagerOpen}
