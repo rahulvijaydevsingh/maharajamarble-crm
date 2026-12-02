@@ -792,6 +792,17 @@ export function EnhancedTaskTable({
   const handleBulkAction = async () => {
     if (selectedTasks.length === 0) return;
 
+    // Filter sentinels are read-side only. They must never reach the assigned_to
+    // column, so reject them before any updateTask write is issued.
+    if (bulkActionValue === UNASSIGNED_FILTER_VALUE || bulkActionValue === UNSPECIFIED_FILTER_VALUE) {
+      toast({
+        title: "Invalid bulk update value",
+        description: "Filter sentinels cannot be applied to tasks. Please select a valid option.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     if (bulkActionType === "complete" && !isAdmin) {
       toast({
         title: "Bulk complete not allowed",
@@ -1728,9 +1739,13 @@ export function EnhancedTaskTable({
                       <SelectValue placeholder="Select team member" />
                     </SelectTrigger>
                     <SelectContent className="z-[200]">
-                      {uniqueAssignees.map(assignee => (
-                        <SelectItem key={assignee.value} value={assignee.value}>{assignee.label}</SelectItem>
-                      ))}
+                      {staffMembers
+                        .filter((s) => Boolean(s.name) && s.name !== UNASSIGNED_FILTER_VALUE)
+                        .map((s) => (
+                          <SelectItem key={s.id || s.email || s.name} value={s.name}>
+                            {getStaffDisplayName(s.name, staffMembers) || s.name}
+                          </SelectItem>
+                        ))}
                     </SelectContent>
                   </Select>
                 </div>

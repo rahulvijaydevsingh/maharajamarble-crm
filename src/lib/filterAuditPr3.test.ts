@@ -936,4 +936,43 @@ describe("PR #161 final-pass regression guards", () => {
       );
     }
   });
+
+  it("keeps filter sentinels out of the bulk task reassignment write path", () => {
+    const taskTable = readRepoFile("src/components/tasks/EnhancedTaskTable.tsx");
+
+    // The bulk "Assign To" dropdown is a write path. It must be fed by active
+    // staff, never by the read-side assignee filter options, which include the
+    // __unassigned__ sentinel and any unrecognized legacy assignee values.
+    const bulkDialog = blockBetween(
+      taskTable,
+      "{/* Bulk Action Dialog */}",
+      "{/* Save Filter Dialog",
+    );
+    const assignBlock = blockBetween(
+      bulkDialog,
+      'bulkActionType === "assigned_to"',
+      'bulkActionType === "reschedule"',
+    );
+
+    expect(assignBlock).not.toContain("uniqueAssignees");
+    expect(assignBlock).toContain("staffMembers");
+    expect(assignBlock).toContain("value={s.name}");
+    expect(assignBlock).not.toContain("value={UNASSIGNED_FILTER_VALUE}");
+
+    // Defence in depth: handleBulkAction must reject filter sentinels before
+    // any updateTask write, even when one is set programmatically.
+    const handler = blockBetween(
+      taskTable,
+      "const handleBulkAction = async",
+      "const openBulkActionDialog",
+    );
+    expect(handler).toContain("UNASSIGNED_FILTER_VALUE");
+    expect(handler).toContain("UNSPECIFIED_FILTER_VALUE");
+    expect(handler).toMatch(
+      /bulkActionValue === UNASSIGNED_FILTER_VALUE\s*\|\|\s*bulkActionValue === UNSPECIFIED_FILTER_VALUE/,
+    );
+    expect(handler.indexOf("UNASSIGNED_FILTER_VALUE")).toBeLessThan(
+      handler.indexOf("updateTask("),
+    );
+  });
 });
