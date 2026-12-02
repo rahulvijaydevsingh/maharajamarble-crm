@@ -301,7 +301,7 @@ export function evaluateRule(
       if (categoryToken) {
         const observedToken = taskInfo
           ? taskInfoCategoryToken(taskInfo)
-          : normalizeFilterToken(record.pending_tasks);
+          : String(record.pending_tasks ?? "").trim().toLowerCase();
         const isMatch = matchesPendingTasksCategory(taskInfo, observedToken, categoryToken);
         if (rule.operator === "not_equals") return !isMatch;
         return isMatch;
