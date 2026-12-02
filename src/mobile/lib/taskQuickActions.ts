@@ -1,5 +1,6 @@
 import { getGoogleMapsUrlFromPlusCode } from '@/lib/plusCode';
 import { normalizePhone10 } from '@/lib/phone';
+import { normalizeEntityType } from '@/lib/entityType';
 
 export type TaskEntityReferenceType = 'lead' | 'customer' | 'professional';
 
@@ -23,7 +24,9 @@ export interface TaskEntityReference {
 export function resolveTaskEntityReference(
   task: TaskEntityReferenceInput,
 ): TaskEntityReference | null {
-  const relatedType = (task.related_entity_type ?? '').trim().toLowerCase();
+  // Normalize plural/legacy related_entity_type values ("customers", "leads",
+  // "professionals") to the canonical singular form before matching.
+  const relatedType = normalizeEntityType(task.related_entity_type);
   const relatedId = task.related_entity_id ?? null;
 
   if (relatedType === 'customer' && relatedId) {
@@ -33,6 +36,7 @@ export function resolveTaskEntityReference(
     return { entityType: 'customer', entityId: task.customer_id };
   }
 
+  // Lead-primary precedence (PR #158): a lead_id always wins over the other links.
   if (task.lead_id) {
     return { entityType: 'lead', entityId: task.lead_id };
   }
