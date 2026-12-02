@@ -33,6 +33,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { format } from "date-fns";
 import { CalendarIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
+import { useToast } from "@/hooks/use-toast";
 
 interface FilterRule {
   id: string;
@@ -50,7 +52,8 @@ interface TaskSavedFilterDialogProps {
   onUpdate?: (id: string, filter: Partial<SavedFilterInsert>) => Promise<any>;
   editingFilter?: SavedFilter | null;
   uniqueTypes: string[];
-  uniqueAssignedTo: string[];
+  /** Canonical assignee options (full-name values + explicit "Unassigned"). */
+  uniqueAssignedTo: Array<{ value: string; label: string }>;
   uniqueStatuses: string[];
   uniquePriorities: string[];
   uniqueLeadStatuses: string[];
@@ -118,6 +121,7 @@ const OPERATORS = {
   ],
   date: [
     { value: "equals", label: "equals" },
+    { value: "is", label: "is" },
     { value: "before", label: "before" },
     { value: "after", label: "after" },
     { value: "between", label: "between" },
@@ -199,6 +203,9 @@ const LEAD_STATUS_OPTIONS = [
   { value: "deleted", label: "Deleted" },
 ];
 
+// Date operators that require a non-empty rule value.
+const DATE_VALUE_OPERATORS = ["equals", "is", "before", "after", "between"];
+
 export function TaskSavedFilterDialog({
   open,
   onOpenChange,
@@ -213,6 +220,7 @@ export function TaskSavedFilterDialog({
 }: TaskSavedFilterDialogProps) {
   const { staffMembers } = useActiveStaff();
   const { getFieldOptions } = useControlPanelSettings();
+  const { toast } = useToast();
   const [rules, setRules] = useState<FilterRule[]>([]);
   const [filterName, setFilterName] = useState("");
   const [isShared, setIsShared] = useState(false);
@@ -240,27 +248,23 @@ export function TaskSavedFilterDialog({
           });
         });
       } else {
-        // Legacy fallback for old filters without advancedRules
-        if (config.statusFilter?.length > 0) {
-          config.statusFilter.forEach((v) => {
-            newRules.push({ id: crypto.randomUUID(), field: "status", operator: "equals", value: v, logic: "and" });
+        // Legacy fallback for old filters without advancedRules.
+        // Multiple values in the same selector array are joined with OR.
+        const pushLegacyGroup = (field: string, values: string[] | undefined) => {
+          (values || []).forEach((v, index) => {
+            newRules.push({
+              id: crypto.randomUUID(),
+              field,
+              operator: "equals",
+              value: v,
+              logic: index < (values || []).length - 1 ? "or" : "and",
+            });
           });
-        }
-        if (config.priorityFilter?.length > 0) {
-          config.priorityFilter.forEach((v) => {
-            newRules.push({ id: crypto.randomUUID(), field: "priority", operator: "equals", value: v, logic: "and" });
-          });
-        }
-        if (config.sourceFilter?.length > 0) {
-          config.sourceFilter.forEach((v) => {
-            newRules.push({ id: crypto.randomUUID(), field: "type", operator: "equals", value: v, logic: "and" });
-          });
-        }
-        if (config.assignedToFilter?.length > 0) {
-          config.assignedToFilter.forEach((v) => {
-            newRules.push({ id: crypto.randomUUID(), field: "assigned_to", operator: "equals", value: v, logic: "and" });
-          });
-        }
+        };
+        pushLegacyGroup("status", config.statusFilter);
+        pushLegacyGroup("priority", config.priorityFilter);
+        pushLegacyGroup("type", config.sourceFilter); // sourceFilter stores task types
+        pushLegacyGroup("assigned_to", config.assignedToFilter);
       }
       
       setRules(newRules.length > 0 ? newRules : [createEmptyRule()]);
@@ -328,8 +332,11 @@ export function TaskSavedFilterDialog({
       case "type":
         return buildDynamicFilterOptions([...getFieldOptions("tasks", "type"), ...TYPE_OPTIONS], uniqueTypes, { includeUnspecified: true });
       case "assigned_to": {
-        // uniqueAssignedTo contains raw names; display with role prefix
-        return uniqueAssignedTo.map((a) => ({ value: a, label: getStaffDisplayName(a, staffMembers) || a }));
+        const options = (uniqueAssignedTo || []).map((option) => ({ ...option }));
+        if (!options.some((option) => option.value === UNASSIGNED_FILTER_VALUE)) {
+          options.push({ value: UNASSIGNED_FILTER_VALUE, label: "Unassigned" });
+        }
+        return options;
       }
       case "recurrence_frequency":
         return RECURRENCE_OPTIONS;
@@ -371,32 +378,6 @@ export function TaskSavedFilterDialog({
         value: rule.value,
         logic: rule.logic,
       });
-
-      // Populate legacy arrays for backward compatibility
-      if (rule.operator === "equals" && rule.value) {
-        switch (rule.field) {
-          case "status":
-            if (!config.statusFilter.includes(rule.value)) {
-              config.statusFilter.push(rule.value);
-            }
-            break;
-          case "priority":
-            if (!config.priorityFilter.includes(rule.value)) {
-              config.priorityFilter.push(rule.value);
-            }
-            break;
-          case "type":
-            if (!config.sourceFilter.includes(rule.value)) {
-              config.sourceFilter.push(rule.value);
-            }
-            break;
-          case "assigned_to":
-            if (!config.assignedToFilter.includes(rule.value)) {
-              config.assignedToFilter.push(rule.value);
-            }
-            break;
-        }
-      }
     });
 
     return config;
@@ -404,6 +385,23 @@ export function TaskSavedFilterDialog({
 
   const handleSubmit = async () => {
     if (!filterName.trim()) return;
+
+    // Block saving date rules whose operator requires a value but has none.
+    const emptyDateRule = rules.find(
+      (rule) =>
+        rule.field &&
+        getFieldType(rule.field) === "date" &&
+        DATE_VALUE_OPERATORS.includes(rule.operator) &&
+        !rule.value.trim(),
+    );
+    if (emptyDateRule) {
+      toast({
+        title: "Date value required",
+        description: `The "${FIELD_OPTIONS.find((f) => f.value === emptyDateRule.field)?.label || emptyDateRule.field}" rule uses "${emptyDateRule.operator}" and needs a date value.`,
+        variant: "destructive",
+      });
+      return;
+    }
 
     setIsSubmitting(true);
     try {
