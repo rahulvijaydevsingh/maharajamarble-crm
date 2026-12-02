@@ -8,7 +8,7 @@ import {
   matchesStaffAssignment,
   type StaffIdentityRecord,
 } from "@/lib/staffIdentity";
-import { normalizeFilterToken } from "@/lib/filterOptions";
+import { normalizeFilterToken, UNSPECIFIED_FILTER_VALUE } from "@/lib/filterOptions";
 
 export type FilterOperator =
   | "equals"
@@ -40,11 +40,76 @@ export type FilterOperator =
   | "is_true"
   | "is_false";
 
+/**
+ * Shared rule shape. `operator` accepts any saved string (legacy configs may
+ * contain operator aliases) and is narrowed to `FilterOperator` inside the
+ * evaluation helpers.
+ */
 export interface AdvancedRule {
   field: string;
-  operator: FilterOperator;
+  operator: FilterOperator | string;
   value: string;
   logic?: "AND" | "OR" | "and" | "or";
+}
+
+const PENDING_TASKS_CATEGORY_TOKENS = [
+  "has_overdue", "has_pending", "no_pending", "due_today",
+  "has_tasks", "no_tasks", "has_upcoming",
+] as const;
+
+const PENDING_TASKS_CATEGORY_ALIASES: Record<string, string> = {
+  "has overdue tasks": "has_overdue",
+  "has pending tasks": "has_pending",
+  "no pending tasks": "no_pending",
+  "tasks due today": "due_today",
+};
+
+/** Returns the canonical pending-tasks category token when the rule value is one. */
+function getPendingTasksCategoryToken(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const key = value.trim().toLowerCase();
+  if (!key) return null;
+  const alias = PENDING_TASKS_CATEGORY_ALIASES[key];
+  if (alias) return alias;
+  return (PENDING_TASKS_CATEGORY_TOKENS as readonly string[]).includes(key) ? key : null;
+}
+
+/** Classifies a task summary into the customer pending-tasks category token. */
+function taskInfoCategoryToken(taskInfo: { total: number; overdue: number; dueToday: number; upcoming: number }): string {
+  if (taskInfo.overdue > 0) return "has_overdue";
+  if (taskInfo.dueToday > 0) return "due_today";
+  if (taskInfo.total > 0) return "has_pending";
+  return "no_pending";
+}
+
+/**
+ * Matches a pending-tasks category token against a record. Prefers live task
+ * counters from the evaluation context; falls back to the record's own
+ * computed `pending_tasks` category when no task summary is available.
+ */
+function matchesPendingTasksCategory(
+  taskInfo: { total: number; overdue: number; dueToday: number; upcoming: number } | null,
+  observedToken: string,
+  categoryToken: string,
+): boolean {
+  if (taskInfo) {
+    switch (categoryToken) {
+      case "has_overdue": return taskInfo.overdue > 0;
+      case "has_pending": case "has_tasks": return taskInfo.total > 0;
+      case "no_pending": case "no_tasks": return taskInfo.total === 0;
+      case "due_today": return taskInfo.dueToday > 0;
+      case "has_upcoming": return taskInfo.upcoming > 0;
+      default: return true;
+    }
+  }
+  switch (categoryToken) {
+    case "has_overdue": return observedToken === "has_overdue";
+    case "has_pending": case "has_tasks": return observedToken !== "no_pending" && observedToken !== "";
+    case "no_pending": case "no_tasks": return observedToken === "no_pending";
+    case "due_today": return observedToken === "due_today";
+    case "has_upcoming": return observedToken === "has_upcoming";
+    default: return true;
+  }
 }
 
 export interface EvaluationContext {
@@ -112,9 +177,11 @@ function parseBetweenBounds(value: string): [string | null, string | null] {
 }
 
 function isWithinInclusiveRange(value: string, start: string | null, end: string | null): boolean {
+  // No bounds at all means the between filter is inactive and matches everything.
+  if (!start && !end) return true;
   if (start && value < start) return false;
   if (end && value > end) return false;
-  return Boolean(start || end);
+  return true;
 }
 
 function evaluateDateOperator(
@@ -207,6 +274,11 @@ export function evaluateRule(
   if (rule.field === "task_type") {
     const taskTypes = context?.getLeadTaskTypes?.(record.id);
     if (!taskTypes) return true;
+    if (rule.value === UNSPECIFIED_FILTER_VALUE) {
+      const hasNoType = taskTypes.length === 0;
+      if (rule.operator === "not_equals") return !hasNoType;
+      return hasNoType;
+    }
     const hasType = taskTypes.some((type) => normalizeFilterToken(type) === normalizeFilterToken(rule.value));
     if (rule.operator === "equals" || rule.operator === "is") return hasType;
     if (rule.operator === "not_equals") return !hasType;
@@ -224,8 +296,19 @@ export function evaluateRule(
         : context?.getProfessionalTasks
           ? context.getProfessionalTasks(record.id)
           : null;
-    if (rule.field === "overdue_tasks") fieldValue = taskInfo?.overdue ?? 0;
-    else if (rule.field === "pending_tasks") fieldValue = taskInfo?.total ?? 0;
+    if (rule.field === "pending_tasks") {
+      const categoryToken = getPendingTasksCategoryToken(rule.value);
+      if (categoryToken) {
+        const observedToken = taskInfo
+          ? taskInfoCategoryToken(taskInfo)
+          : normalizeFilterToken(record.pending_tasks);
+        const isMatch = matchesPendingTasksCategory(taskInfo, observedToken, categoryToken);
+        if (rule.operator === "not_equals") return !isMatch;
+        return isMatch;
+      }
+      fieldValue = taskInfo?.total ?? 0;
+    }
+    else if (rule.field === "overdue_tasks") fieldValue = taskInfo?.overdue ?? 0;
     else if (rule.field === "due_today_tasks") fieldValue = taskInfo?.dueToday ?? 0;
     else fieldValue = taskInfo?.upcoming ?? 0;
   } else if (rule.field === "has_parent_task") {
@@ -233,6 +316,11 @@ export function evaluateRule(
   } else if (rule.field === "materials") {
     fieldValue = record.material_interests ?? record.materials;
     if (Array.isArray(fieldValue)) {
+      if (rule.value === UNSPECIFIED_FILTER_VALUE) {
+        const hasNoMaterial = fieldValue.length === 0;
+        if (rule.operator === "not_equals") return !hasNoMaterial;
+        return hasNoMaterial;
+      }
       const hasExactMaterial = fieldValue.some((item: unknown) => normalizeFilterToken(item) === normalizeFilterToken(rule.value));
       if (rule.operator === "equals" || rule.operator === "is") return hasExactMaterial;
       if (rule.operator === "not_equals") return !hasExactMaterial;
@@ -247,21 +335,29 @@ export function evaluateRule(
   const operator = rule.operator as string;
 
   if (isStaffIdentityField(rule.field)) {
+    const staffValue = fieldValue == null ? null : String(fieldValue);
     if (operator === "equals" || operator === "is") {
-      return matchesStaffAssignment(fieldValue, [rule.value], context?.staffMembers ?? []);
+      return matchesStaffAssignment(staffValue, [rule.value], context?.staffMembers ?? []);
     }
     if (operator === "not_equals") {
-      return !matchesStaffAssignment(fieldValue, [rule.value], context?.staffMembers ?? []);
+      return !matchesStaffAssignment(staffValue, [rule.value], context?.staffMembers ?? []);
     }
-    if (operator === "is_empty") return isUnassignedValue(fieldValue);
-    if (operator === "is_not_empty") return !isUnassignedValue(fieldValue);
+    if (operator === "is_empty") return isUnassignedValue(staffValue);
+    if (operator === "is_not_empty") return !isUnassignedValue(staffValue);
   }
 
   if (operator === "is_empty") return isEmpty(fieldValue);
   if (operator === "is_not_empty") return !isEmpty(fieldValue);
 
-  if (isDateOperator(rule.field, rule.operator)) {
-    return evaluateDateOperator(fieldValue, rule.operator, rule.value, context);
+  // "__unspecified__" matches blank/null values on non-staff scalar fields.
+  if (rule.value === UNSPECIFIED_FILTER_VALUE && operator !== "overdue") {
+    const isBlank = isEmpty(fieldValue);
+    if (operator === "not_equals") return !isBlank;
+    return isBlank;
+  }
+
+  if (isDateOperator(rule.field, rule.operator as FilterOperator)) {
+    return evaluateDateOperator(fieldValue, rule.operator as FilterOperator, rule.value, context);
   }
 
   const rawValue = String(fieldValue ?? "");
@@ -289,15 +385,19 @@ export function evaluateRule(
     case "ends_with":
       return lowerValue.endsWith(lowerRule) || normalizedValue.endsWith(normalizedRule);
     case "greater_than":
-      return numericValue > numericRule;
     case "greater_than_or_equal":
     case "greater_or_equal":
-      return numericValue >= numericRule;
     case "less_than":
-      return numericValue < numericRule;
     case "less_than_or_equal":
-    case "less_or_equal":
+    case "less_or_equal": {
+      // Blank/null field values or blank/non-numeric rule values never match.
+      if (isEmpty(fieldValue) || isEmpty(rule.value) ||
+          !Number.isFinite(numericValue) || !Number.isFinite(numericRule)) return false;
+      if (operator === "greater_than") return numericValue > numericRule;
+      if (operator === "greater_than_or_equal" || operator === "greater_or_equal") return numericValue >= numericRule;
+      if (operator === "less_than") return numericValue < numericRule;
       return numericValue <= numericRule;
+    }
     case "is_true":
       return fieldValue === true || fieldValue === "true" || fieldValue === 1;
     case "is_false":
