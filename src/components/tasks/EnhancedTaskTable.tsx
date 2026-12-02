@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { formatDateOnlyLocal, parseCalendarDateLocal } from "@/lib/dateRange";
-import { buildDynamicFilterOptions } from "@/lib/filterOptions";
+import { buildDynamicFilterOptions, UNSPECIFIED_FILTER_VALUE } from "@/lib/filterOptions";
+import { filterOptionLabel } from "@/lib/filterOptionLabels";
 import { buildAssigneeFilterOptions, UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
 import { evaluateSavedFilter, normalizeSavedFilterConfig } from "@/lib/savedFilterEvaluation";
 import {
@@ -213,7 +214,7 @@ function MultiSelectFilter({
             checked={selectedValues.includes(option)}
             onCheckedChange={() => handleToggle(option)}
           >
-            {renderLabel ? renderLabel(option) : option}
+            {filterOptionLabel(option, renderLabel ? renderLabel(option) : option)}
           </DropdownMenuCheckboxItem>
         ))}
       </DropdownMenuContent>
@@ -1687,11 +1688,13 @@ export function EnhancedTaskTable({
                       <SelectValue placeholder="Select priority" />
                     </SelectTrigger>
                     <SelectContent className="z-[200]">
-                      {inlineUniquePriorities.map(priority => (
-                        <SelectItem key={priority} value={priority}>
-                          {getOptionLabel('tasks', 'priority', priority)}
-                        </SelectItem>
-                      ))}
+                      {inlineUniquePriorities
+                        .filter((priority) => priority !== UNSPECIFIED_FILTER_VALUE)
+                        .map(priority => (
+                          <SelectItem key={priority} value={priority}>
+                            {getOptionLabel('tasks', 'priority', priority)}
+                          </SelectItem>
+                        ))}
                     </SelectContent>
                   </Select>
                 </div>
@@ -1705,11 +1708,13 @@ export function EnhancedTaskTable({
                       <SelectValue placeholder="Select task type" />
                     </SelectTrigger>
                     <SelectContent className="z-[200]">
-                      {inlineUniqueTypes.map(type => (
-                        <SelectItem key={type} value={type}>
-                          {getOptionLabel('tasks', 'type', type)}
-                        </SelectItem>
-                      ))}
+                      {inlineUniqueTypes
+                        .filter((type) => type !== UNSPECIFIED_FILTER_VALUE)
+                        .map(type => (
+                          <SelectItem key={type} value={type}>
+                            {getOptionLabel('tasks', 'type', type)}
+                          </SelectItem>
+                        ))}
                     </SelectContent>
                   </Select>
                 </div>

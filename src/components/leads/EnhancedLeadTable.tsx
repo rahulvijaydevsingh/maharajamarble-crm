@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { formatDateOnlyLocal, parseCalendarDateLocal } from "@/lib/dateRange";
 import { buildDynamicFilterOptions } from "@/lib/filterOptions";
+import { filterOptionLabel } from "@/lib/filterOptionLabels";
 import { buildAssigneeFilterOptions, UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
 import { evaluateSavedFilter, normalizeSavedFilterConfig } from "@/lib/savedFilterEvaluation";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -627,23 +628,13 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
     setPriorityFilter(config.priorityFilter || []);
     setMaterialsFilter(config.materialsFilter || []);
 
-    // Extract constructionStageFilter and designationFilter from advancedRules if not present in legacy config fields
-    const constructionStageFromRules: string[] = [];
-    const designationFromRules: string[] = [];
-    if (config.advancedRules) {
-      config.advancedRules.forEach((rule) => {
-        if (rule.operator === "equals" && rule.value) {
-          if (rule.field === "construction_stage") {
-            constructionStageFromRules.push(rule.value);
-          } else if (rule.field === "designation") {
-            designationFromRules.push(rule.value);
-          }
-        }
-      });
-    }
-
-    setConstructionStageFilter(config.constructionStageFilter || constructionStageFromRules);
-    setDesignationFilter(config.designationFilter || designationFromRules);
+    // Advanced rules keep their own AND/OR logic. Copying construction stage or
+    // designation values out of advancedRules into the manual toolbar filters
+    // would collapse OR rules into AND, so those selectors stay empty whenever
+    // advanced rules are present. Legacy filters are only restored otherwise.
+    const hasAdvancedRules = Boolean(config.advancedRules && config.advancedRules.length > 0);
+    setConstructionStageFilter(hasAdvancedRules ? [] : config.constructionStageFilter || []);
+    setDesignationFilter(hasAdvancedRules ? [] : config.designationFilter || []);
 
     setCreatedDateRange({
       from: config.createdDateRange?.from ? parseCalendarDateLocal(config.createdDateRange.from) ?? undefined : undefined,
@@ -986,7 +977,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
               onSelectionChange(checked ? [...selected, option] : selected.filter(s => s !== option));
             }}
           >
-            {renderLabel ? renderLabel(option) : option}
+            {filterOptionLabel(option, renderLabel ? renderLabel(option) : option)}
           </DropdownMenuCheckboxItem>
         ))}
         {selected.length > 0 && (

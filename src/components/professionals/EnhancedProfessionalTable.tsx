@@ -4,7 +4,8 @@ import type { FilterConfig } from "@/hooks/useSavedFilters";
 import { evaluateSavedFilter, normalizeSavedFilterConfig } from "@/lib/savedFilterEvaluation";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
-import { buildDynamicFilterOptions } from "@/lib/filterOptions";
+import { buildDynamicFilterOptions, UNSPECIFIED_FILTER_VALUE } from "@/lib/filterOptions";
+import { filterOptionLabel } from "@/lib/filterOptionLabels";
 import { buildAssigneeFilterOptions, UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Calendar } from "@/components/ui/calendar";
@@ -265,7 +266,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
               onSelectionChange(checked ? [...selected, option] : selected.filter(s => s !== option));
             }}
           >
-            {renderLabel ? renderLabel(option) : option}
+            {filterOptionLabel(option, renderLabel ? renderLabel(option) : option)}
           </DropdownMenuCheckboxItem>
         ))}
         {selected.length > 0 && (
@@ -1044,11 +1045,13 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
               <Select value={bulkActionValue} onValueChange={setBulkActionValue}>
                 <SelectTrigger><SelectValue placeholder="Select status" /></SelectTrigger>
                 <SelectContent>
-                  {inlineUniqueStatuses.map((key) => (
-                    <SelectItem key={key} value={key}>
-                      {getOptionLabel('professionals', 'professional_status', key)}
-                    </SelectItem>
-                  ))}
+                  {inlineUniqueStatuses
+                    .filter((key) => key !== UNSPECIFIED_FILTER_VALUE)
+                    .map((key) => (
+                      <SelectItem key={key} value={key}>
+                        {getOptionLabel('professionals', 'professional_status', key)}
+                      </SelectItem>
+                    ))}
                 </SelectContent>
               </Select>
             </div>
@@ -1061,11 +1064,13 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
               <Select value={bulkActionValue} onValueChange={setBulkActionValue}>
                 <SelectTrigger><SelectValue placeholder="Select priority" /></SelectTrigger>
                 <SelectContent>
-                  {inlineUniquePriorities.map((key) => (
-                    <SelectItem key={key} value={key}>
-                      {getOptionLabel('professionals', 'priority', key)}
-                    </SelectItem>
-                  ))}
+                  {inlineUniquePriorities
+                    .filter((key) => key !== UNSPECIFIED_FILTER_VALUE)
+                    .map((key) => (
+                      <SelectItem key={key} value={key}>
+                        {getOptionLabel('professionals', 'priority', key)}
+                      </SelectItem>
+                    ))}
                 </SelectContent>
               </Select>
             </div>

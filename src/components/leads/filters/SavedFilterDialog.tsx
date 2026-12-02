@@ -178,6 +178,8 @@ export function SavedFilterDialog({
   editingFilter,
   uniqueSources,
   uniqueAssignedTo,
+  uniqueStatuses,
+  uniquePriorities,
   uniqueMaterials,
   uniqueCreatedBy,
   createdByDisplayMap,
@@ -240,8 +242,6 @@ export function SavedFilterDialog({
         pushLegacyGroup("materials", config.materialsFilter);
         pushLegacyGroup("construction_stage", config.constructionStageFilter);
         pushLegacyGroup("designation", config.designationFilter);
-      }
-      
       }
       
       setRules(newRules.length > 0 ? newRules : [createEmptyRule()]);

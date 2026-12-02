@@ -847,3 +847,93 @@ describe("Carryover and pagination integration guards", () => {
     expect(clearBlock).toContain("setRelatedToFilter(null);");
   });
 });
+
+/* -------------------------------------------------------------------------- */
+/* Final-pass regression guards: tsc, bulk-edit sentinel, OR-collapse          */
+/* -------------------------------------------------------------------------- */
+
+describe("PR #161 final-pass regression guards", () => {
+  it("destructures uniqueStatuses and uniquePriorities in the Lead saved-filter dialog", () => {
+    const dialog = readRepoFile("src/components/leads/filters/SavedFilterDialog.tsx");
+    const propsBlock = blockBetween(
+      dialog,
+      "export function SavedFilterDialog({",
+      "const { getFieldOptions",
+    );
+    expect(propsBlock).toContain("uniqueStatuses,");
+    expect(propsBlock).toContain("uniquePriorities,");
+
+    // The legacy fallback block must close exactly once before the rules are
+    // applied: a stray closing brace used to break the whole leads filter UI.
+    expect(dialog).toMatch(
+      /pushLegacyGroup\("designation", config\.designationFilter\);\s*\}\s*\n\s*setRules\(/,
+    );
+  });
+
+  it("excludes the unspecified sentinel from every bulk-update dropdown", () => {
+    const professionalTable = readRepoFile("src/components/professionals/EnhancedProfessionalTable.tsx");
+    const taskTable = readRepoFile("src/components/tasks/EnhancedTaskTable.tsx");
+
+    const professionalBulk = blockBetween(
+      professionalTable,
+      "{/* Bulk Confirmation Dialog */}",
+      "{/* Progress bar */}",
+    );
+    expect(professionalBulk).toMatch(
+      /inlineUniqueStatuses\s*\.filter\(\(key\) => key !== UNSPECIFIED_FILTER_VALUE\)/,
+    );
+    expect(professionalBulk).toMatch(
+      /inlineUniquePriorities\s*\.filter\(\(key\) => key !== UNSPECIFIED_FILTER_VALUE\)/,
+    );
+
+    const taskBulk = blockBetween(
+      taskTable,
+      "{/* Bulk Action Dialog */}",
+      "{/* Save Filter Dialog",
+    );
+    expect(taskBulk).toMatch(
+      /inlineUniquePriorities\s*\.filter\(\(priority\) => priority !== UNSPECIFIED_FILTER_VALUE\)/,
+    );
+    expect(taskBulk).toMatch(
+      /inlineUniqueTypes\s*\.filter\(\(type\) => type !== UNSPECIFIED_FILTER_VALUE\)/,
+    );
+
+    for (const bulkBlock of [professionalBulk, taskBulk]) {
+      expect(bulkBlock).toContain("UNSPECIFIED_FILTER_VALUE");
+      expect(bulkBlock).not.toContain("value={UNSPECIFIED_FILTER_VALUE}");
+    }
+  });
+
+  it("keeps Lead advanced rules from collapsing into manual toolbar filters", () => {
+    const leadTable = readRepoFile("src/components/leads/EnhancedLeadTable.tsx");
+    const applyBlock = blockBetween(leadTable, "const applyFilter", "const clearFilters");
+
+    expect(applyBlock).not.toContain("constructionStageFromRules");
+    expect(applyBlock).not.toContain("designationFromRules");
+    expect(applyBlock).toContain("hasAdvancedRules");
+    expect(applyBlock).toMatch(
+      /setConstructionStageFilter\(hasAdvancedRules \? \[\] : config\.constructionStageFilter \|\| \[\]\)/,
+    );
+    expect(applyBlock).toMatch(
+      /setDesignationFilter\(hasAdvancedRules \? \[\] : config\.designationFilter \|\| \[\]\)/,
+    );
+  });
+
+  it("labels the unspecified sentinel instead of leaking the raw token in table filters", () => {
+    const helper = readRepoFile("src/lib/filterOptionLabels.ts");
+    expect(helper).toContain("UNSPECIFIED_FILTER_VALUE");
+    expect(helper).toContain('"Unspecified"');
+
+    for (const relativePath of [
+      "src/components/leads/EnhancedLeadTable.tsx",
+      "src/components/customers/EnhancedCustomerTable.tsx",
+      "src/components/professionals/EnhancedProfessionalTable.tsx",
+      "src/components/tasks/EnhancedTaskTable.tsx",
+    ]) {
+      const source = readRepoFile(relativePath);
+      expect(source).toContain(
+        "filterOptionLabel(option, renderLabel ? renderLabel(option) : option)",
+      );
+    }
+  });
+});

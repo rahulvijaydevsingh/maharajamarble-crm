@@ -5,7 +5,8 @@ import { evaluateSavedFilter, normalizeSavedFilterConfig } from "@/lib/savedFilt
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
 import { buildDynamicFilterOptions } from "@/lib/filterOptions";
-import { buildAssigneeFilterOptions, UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
+import { filterOptionLabel } from "@/lib/filterOptionLabels";
+import { buildAssigneeFilterOptions, resolveToFullName, UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
@@ -593,7 +594,7 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
               onSelectionChange(checked ? [...selected, option] : selected.filter(s => s !== option));
             }}
           >
-            {renderLabel ? renderLabel(option) : option}
+            {filterOptionLabel(option, renderLabel ? renderLabel(option) : option)}
           </DropdownMenuCheckboxItem>
         ))}
         {selected.length > 0 && (
@@ -877,12 +878,12 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
           </span>
         );
       case "assignedTo": {
-        const resolvedKey =
-          resolveAssignedToStaff.get((customer.assigned_to || "").toLowerCase()) ||
-          customer.assigned_to;
+        // Canonicalize legacy email/UUID assignees to safe staff names so raw
+        // identifiers are never rendered (INVARIANT-04).
+        const resolvedKey = resolveToFullName(customer.assigned_to, staffMembers, "Unassigned");
         return (
           assigneeDisplayMap.get(resolvedKey) ||
-          customer.assigned_to ||
+          resolvedKey ||
           "Unassigned"
         );
       }
