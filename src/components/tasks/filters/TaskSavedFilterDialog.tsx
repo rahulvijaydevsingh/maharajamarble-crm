@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
+import { DateRuleValue } from "@/components/filters/DateRuleValue";
+import { buildDynamicFilterOptions } from "@/lib/filterOptions";
+import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
 import {
@@ -48,6 +51,9 @@ interface TaskSavedFilterDialogProps {
   editingFilter?: SavedFilter | null;
   uniqueTypes: string[];
   uniqueAssignedTo: string[];
+  uniqueStatuses: string[];
+  uniquePriorities: string[];
+  uniqueLeadStatuses: string[];
 }
 
 // Task-specific field options
@@ -114,6 +120,7 @@ const OPERATORS = {
     { value: "equals", label: "equals" },
     { value: "before", label: "before" },
     { value: "after", label: "after" },
+    { value: "between", label: "between" },
     { value: "is_empty", label: "is empty" },
     { value: "is_not_empty", label: "is not empty" },
     { value: "today", label: "is today" },
@@ -200,8 +207,12 @@ export function TaskSavedFilterDialog({
   editingFilter,
   uniqueTypes,
   uniqueAssignedTo,
+  uniqueStatuses,
+  uniquePriorities,
+  uniqueLeadStatuses,
 }: TaskSavedFilterDialogProps) {
   const { staffMembers } = useActiveStaff();
+  const { getFieldOptions } = useControlPanelSettings();
   const [rules, setRules] = useState<FilterRule[]>([]);
   const [filterName, setFilterName] = useState("");
   const [isShared, setIsShared] = useState(false);
@@ -311,11 +322,11 @@ export function TaskSavedFilterDialog({
   const getValueOptions = (field: string) => {
     switch (field) {
       case "status":
-        return STATUS_OPTIONS;
+        return buildDynamicFilterOptions([...getFieldOptions("tasks", "status"), ...STATUS_OPTIONS], uniqueStatuses, { includeUnspecified: true });
       case "priority":
-        return PRIORITY_OPTIONS;
+        return buildDynamicFilterOptions([...getFieldOptions("tasks", "priority"), ...PRIORITY_OPTIONS], uniquePriorities, { includeUnspecified: true });
       case "type":
-        return [...TYPE_OPTIONS, ...uniqueTypes.filter(t => !TYPE_OPTIONS.find(o => o.value === t)).map(t => ({ value: t, label: t }))];
+        return buildDynamicFilterOptions([...getFieldOptions("tasks", "type"), ...TYPE_OPTIONS], uniqueTypes, { includeUnspecified: true });
       case "assigned_to": {
         // uniqueAssignedTo contains raw names; display with role prefix
         return uniqueAssignedTo.map((a) => ({ value: a, label: getStaffDisplayName(a, staffMembers) || a }));
@@ -327,7 +338,7 @@ export function TaskSavedFilterDialog({
       case "related_entity_type":
         return RELATED_ENTITY_OPTIONS;
       case "lead_status":
-        return LEAD_STATUS_OPTIONS;
+        return buildDynamicFilterOptions([...getFieldOptions("leads", "status"), ...LEAD_STATUS_OPTIONS], uniqueLeadStatuses, { includeUnspecified: true });
       default:
         return [];
     }
@@ -551,24 +562,7 @@ export function TaskSavedFilterDialog({
                             ))}
                           </SelectContent>
                         </Select>
-                      ) : getFieldType(rule.field) === "date" ? (
-                        <Popover>
-                          <PopoverTrigger asChild>
-                            <Button variant="outline" className={cn("flex-1 justify-start text-left font-normal", !rule.value && "text-muted-foreground")}>
-                              <CalendarIcon className="mr-2 h-4 w-4" />
-                              {rule.value ? format(new Date(rule.value), "PPP") : "Pick a date"}
-                            </Button>
-                          </PopoverTrigger>
-                          <PopoverContent className="w-auto p-0">
-                            <Calendar
-                              mode="single"
-                              selected={rule.value ? new Date(rule.value) : undefined}
-                              onSelect={(date) => updateRule(rule.id, { value: date?.toISOString() || "" })}
-                              initialFocus
-                            />
-                          </PopoverContent>
-                        </Popover>
-                      ) : getFieldType(rule.field) === "number" ? (
+                      ) : <DateRuleValue value={rule.value} isRange={rule.operator === "between"} onChange={(value) => updateRule(rule.id, { value })} />) : getFieldType(rule.field) === "number" ? (
                         <Input
                           type="number"
                           min={0}

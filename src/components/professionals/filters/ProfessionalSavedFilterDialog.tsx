@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from "react";
+import { DateRuleValue } from "@/components/filters/DateRuleValue";
+import { buildDynamicFilterOptions } from "@/lib/filterOptions";
 import {
   Dialog,
   DialogContent,
@@ -47,6 +49,10 @@ interface ProfessionalSavedFilterDialogProps {
   editingFilter?: SavedFilter | null;
   uniqueAssignedTo: string[];
   uniqueCities: string[];
+  uniqueStatuses: string[];
+  uniquePriorities: string[];
+  uniqueTypes: string[];
+  uniqueServiceCategories: string[];
 }
 
 const FIELD_OPTIONS = [
@@ -102,6 +108,7 @@ const OPERATORS = {
     { value: "equals", label: "equals" },
     { value: "before", label: "before" },
     { value: "after", label: "after" },
+    { value: "between", label: "between" },
     { value: "is_empty", label: "is empty" },
     { value: "is_not_empty", label: "is not empty" },
     { value: "today", label: "is today" },
@@ -124,6 +131,10 @@ export function ProfessionalSavedFilterDialog({
   editingFilter,
   uniqueAssignedTo,
   uniqueCities,
+  uniqueStatuses,
+  uniquePriorities,
+  uniqueTypes,
+  uniqueServiceCategories,
 }: ProfessionalSavedFilterDialogProps) {
   const { getFieldOptions } = useControlPanelSettings();
   const [rules, setRules] = useState<FilterRule[]>([]);
@@ -193,28 +204,19 @@ export function ProfessionalSavedFilterDialog({
   const getValueOptions = (field: string) => {
     switch (field) {
       case "status": {
-        const canonical = getFieldOptions('professionals', 'professional_status');
-        return canonical.map(o => ({ value: o.value, label: o.label }));
+        return buildDynamicFilterOptions(getFieldOptions("professionals", "professional_status"), uniqueStatuses, { includeUnspecified: true });
       }
       case "priority": {
-        const canonical = getFieldOptions('professionals', 'priority');
-        return canonical.map(o => ({ value: o.value, label: o.label }));
+        return buildDynamicFilterOptions(getFieldOptions("professionals", "priority"), uniquePriorities, { includeUnspecified: true });
       }
       case "professional_type": {
-        const canonical = getFieldOptions('professionals', 'professional_type');
-        return canonical.map(o => ({ value: o.value, label: o.label }));
+        return buildDynamicFilterOptions(getFieldOptions("professionals", "professional_type"), uniqueTypes, { includeUnspecified: true });
       }
       case "service_category": {
-        const canonical = getFieldOptions('professionals', 'service_category');
-        return canonical.map(o => ({ value: o.value, label: o.label }));
+        return buildDynamicFilterOptions(getFieldOptions("professionals", "service_category"), uniqueServiceCategories, { includeUnspecified: true });
       }
       case "city": {
-        const canonical = getFieldOptions('professionals', 'city').map(o => ({ value: o.value, label: o.label }));
-        const canonicalValues = canonical.map(o => o.value);
-        const extra = uniqueCities
-          .filter(c => c && !canonicalValues.includes(c))
-          .map(c => ({ value: c, label: c }));
-        return [...canonical, ...extra];
+        return buildDynamicFilterOptions(getFieldOptions("professionals", "city"), uniqueCities, { includeUnspecified: true });
       }
       case "assigned_to":
         return uniqueAssignedTo.map((a) => ({ value: a, label: a }));
@@ -387,19 +389,7 @@ export function ProfessionalSavedFilterDialog({
                           ))}
                         </SelectContent>
                       </Select>
-                    ) : getFieldType(rule.field) === "date" ? (
-                      <Popover>
-                        <PopoverTrigger asChild>
-                          <Button variant="outline" className={cn("flex-1 justify-start text-left font-normal", !rule.value && "text-muted-foreground")}>
-                            <CalendarIcon className="mr-2 h-4 w-4" />
-                            {rule.value ? format(new Date(rule.value), "PPP") : "Pick a date"}
-                          </Button>
-                        </PopoverTrigger>
-                        <PopoverContent className="w-auto p-0">
-                          <Calendar mode="single" selected={rule.value ? new Date(rule.value) : undefined} onSelect={(date) => updateRule(rule.id, { value: date?.toISOString() || "" })} />
-                        </PopoverContent>
-                      </Popover>
-                    ) : (
+                    ) : <DateRuleValue value={rule.value} isRange={rule.operator === "between"} onChange={(value) => updateRule(rule.id, { value })} />) : (
                       <Input
                         type={getFieldType(rule.field) === "number" ? "number" : "text"}
                         placeholder="Value"

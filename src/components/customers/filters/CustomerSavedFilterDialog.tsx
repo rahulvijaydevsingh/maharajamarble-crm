@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from "react";
+import { DateRuleValue } from "@/components/filters/DateRuleValue";
+import { buildDynamicFilterOptions } from "@/lib/filterOptions";
 import {
   Dialog,
   DialogContent,
@@ -46,6 +48,9 @@ interface CustomerSavedFilterDialogProps {
   onUpdate?: (id: string, filter: Partial<SavedFilterInsert>) => Promise<any>;
   editingFilter?: SavedFilter | null;
   uniqueAssignedTo: string[];
+  uniqueStatuses: string[];
+  uniquePriorities: string[];
+  uniqueSources: string[];
 }
 
 const FIELD_OPTIONS = [
@@ -100,6 +105,7 @@ const OPERATORS = {
     { value: "equals", label: "equals" },
     { value: "before", label: "before" },
     { value: "after", label: "after" },
+    { value: "between", label: "between" },
     { value: "is_empty", label: "is empty" },
     { value: "is_not_empty", label: "is not empty" },
     { value: "today", label: "is today" },
@@ -121,6 +127,9 @@ export function CustomerSavedFilterDialog({
   onUpdate,
   editingFilter,
   uniqueAssignedTo,
+  uniqueStatuses,
+  uniquePriorities,
+  uniqueSources,
 }: CustomerSavedFilterDialogProps) {
   const { getFieldOptions } = useControlPanelSettings();
   const [rules, setRules] = useState<FilterRule[]>([]);
@@ -195,15 +204,13 @@ export function CustomerSavedFilterDialog({
   const getValueOptions = (field: string) => {
     switch (field) {
       case "status": {
-        const canonical = getFieldOptions('customers', 'customer_status');
-        return canonical.map(o => ({ value: o.value, label: o.label }));
+        return buildDynamicFilterOptions(getFieldOptions("customers", "customer_status"), uniqueStatuses, { includeUnspecified: true });
       }
       case "priority": {
-        const canonical = getFieldOptions('customers', 'priority');
-        return canonical.map(o => ({ value: o.value, label: o.label }));
+        return buildDynamicFilterOptions(getFieldOptions("customers", "priority"), uniquePriorities, { includeUnspecified: true });
       }
       case "source":
-        return getFieldOptions("leads", "source").map((option) => ({ value: option.value, label: option.label }));
+        return buildDynamicFilterOptions(getFieldOptions("leads", "source"), uniqueSources, { includeUnspecified: true });
       case "assigned_to":
         return uniqueAssignedTo.map((a) => ({ value: a, label: a }));
       case "pending_tasks":
@@ -375,19 +382,7 @@ export function CustomerSavedFilterDialog({
                           ))}
                         </SelectContent>
                       </Select>
-                    ) : getFieldType(rule.field) === "date" ? (
-                      <Popover>
-                        <PopoverTrigger asChild>
-                          <Button variant="outline" className={cn("flex-1 justify-start text-left font-normal", !rule.value && "text-muted-foreground")}>
-                            <CalendarIcon className="mr-2 h-4 w-4" />
-                            {rule.value ? format(new Date(rule.value), "PPP") : "Pick a date"}
-                          </Button>
-                        </PopoverTrigger>
-                        <PopoverContent className="w-auto p-0">
-                          <Calendar mode="single" selected={rule.value ? new Date(rule.value) : undefined} onSelect={(date) => updateRule(rule.id, { value: date?.toISOString() || "" })} />
-                        </PopoverContent>
-                      </Popover>
-                    ) : (
+                    ) : <DateRuleValue value={rule.value} isRange={rule.operator === "between"} onChange={(value) => updateRule(rule.id, { value })} />) : (
                       <Input
                         type={getFieldType(rule.field) === "number" ? "number" : "text"}
                         placeholder="Value"

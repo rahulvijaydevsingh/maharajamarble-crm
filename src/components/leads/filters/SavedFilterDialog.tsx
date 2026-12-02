@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from "react";
+import { DateRuleValue } from "@/components/filters/DateRuleValue";
+import { buildDynamicFilterOptions } from "@/lib/filterOptions";
 import {
   Dialog,
   DialogContent,
@@ -52,6 +54,7 @@ interface SavedFilterDialogProps {
   uniqueCreatedBy: string[];
   createdByDisplayMap: Map<string, string>;
   uniqueDesignations: string[];
+  uniqueConstructionStages: string[];
 }
 
 // Organized field options by category
@@ -125,6 +128,7 @@ const OPERATORS = {
     { value: "equals", label: "equals" },
     { value: "before", label: "before" },
     { value: "after", label: "after" },
+    { value: "between", label: "between" },
     { value: "is_empty", label: "is empty" },
     { value: "is_not_empty", label: "is not empty" },
     { value: "today", label: "is today" },
@@ -171,6 +175,7 @@ export function SavedFilterDialog({
   uniqueCreatedBy,
   createdByDisplayMap,
   uniqueDesignations,
+  uniqueConstructionStages,
 }: SavedFilterDialogProps) {
   const { getFieldOptions, getOptionLabel } = useControlPanelSettings();
   const [rules, setRules] = useState<FilterRule[]>([]);
@@ -302,28 +307,30 @@ export function SavedFilterDialog({
     return OPERATORS[type] || OPERATORS.text;
   };
 
+  const dynamicOptions = (entity: string, field: string, observed: string[], fallback: Array<{ value: string; label: string }> = []) =>
+    buildDynamicFilterOptions([...getFieldOptions(entity, field), ...fallback], observed, { includeUnspecified: true });
+
   const getValueOptions = (field: string) => {
     switch (field) {
       case "status":
-        return STATUS_OPTIONS;
+        return dynamicOptions("leads", "status", STATUS_OPTIONS.map((option) => option.value), STATUS_OPTIONS);
       case "priority":
-        return PRIORITY_OPTIONS;
+        return dynamicOptions("leads", "priority", PRIORITY_OPTIONS.map((option) => option.value), PRIORITY_OPTIONS);
       case "source":
-        return uniqueSources.map((s) => ({ value: s, label: s }));
+        return dynamicOptions("leads", "source", uniqueSources || []);
       case "assigned_to":
         return uniqueAssignedTo.map((a) => ({ value: a, label: a }));
       case "created_by":
         return (uniqueCreatedBy || []).map((c) => ({ value: c, label: createdByDisplayMap?.get(c) || c }));
       case "materials":
-        return uniqueMaterials.map((m) => ({ value: m, label: m }));
+        return dynamicOptions("leads", "material_interests", uniqueMaterials || []);
       case "construction_stage":
-        return getFieldOptions('leads', 'construction_stage').map(o => ({ value: o.value, label: o.label }));
-      case "designation": {
-        const items = uniqueDesignations && uniqueDesignations.length > 0
-          ? uniqueDesignations
-          : getFieldOptions('leads', 'designation').map(o => o.value);
-        return items.map((val) => ({ value: val, label: getOptionLabel('leads', 'designation', val) }));
-      }
+        return dynamicOptions("leads", "construction_stage", uniqueConstructionStages || []);
+      case "designation":
+        return dynamicOptions("leads", "designation", uniqueDesignations || []).map((option) => ({
+          ...option,
+          label: getOptionLabel("leads", "designation", option.value) || option.label,
+        }));
       case "kit_status":
         return [
           { value: "none", label: "None" },
@@ -338,10 +345,7 @@ export function SavedFilterDialog({
           { value: "no_tasks", label: "No Tasks" },
         ];
       case "task_type":
-        return getFieldOptions('tasks', 'type').map((option) => ({
-          value: option.value,
-          label: option.label,
-        }));
+        return dynamicOptions("tasks", "type", getFieldOptions("tasks", "type").map((option) => option.value));
       default:
         return [];
     }
@@ -581,30 +585,7 @@ export function SavedFilterDialog({
                                 ))}
                               </SelectContent>
                             </Select>
-                          ) : getFieldType(rule.field) === "date" ? (
-                            <Popover>
-                              <PopoverTrigger asChild>
-                                <Button
-                                  variant="outline"
-                                  className={cn(
-                                    "flex-1 min-w-[120px] justify-start text-left font-normal",
-                                    !rule.value && "text-muted-foreground"
-                                  )}
-                                >
-                                  <CalendarIcon className="mr-2 h-4 w-4" />
-                                  {rule.value ? format(new Date(rule.value), "PPP") : "Pick a date"}
-                                </Button>
-                              </PopoverTrigger>
-                              <PopoverContent className="w-auto p-0">
-                                <Calendar
-                                  mode="single"
-                                  selected={rule.value ? new Date(rule.value) : undefined}
-                                  onSelect={(date) => updateRule(rule.id, { value: date?.toISOString() || "" })}
-                                  initialFocus
-                                />
-                              </PopoverContent>
-                            </Popover>
-                          ) : (
+                          ) : <DateRuleValue value={rule.value} isRange={rule.operator === "between"} onChange={(value) => updateRule(rule.id, { value })} />) : (
                             <Input
                               className="flex-1 min-w-[120px]"
                               placeholder="Enter value"
