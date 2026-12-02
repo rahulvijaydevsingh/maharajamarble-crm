@@ -18,6 +18,8 @@ export interface FilterConfig {
   createdByFilter?: string[];
   tasksFilter?: string | string[];
   pendingTasksFilter?: string[];
+  leadStatusFilter?: string[];
+  tasksFilter?: string | string[];
   createdDateRange?: { from: string | null; to: string | null };
   dueDateRange?: { from: string | null; to: string | null };
   lastFollowUpDateRange?: { from: string | null; to: string | null };

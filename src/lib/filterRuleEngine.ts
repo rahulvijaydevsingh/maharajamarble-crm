@@ -29,6 +29,7 @@ export type FilterOperator =
   | "less_or_equal"
   | "before"
   | "after"
+  | "overdue"
   | "today"
   | "this_week"
   | "this_month"
@@ -50,6 +51,7 @@ export interface EvaluationContext {
   getLeadTasks?: (leadId: string) => { total: number; overdue: number; dueToday: number; upcoming: number };
   getLeadTaskTypes?: (leadId: string) => string[];
   getCustomerTasks?: (customerId: string) => { total: number; overdue: number; dueToday: number; upcoming: number };
+  getProfessionalTasks?: (professionalId: string) => { total: number; overdue: number; dueToday: number; upcoming: number };
   staffMembers?: StaffIdentityRecord[];
   now?: Date;
 }
@@ -78,7 +80,7 @@ function getTodayIst(context?: EvaluationContext): string {
 
 function isDateOperator(operator: FilterOperator): boolean {
   return [
-    "is", "equals", "between", "before", "after", "today", "this_week",
+    "is", "equals", "between", "before", "after", "overdue", "today", "this_week",
     "this_month", "last_7_days", "last_30_days", "next_7_days", "next_30_days",
   ].includes(operator);
 }
@@ -133,6 +135,8 @@ function evaluateDateOperator(
       return Boolean(targetIst && fieldIst < targetIst);
     case "after":
       return Boolean(targetIst && fieldIst > targetIst);
+    case "overdue":
+      return fieldIst < todayIst;
     case "is":
     case "equals":
       return Boolean(targetIst && fieldIst === targetIst);

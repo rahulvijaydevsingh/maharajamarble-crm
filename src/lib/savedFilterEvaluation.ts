@@ -30,7 +30,9 @@ function getTaskSummary(record: Record<string, any>, context?: EvaluationContext
     ? context.getLeadTasks(String(record.id ?? ""))
     : context?.getCustomerTasks
       ? context.getCustomerTasks(String(record.id ?? ""))
-      : null;
+      : context?.getProfessionalTasks
+        ? context.getProfessionalTasks(String(record.id ?? ""))
+        : null;
   return fromContext ?? {
     total: Number(record.pending_tasks_count ?? record.task_count ?? 0),
     overdue: Number(record.overdue_tasks ?? 0),
