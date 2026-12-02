@@ -1,5 +1,6 @@
 import React from "react";
 import { Input } from "@/components/ui/input";
+import { toIstDateOnly } from "@/lib/filterRuleEngine";
 
 interface DateRuleValueProps {
   value: string;
@@ -9,10 +10,14 @@ interface DateRuleValueProps {
 
 /** Date-only rule input. Range values serialize as YYYY-MM-DD..YYYY-MM-DD. */
 export function DateRuleValue({ value, onChange, isRange = false }: DateRuleValueProps) {
-  const datePart = (part: string) => /^\d{4}-\d{2}-\d{2}/.test(part) ? part.slice(0, 10) : "";
-  const [from, to] = value.includes("..")
-    ? value.split("..", 2).map(datePart)
-    : [datePart(value), ""];
+  // Guard against undefined/null flowing in from legacy saved configs.
+  const safeValue = value ?? "";
+  // Convert ISO timestamps to their IST calendar date (e.g. legacy
+  // "2026-11-30T18:30:00.000Z" renders as "2026-12-01", never "2026-11-30").
+  const datePart = (part: string) => toIstDateOnly(part) ?? "";
+  const [from, to] = safeValue.includes("..")
+    ? safeValue.split("..", 2).map(datePart)
+    : [datePart(safeValue), ""];
 
   const update = (nextFrom: string, nextTo: string) => {
     onChange(isRange ? (nextFrom || nextTo ? `${nextFrom}..${nextTo}` : "") : nextFrom);
