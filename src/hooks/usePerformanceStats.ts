@@ -72,7 +72,7 @@ export function usePerformanceStats(period: "this_month" | "last_month" | "last_
       }
 
       // Build queries with optional date filters
-      let leadsQuery = supabase.from("leads").select("id, created_by, status, is_converted, created_at, lost_at");
+      let leadsQuery = supabase.from("leads").select("id, created_by, status, is_converted, created_at, lost_at, deleted_at").is("deleted_at", null);
       let tasksQuery = supabase.from("tasks").select("id, assigned_to, status, created_at, completed_at, due_date");
       let customersQuery = supabase.from("customers").select("id, created_by, created_at");
       let quotationsQuery = supabase.from("quotations").select("id, created_by, created_at");

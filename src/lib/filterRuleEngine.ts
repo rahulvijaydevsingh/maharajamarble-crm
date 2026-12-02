@@ -78,10 +78,27 @@ function getTodayIst(context?: EvaluationContext): string {
   return getIstDateString(context?.now ?? new Date());
 }
 
-function isDateOperator(operator: FilterOperator): boolean {
-  return [
-    "is", "equals", "between", "before", "after", "overdue", "today", "this_week",
+function isDateField(field: string): boolean {
+  const normalized = field.trim().toLowerCase();
+  return normalized === "date" ||
+    normalized.endsWith("_date") ||
+    normalized.endsWith("_at") ||
+    normalized.endsWith("_datetime") ||
+    normalized.endsWith("_follow_up") ||
+    normalized === "last_purchase" ||
+    normalized.endsWith("_until");
+}
+
+function isDateOperator(field: string, operator: FilterOperator): boolean {
+  const calendarOperators: FilterOperator[] = [
+    "between", "before", "after", "overdue", "today", "this_week",
     "this_month", "last_7_days", "last_30_days", "next_7_days", "next_30_days",
+  ];
+  if (calendarOperators.includes(operator)) return true;
+  if (!isDateField(field)) return false;
+  return [
+    "is", "equals", "greater_than", "greater_than_or_equal", "greater_or_equal",
+    "less_than", "less_than_or_equal", "less_or_equal",
   ].includes(operator);
 }
 
@@ -135,6 +152,16 @@ function evaluateDateOperator(
       return Boolean(targetIst && fieldIst < targetIst);
     case "after":
       return Boolean(targetIst && fieldIst > targetIst);
+    case "greater_than":
+      return Boolean(targetIst && fieldIst > targetIst);
+    case "greater_than_or_equal":
+    case "greater_or_equal":
+      return Boolean(targetIst && fieldIst >= targetIst);
+    case "less_than":
+      return Boolean(targetIst && fieldIst < targetIst);
+    case "less_than_or_equal":
+    case "less_or_equal":
+      return Boolean(targetIst && fieldIst <= targetIst);
     case "overdue":
       return fieldIst < todayIst;
     case "is":
@@ -165,7 +192,9 @@ export function evaluateRule(
       ? context.getLeadTasks(record.id)
       : context?.getCustomerTasks
         ? context.getCustomerTasks(record.id)
-        : null;
+        : context?.getProfessionalTasks
+          ? context.getProfessionalTasks(record.id)
+          : null;
     if (!taskInfo) return true;
     if (rule.value === "no_tasks") return taskInfo.total === 0;
     if (rule.value === "has_tasks") return taskInfo.total > 0;
@@ -192,13 +221,25 @@ export function evaluateRule(
       ? context.getLeadTasks(record.id)
       : context?.getCustomerTasks
         ? context.getCustomerTasks(record.id)
-        : null;
+        : context?.getProfessionalTasks
+          ? context.getProfessionalTasks(record.id)
+          : null;
     if (rule.field === "overdue_tasks") fieldValue = taskInfo?.overdue ?? 0;
     else if (rule.field === "pending_tasks") fieldValue = taskInfo?.total ?? 0;
     else if (rule.field === "due_today_tasks") fieldValue = taskInfo?.dueToday ?? 0;
     else fieldValue = taskInfo?.upcoming ?? 0;
   } else if (rule.field === "has_parent_task") {
     fieldValue = record.parent_task_id != null;
+  } else if (rule.field === "materials") {
+    fieldValue = record.material_interests ?? record.materials;
+    if (Array.isArray(fieldValue)) {
+      const hasExactMaterial = fieldValue.some((item: unknown) => normalizeFilterToken(item) === normalizeFilterToken(rule.value));
+      if (rule.operator === "equals" || rule.operator === "is") return hasExactMaterial;
+      if (rule.operator === "not_equals") return !hasExactMaterial;
+      if (rule.operator === "is_empty") return fieldValue.length === 0;
+      if (rule.operator === "is_not_empty") return fieldValue.length > 0;
+      if (rule.operator === "contains") return fieldValue.some((item: unknown) => String(item).toLowerCase().includes(rule.value.toLowerCase()));
+    }
   } else {
     fieldValue = record[rule.field];
   }
@@ -219,7 +260,7 @@ export function evaluateRule(
   if (operator === "is_empty") return isEmpty(fieldValue);
   if (operator === "is_not_empty") return !isEmpty(fieldValue);
 
-  if (isDateOperator(rule.operator)) {
+  if (isDateOperator(rule.field, rule.operator)) {
     return evaluateDateOperator(fieldValue, rule.operator, rule.value, context);
   }
 
@@ -250,19 +291,13 @@ export function evaluateRule(
     case "greater_than":
       return numericValue > numericRule;
     case "greater_than_or_equal":
-    case "greater_or_equal": {
-      const dateValue = toIstDateOnly(fieldValue);
-      const dateRule = toIstDateOnly(rule.value);
-      return dateValue && dateRule ? dateValue >= dateRule : numericValue >= numericRule;
-    }
+    case "greater_or_equal":
+      return numericValue >= numericRule;
     case "less_than":
       return numericValue < numericRule;
     case "less_than_or_equal":
-    case "less_or_equal": {
-      const dateValue = toIstDateOnly(fieldValue);
-      const dateRule = toIstDateOnly(rule.value);
-      return dateValue && dateRule ? dateValue <= dateRule : numericValue <= numericRule;
-    }
+    case "less_or_equal":
+      return numericValue <= numericRule;
     case "is_true":
       return fieldValue === true || fieldValue === "true" || fieldValue === 1;
     case "is_false":

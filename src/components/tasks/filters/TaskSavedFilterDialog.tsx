@@ -562,7 +562,9 @@ export function TaskSavedFilterDialog({
                             ))}
                           </SelectContent>
                         </Select>
-                      ) : <DateRuleValue value={rule.value} isRange={rule.operator === "between"} onChange={(value) => updateRule(rule.id, { value })} />) : getFieldType(rule.field) === "number" ? (
+                      ) : getFieldType(rule.field) === "date" ? (
+                        <DateRuleValue value={rule.value} isRange={rule.operator === "between"} onChange={(value) => updateRule(rule.id, { value })} />
+                      ) : getFieldType(rule.field) === "number" ? (
                         <Input
                           type="number"
                           min={0}

@@ -389,7 +389,9 @@ export function ProfessionalSavedFilterDialog({
                           ))}
                         </SelectContent>
                       </Select>
-                    ) : <DateRuleValue value={rule.value} isRange={rule.operator === "between"} onChange={(value) => updateRule(rule.id, { value })} />) : (
+                    ) : getFieldType(rule.field) === "date" ? (
+                      <DateRuleValue value={rule.value} isRange={rule.operator === "between"} onChange={(value) => updateRule(rule.id, { value })} />
+                    ) : (
                       <Input
                         type={getFieldType(rule.field) === "number" ? "number" : "text"}
                         placeholder="Value"

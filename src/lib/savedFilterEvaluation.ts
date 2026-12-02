@@ -70,6 +70,16 @@ function normalizedAdvancedRules(config: FilterConfigInput): AdvancedRule[] {
   }) as unknown as AdvancedRule[];
 }
 
+/**
+ * Advanced rules own a field when one is present for it. Keeping the legacy
+ * selector active as well would add an unconditional AND outside the advanced
+ * rule group's AND/OR expression and can silently narrow the intended result.
+ */
+function withoutAdvancedDuplicates(config: FilterConfigInput, field: string, selected: unknown): string[] {
+  const isHandledByAdvancedRules = normalizedAdvancedRules(config).some((rule) => rule.field === field);
+  return isHandledByAdvancedRules ? [] : selectedValues(selected);
+}
+
 /** One pure predicate shared by live table rows and saved-filter badge counts. */
 export function evaluateSavedFilter(
   record: Record<string, any>,
@@ -111,22 +121,22 @@ export function evaluateSavedFilter(
 
   if (entity === "customers") {
     if (!matchesSelected(record.status, config.statusFilter)) return false;
-    if (!matchesSelected(record.priority, config.priorityFilter)) return false;
-    const selectedFollowups = selectedValues(config.pendingFollowupFilter);
+    if (!matchesSelected(record.priority, withoutAdvancedDuplicates(config, "priority", config.priorityFilter))) return false;
+    const selectedFollowups = withoutAdvancedDuplicates(config, "pending_followup", config.pendingFollowupFilter);
     const observedFollowups = Array.isArray(record.pending_followups)
       ? record.pending_followups.map((value: unknown) => String(value))
       : record.pending_followup == null ? [] : [String(record.pending_followup)];
     if (selectedFollowups.length && !observedFollowups.some((value: string) => matchesSelected(value, selectedFollowups))) return false;
-    if (!matchesTaskCategories(record, config.pendingTasksFilter, context)) return false;
+    if (!matchesTaskCategories(record, withoutAdvancedDuplicates(config, "pending_tasks", config.pendingTasksFilter), context)) return false;
     if (!matchesRange(record.created_at, config.createdDateRange)) return false;
   }
 
   if (entity === "professionals") {
-    if (!matchesSelected(record.status, config.statusFilter)) return false;
+    if (!matchesSelected(record.status, withoutAdvancedDuplicates(config, "status", config.statusFilter))) return false;
     if (!matchesSelected(record.professional_type, config.typeFilter)) return false;
     if (!matchesSelected(record.city, config.cityFilter)) return false;
     if (!matchesSelected(record.service_category, config.serviceCategoryFilter)) return false;
-    if (!matchesSelected(record.priority, config.priorityFilter)) return false;
+    if (!matchesSelected(record.priority, withoutAdvancedDuplicates(config, "priority", config.priorityFilter))) return false;
     if (!matchesRange(record.created_at, config.createdDateRange)) return false;
     if (!matchesTaskCategories(record, config.tasksFilter, context)) return false;
   }

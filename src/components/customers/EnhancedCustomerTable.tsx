@@ -868,7 +868,7 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
   };
 
   const hasActiveFilters = statusFilter.length > 0 || priorityFilter.length > 0 ||
-    assignedToFilter.length > 0 || pendingFollowupFilter.length > 0 || pendingTasksFilter.length > 0 || Boolean(createdDateRange.from || createdDateRange.to);
+    assignedToFilter.length > 0 || pendingFollowupFilter.length > 0 || pendingTasksFilter.length > 0 || Boolean(createdDateRange.from || createdDateRange.to) || activeAdvancedRules.length > 0;
 
   const pendingTasksOptions = ["has_pending", "no_pending", "has_overdue", "due_today"];
   const pendingTasksLabels: Record<string, string> = {
@@ -1051,7 +1051,7 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
         }}
       />
 
-      <CustomerSavedFilterDialog open={filterDialogOpen} onOpenChange={setFilterDialogOpen} onSave={addFilter} onUpdate={updateFilter} editingFilter={editingFilter} uniqueAssignedTo={uniqueAssignedTo} />
+      <CustomerSavedFilterDialog open={filterDialogOpen} onOpenChange={setFilterDialogOpen} onSave={addFilter} onUpdate={updateFilter} editingFilter={editingFilter} uniqueAssignedTo={uniqueAssignedTo} uniqueStatuses={uniqueStatuses} uniquePriorities={uniquePriorities} uniqueSources={getFieldOptions("leads", "source").map((option) => option.value)} />
       <CustomerManageFiltersDialog open={manageFiltersDialogOpen} onOpenChange={setManageFiltersDialogOpen} filters={savedFilters} onEdit={(f) => { setEditingFilter(f); setFilterDialogOpen(true); }} onDelete={deleteFilter} getFilterCount={getFilterCount} />
       <ColumnManagerDialog
         open={columnManagerOpen}

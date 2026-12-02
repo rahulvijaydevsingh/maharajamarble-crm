@@ -55,6 +55,7 @@ import {
 } from "@/components/ui/select";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { buildStaffGroups } from "@/lib/staffSelect";
+import { resolveToFullName } from "@/lib/staffIdentity";
 import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 
 interface RelatedEntity {
@@ -251,6 +252,21 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
     }
   }, [taskData]);
 
+  // Normalize legacy UUID/email assignments once active staff is loaded. Only
+  // replace the persisted value if the user has not changed the field yet.
+  useEffect(() => {
+    if (!taskData || staffLoading) return;
+    const storedAssignee = taskData.assigned_to || taskData.assignedTo || "";
+    if (!storedAssignee) return;
+    const canonicalAssignee = resolveToFullName(storedAssignee, staffMembers, "");
+    if (!canonicalAssignee) return;
+    setFormData((current) => {
+      if (current.assignedTo === canonicalAssignee) return current;
+      if (current.assignedTo !== storedAssignee) return current;
+      return { ...current, assignedTo: canonicalAssignee };
+    });
+  }, [taskData, staffLoading, staffMembers]);
+
   const handleRecurrenceChange = (updates: Partial<typeof recurrenceData>) => {
     setRecurrenceData(prev => ({ ...prev, ...updates }));
   };
@@ -342,7 +358,7 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
         title: formData.title,
         type: formData.type,
         priority: formData.priority,
-        assigned_to: formData.assignedTo,
+        assigned_to: resolveToFullName(formData.assignedTo, staffMembers, formData.assignedTo),
         status: formData.status,
         due_date: newDueDateStr,
         due_time: formData.dueTime || null,
@@ -443,8 +459,10 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
       if (taskData.priority !== formData.priority) {
         changes.push(`Priority: "${taskData.priority}" → "${formData.priority}"`);
       }
-      if ((taskData.assigned_to || taskData.assignedTo) !== formData.assignedTo) {
-        changes.push(`Assigned To: "${taskData.assigned_to || taskData.assignedTo}" → "${formData.assignedTo}"`);
+      const oldAssignee = resolveToFullName(taskData.assigned_to || taskData.assignedTo, staffMembers, taskData.assigned_to || taskData.assignedTo || "");
+      const newAssignee = resolveToFullName(formData.assignedTo, staffMembers, formData.assignedTo);
+      if (oldAssignee !== newAssignee) {
+        changes.push(`Assigned To: "${oldAssignee || "Unassigned"}" → "${newAssignee || "Unassigned"}"`);
       }
       
       // Due Date comparison

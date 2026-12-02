@@ -17,6 +17,7 @@ import { useTaskDetailModal } from '@/contexts/TaskDetailModalContext';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { AddReminderDialog } from '@/components/leads/detail-tabs/AddReminderDialog';
 import { format, isPast, isToday, isTomorrow, addHours, addDays } from 'date-fns';
+import { isTerminalTaskStatus } from '@/lib/taskTerminal';
 
 interface CustomerRemindersTabProps {
   customer: Customer;
@@ -31,18 +32,26 @@ export function CustomerRemindersTab({ customer, onOpenAddReminder }: CustomerRe
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [savingReminder, setSavingReminder] = useState(false);
 
-  const customerTaskReminders = React.useMemo(() => {
-    return tasks
-      .filter((t) => t.related_entity_type === 'customer' && t.related_entity_id === customer.id && !!t.reminder && t.status !== 'Completed' && t.status !== 'Cancelled')
-      .sort((a, b) => new Date(a.due_date).getTime() - new Date(b.due_date).getTime());
-  }, [tasks, customer.id]);
+  const customerLinkedTasks = React.useMemo(() => tasks.filter((task) => {
+    const entityType = (task.related_entity_type || '').toLowerCase().replace(/s$/, '');
+    return entityType === 'customer' && task.related_entity_id === customer.id;
+  }), [tasks, customer.id]);
 
-  // Reminders from the reminders table (entity_type='task') for tasks linked to this customer.
-  const linkedTaskIds = React.useMemo(() => {
-    return tasks
-      .filter((t) => t.related_entity_type === 'customer' && t.related_entity_id === customer.id)
-      .map((t) => t.id);
-  }, [tasks, customer.id]);
+  const activeCustomerLinkedTasks = React.useMemo(
+    () => customerLinkedTasks.filter((task) => !isTerminalTaskStatus(task.status)),
+    [customerLinkedTasks],
+  );
+
+  const customerTaskReminders = React.useMemo(() => activeCustomerLinkedTasks
+    .filter((task) => !!task.reminder)
+    .sort((a, b) => new Date(a.due_date).getTime() - new Date(b.due_date).getTime()),
+  [activeCustomerLinkedTasks]);
+
+  // Only active linked tasks can surface task-based reminders on the customer.
+  const linkedTaskIds = React.useMemo(
+    () => activeCustomerLinkedTasks.map((task) => task.id),
+    [activeCustomerLinkedTasks],
+  );
 
   const [taskReminderRows, setTaskReminderRows] = useState<Array<any>>([]);
 

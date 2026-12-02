@@ -1237,6 +1237,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
         uniqueCreatedBy={uniqueCreatedBy}
         createdByDisplayMap={createdByDisplayMap}
         uniqueDesignations={uniqueDesignations}
+        uniqueConstructionStages={uniqueConstructionStages}
       />
 
       <ManageFiltersDialog

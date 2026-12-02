@@ -191,7 +191,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
   }, [professionals, getFieldOptions]);
 
   const matchesProfessionalSavedFilter = (professional: (typeof professionals)[number], config: Partial<FilterConfig>) =>
-    evaluateSavedFilter(professional as Record<string, any>, config, "professionals", { staffMembers });
+    evaluateSavedFilter(professional as Record<string, any>, config, "professionals", { staffMembers, getProfessionalTasks });
 
   const filteredProfessionals = useMemo(() => {
     const liveConfig: Partial<FilterConfig> = {
@@ -378,6 +378,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
     setCityFilter([]);
     setServiceCategoryFilter([]);
     setAssignedToFilter([]);
+    setTasksFilter("all");
     setCreatedDateRange({ from: undefined, to: undefined });
     setActiveAdvancedRules([]);
     setActiveFilterId(null);
@@ -985,7 +986,11 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
         onUpdate={updateFilter} 
         editingFilter={editingFilter} 
         uniqueAssignedTo={uniqueAssignedTo} 
-        uniqueCities={uniqueCities} 
+        uniqueCities={uniqueCities}
+        uniqueStatuses={uniqueStatuses}
+        uniquePriorities={uniquePriorities}
+        uniqueTypes={uniqueTypes}
+        uniqueServiceCategories={uniqueServiceCategories}
       />
       <ProfessionalManageFiltersDialog 
         open={manageFiltersDialogOpen} 

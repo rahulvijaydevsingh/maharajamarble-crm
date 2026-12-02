@@ -127,7 +127,7 @@ export function usePerformanceMetrics(
       }
 
       // Leads query
-      let leadsAssignedQuery = supabase.from("leads").select("id, status, is_converted, assigned_to, created_by, created_at, deleted_at");
+      let leadsAssignedQuery = supabase.from("leads").select("id, status, is_converted, assigned_to, created_by, created_at, deleted_at").is("deleted_at", null);
       if (start && end) {
         leadsAssignedQuery = leadsAssignedQuery.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
       }
@@ -280,7 +280,7 @@ export function useAllStaffMetrics(period: PeriodType = "this_month") {
       // Fetch all data in parallel
       let actQuery = (supabase.from("staff_activity_log" as any).select("*") as any);
       let tasksQuery = supabase.from("tasks").select("id, type, status, created_at, completed_at, due_date, assigned_to");
-      let leadsQuery = supabase.from("leads").select("id, status, is_converted, assigned_to, created_by, created_at");
+      let leadsQuery = supabase.from("leads").select("id, status, is_converted, assigned_to, created_by, created_at, deleted_at").is("deleted_at", null);
       let quotationsQuery = supabase.from("quotations").select("id, status, total, created_by, assigned_to, created_at");
 
       if (start && end) {
