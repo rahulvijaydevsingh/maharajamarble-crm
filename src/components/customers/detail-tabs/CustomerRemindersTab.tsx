@@ -18,6 +18,7 @@ import { useLogActivity } from '@/hooks/useActivityLog';
 import { AddReminderDialog } from '@/components/leads/detail-tabs/AddReminderDialog';
 import { format, isPast, isToday, isTomorrow, addHours, addDays } from 'date-fns';
 import { isTerminalTaskStatus } from '@/lib/taskTerminal';
+import { isEntityTypeMatch } from '@/lib/entityType';
 
 interface CustomerRemindersTabProps {
   customer: Customer;
@@ -32,13 +33,15 @@ export function CustomerRemindersTab({ customer, onOpenAddReminder }: CustomerRe
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [savingReminder, setSavingReminder] = useState(false);
 
-  const customerLinkedTasks = React.useMemo(() => tasks.filter((task) => {
-    const entityType = (task.related_entity_type || '').toLowerCase().replace(/s$/, '');
-    return entityType === 'customer' && task.related_entity_id === customer.id;
-  }), [tasks, customer.id]);
+  // Plural/legacy related_entity_type values ("customers") must match too.
+  const customerLinkedTasks = React.useMemo(() => tasks.filter((task) =>
+    isEntityTypeMatch(task.related_entity_type, 'customer') && task.related_entity_id === customer.id
+  ), [tasks, customer.id]);
 
   const activeCustomerLinkedTasks = React.useMemo(
-    () => customerLinkedTasks.filter((task) => !isTerminalTaskStatus(task.status)),
+    () => customerLinkedTasks.filter((task) =>
+      !isTerminalTaskStatus(task.status) && !task.completed_at
+    ),
     [customerLinkedTasks],
   );
 
