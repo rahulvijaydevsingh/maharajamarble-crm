@@ -31,6 +31,8 @@ import { format } from "date-fns";
 import { CalendarIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
+import { UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
+import { useToast } from "@/hooks/use-toast";
 
 interface FilterRule {
   id: string;
@@ -47,9 +49,11 @@ interface CustomerSavedFilterDialogProps {
   onSave: (filter: SavedFilterInsert) => Promise<any>;
   onUpdate?: (id: string, filter: Partial<SavedFilterInsert>) => Promise<any>;
   editingFilter?: SavedFilter | null;
-  uniqueAssignedTo: string[];
+  /** Canonical assignee options (full-name values + explicit "Unassigned"). */
+  uniqueAssignedTo: Array<{ value: string; label: string }>;
   uniqueStatuses: string[];
   uniquePriorities: string[];
+  /** Observed customer source values (blanks preserved). */
   uniqueSources: string[];
 }
 
@@ -103,6 +107,7 @@ const OPERATORS = {
   ],
   date: [
     { value: "equals", label: "equals" },
+    { value: "is", label: "is" },
     { value: "before", label: "before" },
     { value: "after", label: "after" },
     { value: "between", label: "between" },
@@ -120,6 +125,9 @@ const OPERATORS = {
   ],
 };
 
+// Date operators that require a non-empty rule value.
+const DATE_VALUE_OPERATORS = ["equals", "is", "before", "after", "between"];
+
 export function CustomerSavedFilterDialog({
   open,
   onOpenChange,
@@ -132,6 +140,7 @@ export function CustomerSavedFilterDialog({
   uniqueSources,
 }: CustomerSavedFilterDialogProps) {
   const { getFieldOptions } = useControlPanelSettings();
+  const { toast } = useToast();
   const [rules, setRules] = useState<FilterRule[]>([]);
   const [filterName, setFilterName] = useState("");
   const [isShared, setIsShared] = useState(false);
@@ -211,8 +220,13 @@ export function CustomerSavedFilterDialog({
       }
       case "source":
         return buildDynamicFilterOptions(getFieldOptions("leads", "source"), uniqueSources, { includeUnspecified: true });
-      case "assigned_to":
-        return uniqueAssignedTo.map((a) => ({ value: a, label: a }));
+      case "assigned_to": {
+        const options = (uniqueAssignedTo || []).map((option) => ({ ...option }));
+        if (!options.some((option) => option.value === UNASSIGNED_FILTER_VALUE)) {
+          options.push({ value: UNASSIGNED_FILTER_VALUE, label: "Unassigned" });
+        }
+        return options;
+      }
       case "pending_tasks":
         return [
           { value: "has_pending", label: "Has Pending Tasks" },
@@ -250,6 +264,23 @@ export function CustomerSavedFilterDialog({
 
   const handleSubmit = async () => {
     if (!filterName.trim()) return;
+
+    // Block saving date rules whose operator requires a value but has none.
+    const emptyDateRule = rules.find(
+      (rule) =>
+        rule.field &&
+        getFieldType(rule.field) === "date" &&
+        DATE_VALUE_OPERATORS.includes(rule.operator) &&
+        !rule.value.trim(),
+    );
+    if (emptyDateRule) {
+      toast({
+        title: "Date value required",
+        description: `The "${FIELD_OPTIONS.find((f) => f.value === emptyDateRule.field)?.label || emptyDateRule.field}" rule uses "${emptyDateRule.operator}" and needs a date value.`,
+        variant: "destructive",
+      });
+      return;
+    }
     setIsSubmitting(true);
     try {
       const filterConfig = buildFilterConfig();
@@ -358,7 +389,11 @@ export function CustomerSavedFilterDialog({
                   </Select>
 
                   {rule.field && (
-                    <Select value={rule.operator} onValueChange={(v) => updateRule(rule.id, { operator: v })}>
+                    <Select value={rule.operator} onValueChange={(v) => updateRule(rule.id, {
+                      operator: v,
+                      // Switching to a different date operator invalidates the old value format.
+                      value: getFieldType(rule.field) === "date" ? "" : rule.value,
+                    })}>
                       <SelectTrigger className="w-[140px]">
                         <SelectValue placeholder="Operator" />
                       </SelectTrigger>
