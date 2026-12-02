@@ -90,7 +90,7 @@ export function usePerformanceMetrics(
   staffId: string | null,
   period: PeriodType = "this_month"
 ) {
-  const etrics, setMetrics] = useState<PerformanceMetrics | null>(null);
+  const [metrics, setMetrics] = useState<PerformanceMetrics | null>(null);
   const [loading, setLoading] = useState(true);
 
   const fetchMetrics = useCallback(async () => {
