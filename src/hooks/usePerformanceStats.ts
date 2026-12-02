@@ -84,28 +84,28 @@ export function usePerformanceStats(period: "this_month" | "last_month" | "last_
         if (start && end) {
           query = query.gte("created_at", s).lte("created_at", e);
         }
-        return query.range(from, to);
+        return query.order("id", { ascending: true }).range(from, to);
       };
       const fetchTasksPage = (from: number, to: number) => {
         let query = supabase.from("tasks").select("id, assigned_to, status, created_at, completed_at, due_date");
         if (start && end) {
           query = query.gte("created_at", s).lte("created_at", e);
         }
-        return query.range(from, to);
+        return query.order("id", { ascending: true }).range(from, to);
       };
       const fetchCustomersPage = (from: number, to: number) => {
         let query = supabase.from("customers").select("id, created_by, created_at");
         if (start && end) {
           query = query.gte("created_at", s).lte("created_at", e);
         }
-        return query.range(from, to);
+        return query.order("id", { ascending: true }).range(from, to);
       };
       const fetchQuotationsPage = (from: number, to: number) => {
         let query = supabase.from("quotations").select("id, created_by, created_at");
         if (start && end) {
           query = query.gte("created_at", s).lte("created_at", e);
         }
-        return query.range(from, to);
+        return query.order("id", { ascending: true }).range(from, to);
       };
 
       const [leadsResult, tasksResult, customersResult, quotationsResult] = await Promise.all([
@@ -126,6 +126,11 @@ export function usePerformanceStats(period: "this_month" | "last_month" | "last_
           return { data: result.data, error: result.error };
         }),
       ]);
+      if (leadsResult.error) throw leadsResult.error;
+      if (tasksResult.error) throw tasksResult.error;
+      if (customersResult.error) throw customersResult.error;
+      if (quotationsResult.error) throw quotationsResult.error;
+
       const leads = leadsResult.data;
       const tasks = tasksResult.data;
       const customers = customersResult.data;
@@ -147,7 +152,9 @@ export function usePerformanceStats(period: "this_month" | "last_month" | "last_
         const tasksOverdue = myTasks.filter(t => calculateTaskStatus(t, now) === "Overdue").length;
         const tasksPending = myTasks.filter(t => !isTerminalTaskStatus(calculateTaskStatus(t, now))).length;
 
-        const completedWithTime = myTasks.filter(t => t.completed_at && t.created_at);
+        const completedWithTime = myTasks.filter(
+          t => t.completed_at && t.created_at && calculateTaskStatus(t, now) === "Completed",
+        );
         const avgHours = completedWithTime.length > 0
           ? completedWithTime.reduce((sum, t) =>
               sum + differenceInHours(parseISO(t.completed_at!), parseISO(t.created_at)), 0

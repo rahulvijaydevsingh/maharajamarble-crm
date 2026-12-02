@@ -117,12 +117,15 @@ export function usePerformanceMetrics(
         return query;
       };
 
-      // Staff activity log queries
-      let activityQuery = (supabase.from("staff_activity_log" as any).select("*") as any)
-        .eq("user_id", staffId);
-      if (start && end) {
-        activityQuery = activityQuery.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
-      }
+      // Staff activity log queries use stable, paginated ordering.
+      const fetchActivityPage = (from: number, to: number) => {
+        let query = (supabase.from("staff_activity_log" as any).select("*") as any)
+          .eq("user_id", staffId);
+        if (start && end) {
+          query = query.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
 
       // Paginated queries: each page builds a fresh builder so .range() chains
       // never accumulate across pages.
@@ -131,30 +134,28 @@ export function usePerformanceMetrics(
         if (start && end) {
           query = query.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
         }
-        return query.range(from, to);
+        return query.order("id", { ascending: true }).range(from, to);
       };
       const fetchLeadsPage = (from: number, to: number) => {
         let query = supabase.from("leads").select("id, status, is_converted, assigned_to, created_by, created_at, deleted_at").is("deleted_at", null);
         if (start && end) {
           query = query.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
         }
-        return query.range(from, to);
+        return query.order("id", { ascending: true }).range(from, to);
       };
       const fetchQuotationsPage = (from: number, to: number) => {
         let query = supabase.from("quotations").select("id, status, total, created_by, assigned_to, created_at");
         if (start && end) {
           query = query.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
         }
-        return query.range(from, to);
+        return query.order("id", { ascending: true }).range(from, to);
       };
 
-      const [
-        { data: activities },
-        tasksResult,
-        leadsResult,
-        quotationsResult,
-      ] = await Promise.all([
-        activityQuery,
+      const [activitiesResult, tasksResult, leadsResult, quotationsResult] = await Promise.all([
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchActivityPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
         fetchAllPages<any>(async (from, to) => {
           const result = await fetchTasksPage(from, to);
           return { data: result.data, error: result.error };
@@ -169,10 +170,15 @@ export function usePerformanceMetrics(
         }),
       ]);
 
+      if (activitiesResult.error) throw activitiesResult.error;
+      if (tasksResult.error) throw tasksResult.error;
+      if (leadsResult.error) throw leadsResult.error;
+      if (quotationsResult.error) throw quotationsResult.error;
+
       const allTasks = tasksResult.data;
       const allLeads = leadsResult.data;
       const allQuotations = quotationsResult.data;
-      const staffActivities = (activities || []) as any[];
+      const staffActivities = activitiesResult.data;
 
       // Staff identity resolution shared with the filter engine (aliases for
       // full_name/email/UUID stored values).
@@ -316,7 +322,7 @@ export function useAllStaffMetrics(period: PeriodType = "this_month") {
           const e = end.toISOString();
           query = query.gte("created_at", s).lte("created_at", e);
         }
-        return query.range(from, to);
+        return query.order("id", { ascending: true }).range(from, to);
       };
       const fetchLeadsPage = (from: number, to: number) => {
         let query = supabase.from("leads").select("id, status, is_converted, assigned_to, created_by, created_at, deleted_at").is("deleted_at", null);
@@ -325,7 +331,7 @@ export function useAllStaffMetrics(period: PeriodType = "this_month") {
           const e = end.toISOString();
           query = query.gte("created_at", s).lte("created_at", e);
         }
-        return query.range(from, to);
+        return query.order("id", { ascending: true }).range(from, to);
       };
       const fetchQuotationsPage = (from: number, to: number) => {
         let query = supabase.from("quotations").select("id, status, total, created_by, assigned_to, created_at");
@@ -334,7 +340,7 @@ export function useAllStaffMetrics(period: PeriodType = "this_month") {
           const e = end.toISOString();
           query = query.gte("created_at", s).lte("created_at", e);
         }
-        return query.range(from, to);
+        return query.order("id", { ascending: true }).range(from, to);
       };
       const fetchActivityPage = (from: number, to: number) => {
         let query = (supabase.from("staff_activity_log" as any).select("*") as any);
@@ -343,10 +349,10 @@ export function useAllStaffMetrics(period: PeriodType = "this_month") {
           const e = end.toISOString();
           query = query.gte("created_at", s).lte("created_at", e);
         }
-        return query.range(from, to);
+        return query.order("id", { ascending: true }).range(from, to);
       };
 
-      const [{ data: activities }, tasksResult, leadsResult, quotationsResult] = await Promise.all([
+      const [activitiesResult, tasksResult, leadsResult, quotationsResult] = await Promise.all([
         fetchAllPages<any>(async (from, to) => {
           const result = await fetchActivityPage(from, to);
           return { data: result.data, error: result.error };
@@ -364,6 +370,12 @@ export function useAllStaffMetrics(period: PeriodType = "this_month") {
           return { data: result.data, error: result.error };
         }),
       ]);
+      if (activitiesResult.error) throw activitiesResult.error;
+      if (tasksResult.error) throw tasksResult.error;
+      if (leadsResult.error) throw leadsResult.error;
+      if (quotationsResult.error) throw quotationsResult.error;
+
+      const activities = activitiesResult.data;
       const tasks = tasksResult.data;
       const leads = leadsResult.data;
       const quotations = quotationsResult.data;

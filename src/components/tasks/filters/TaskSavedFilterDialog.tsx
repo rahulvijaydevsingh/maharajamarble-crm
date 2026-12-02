@@ -530,7 +530,13 @@ export function TaskSavedFilterDialog({
 
                   {/* Operator Select */}
                   {rule.field && (
-                    <Select value={rule.operator} onValueChange={(v) => updateRule(rule.id, { operator: v, value: "" })}>
+                    <Select
+                        value={rule.operator}
+                        onValueChange={(v) => updateRule(rule.id, {
+                          operator: v,
+                          value: getFieldType(rule.field) === "date" ? "" : rule.value,
+                        })}
+                      >
                       <SelectTrigger className="w-[140px]">
                         <SelectValue placeholder="Operator" />
                       </SelectTrigger>

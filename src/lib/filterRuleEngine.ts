@@ -191,6 +191,10 @@ function evaluateDateOperator(
   context?: EvaluationContext,
 ): boolean {
   const fieldIst = toIstDateOnly(fieldValue);
+  if (operator === "between") {
+    const [start, end] = parseBetweenBounds(ruleValue);
+    if (!start && !end) return true;
+  }
   if (!fieldIst) return false;
   const todayIst = getTodayIst(context);
   const targetIst = toIstDateOnly(ruleValue);

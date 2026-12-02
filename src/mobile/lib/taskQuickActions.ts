@@ -36,7 +36,7 @@ export function resolveTaskEntityReference(
     return { entityType: 'customer', entityId: task.customer_id };
   }
 
-  // Lead-primary precedence (PR #158): a lead_id always wins over the other links.
+  // Lead-primary fallback (PR #158): lead_id wins over professional links once explicit customer links are checked.
   if (task.lead_id) {
     return { entityType: 'lead', entityId: task.lead_id };
   }
