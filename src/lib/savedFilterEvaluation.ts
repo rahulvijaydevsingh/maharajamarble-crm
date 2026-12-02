@@ -7,6 +7,31 @@ import { matchesStaffAssignment } from "@/lib/staffIdentity";
 export type SavedFilterEntity = "leads" | "tasks" | "customers" | "professionals";
 type FilterConfigInput = Partial<FilterConfig>;
 
+/**
+ * Legacy selector arrays cleared whenever normalized advanced rules exist so
+ * `advancedRules` stays the single source of truth and never collapses into an
+ * unintended cross-field AND with a duplicate legacy selector.
+ */
+const LEGACY_SELECTOR_KEYS = [
+  "statusFilter",
+  "sourceFilter",
+  "priorityFilter",
+  "assignedToFilter",
+  "materialsFilter",
+  "constructionStageFilter",
+  "designationFilter",
+  "typeFilter",
+  "cityFilter",
+  "serviceCategoryFilter",
+  "createdByFilter",
+  "tasksFilter",
+  "pendingTasksFilter",
+  "pendingFollowupFilter",
+  "leadStatusFilter",
+] as const;
+
+const CUSTOMER_DEPRECATED_LEGACY_RULE_FIELDS = ["city", "industry", "customer_source", "customer_type"];
+
 function selectedValues(value: unknown): string[] {
   if (Array.isArray(value)) return value.filter((item): item is string => typeof item === "string");
   return typeof value === "string" && value.trim() ? [value] : [];
@@ -65,19 +90,38 @@ function normalizedAdvancedRules(config: FilterConfigInput): AdvancedRule[] {
   const rules = config.advancedRules ?? [];
   return rules.map((rule) => {
     if (rule.field !== "pending_tasks") return rule;
+    if (typeof rule.value !== "string") return rule;
     const key = rule.value.trim().toLowerCase();
     return aliases[key] ? { ...rule, value: aliases[key] } : rule;
   }) as unknown as AdvancedRule[];
 }
 
 /**
- * Advanced rules own a field when one is present for it. Keeping the legacy
- * selector active as well would add an unconditional AND outside the advanced
- * rule group's AND/OR expression and can silently narrow the intended result.
+ * Normalizes a saved filter config before it is applied or counted:
+ * - Strips customer deprecated legacy rules (city/industry/customer_source/customer_type).
+ * - Normalizes legacy pending-tasks label aliases.
+ * - When advanced rules exist, clears every legacy selector array so the
+ *   advanced rules are the single source of truth.
+ * - When no advanced rules exist, keeps all legacy arrays so old saved
+ *   filters continue to work unchanged.
  */
-function withoutAdvancedDuplicates(config: FilterConfigInput, field: string, selected: unknown): string[] {
-  const isHandledByAdvancedRules = normalizedAdvancedRules(config).some((rule) => rule.field === field);
-  return isHandledByAdvancedRules ? [] : selectedValues(selected);
+export function normalizeSavedFilterConfig(
+  config: FilterConfigInput,
+  entity?: SavedFilterEntity,
+): FilterConfigInput {
+  if (!config || typeof config !== "object") return config;
+  const advancedRules = normalizedAdvancedRules(config).filter((rule) => {
+    if (entity === "customers") return !CUSTOMER_DEPRECATED_LEGACY_RULE_FIELDS.includes(rule.field);
+    return true;
+  });
+
+  const normalized: FilterConfigInput = { ...config, advancedRules };
+  if (advancedRules.length > 0) {
+    for (const key of LEGACY_SELECTOR_KEYS) {
+      delete normalized[key];
+    }
+  }
+  return normalized;
 }
 
 /** One pure predicate shared by live table rows and saved-filter badge counts. */
@@ -121,22 +165,22 @@ export function evaluateSavedFilter(
 
   if (entity === "customers") {
     if (!matchesSelected(record.status, config.statusFilter)) return false;
-    if (!matchesSelected(record.priority, withoutAdvancedDuplicates(config, "priority", config.priorityFilter))) return false;
-    const selectedFollowups = withoutAdvancedDuplicates(config, "pending_followup", config.pendingFollowupFilter);
+    if (!matchesSelected(record.priority, config.priorityFilter)) return false;
+    const selectedFollowups = selectedValues(config.pendingFollowupFilter);
     const observedFollowups = Array.isArray(record.pending_followups)
       ? record.pending_followups.map((value: unknown) => String(value))
       : record.pending_followup == null ? [] : [String(record.pending_followup)];
     if (selectedFollowups.length && !observedFollowups.some((value: string) => matchesSelected(value, selectedFollowups))) return false;
-    if (!matchesTaskCategories(record, withoutAdvancedDuplicates(config, "pending_tasks", config.pendingTasksFilter), context)) return false;
+    if (!matchesTaskCategories(record, config.pendingTasksFilter ?? config.tasksFilter, context)) return false;
     if (!matchesRange(record.created_at, config.createdDateRange)) return false;
   }
 
   if (entity === "professionals") {
-    if (!matchesSelected(record.status, withoutAdvancedDuplicates(config, "status", config.statusFilter))) return false;
+    if (!matchesSelected(record.status, config.statusFilter)) return false;
     if (!matchesSelected(record.professional_type, config.typeFilter)) return false;
     if (!matchesSelected(record.city, config.cityFilter)) return false;
     if (!matchesSelected(record.service_category, config.serviceCategoryFilter)) return false;
-    if (!matchesSelected(record.priority, withoutAdvancedDuplicates(config, "priority", config.priorityFilter))) return false;
+    if (!matchesSelected(record.priority, config.priorityFilter)) return false;
     if (!matchesRange(record.created_at, config.createdDateRange)) return false;
     if (!matchesTaskCategories(record, config.tasksFilter, context)) return false;
   }

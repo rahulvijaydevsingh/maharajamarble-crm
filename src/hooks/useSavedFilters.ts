@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { Json } from "@/integrations/supabase/types";
+import { type AdvancedRule } from "@/lib/filterRuleEngine";
 
 export interface FilterConfig {
   statusFilter: string[];
@@ -25,12 +26,8 @@ export interface FilterConfig {
   createdDateRange: { from: string | null; to: string | null };
   lastFollowUpRange: { from: string | null; to: string | null };
   nextFollowUpRange: { from: string | null; to: string | null };
-  advancedRules?: Array<{
-    field: string;
-    operator: string;
-    value: string;
-    logic: "AND" | "OR" | "and" | "or";
-  }>;
+  /** Shared rule shape with `AdvancedRule` (operator narrowed inside the rule engine). */
+  advancedRules?: AdvancedRule[];
 }
 
 export interface SavedFilter {
