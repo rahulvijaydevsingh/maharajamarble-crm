@@ -1074,7 +1074,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
     <div className="space-y-4">
       {/* Saved Filters Quick Access */}
       {savedFilters.length > 0 && (
-        <div className="flex items-center gap-2 mb-4 overflow-x-auto pb-2 scrollbar-none">
+        <div className="mb-4 flex flex-wrap items-center gap-2">
           {savedFilters.map((filter) => {
             const count = getFilterCount(filter);
             const isActive = activeFilterId === filter.id;
@@ -1084,14 +1084,14 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
                 variant={isActive ? "default" : "outline"}
                 size="sm"
                 onClick={() => applyFilter(filter)}
-                className="rounded-full px-4 h-8 shrink-0"
+                className="h-8 gap-2 rounded-md px-3 text-sm whitespace-nowrap"
               >
                 {filter.name}
                 <Badge
                   variant="secondary"
                   className={cn(
-                    "ml-2 h-5 min-w-[20px] px-1 justify-center rounded-full text-[10px] border-none font-medium",
-                    isActive ? "bg-primary-foreground/20 text-primary-foreground" : "bg-background/50 text-muted-foreground",
+                    "min-w-[22px] justify-center border-none px-1.5 py-0.5 text-sm font-semibold tabular-nums",
+                    isActive ? "bg-primary-foreground/20 text-primary-foreground" : "bg-muted text-foreground",
                   )}
                 >
                   {count}
@@ -1100,7 +1100,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
             );
           })}
           {activeFilterId && (
-            <Button variant="ghost" size="sm" className="shrink-0" onClick={clearFilters}>
+            <Button variant="ghost" size="sm" className="whitespace-nowrap" onClick={clearFilters}>
               <X className="h-4 w-4 mr-1" />
               Clear
             </Button>

@@ -808,7 +808,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
 
       {/* Saved Filters Quick Access */}
       {savedFilters.length > 0 && (
-        <div className="flex items-center gap-2 mb-4 overflow-x-auto pb-2 scrollbar-none">
+        <div className="mb-4 flex flex-wrap items-center gap-2">
           {savedFilters.map((filter) => {
             const count = getFilterCount(filter);
             const isActive = activeFilterId === filter.id;
@@ -819,7 +819,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
                 size="sm"
                 onClick={() => applyFilter(filter)}
                 className={cn(
-                  "rounded-full px-4 h-8 shrink-0 transition-all",
+                  "h-8 gap-2 rounded-md px-3 text-sm whitespace-nowrap transition-all",
                   isActive
                     ? "font-bold bg-primary text-primary-foreground shadow-sm"
                     : "bg-muted/50 border-none text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -829,8 +829,8 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
                 <Badge
                   variant="secondary"
                   className={cn(
-                    "ml-2 h-5 min-w-[20px] px-1 justify-center rounded-full text-[10px] border-none font-medium",
-                    isActive ? "bg-primary-foreground/20 text-primary-foreground" : "bg-background/50 text-muted-foreground"
+                    "min-w-[22px] justify-center border-none px-1.5 py-0.5 text-sm font-semibold tabular-nums",
+                    isActive ? "bg-primary-foreground/20 text-primary-foreground" : "bg-muted text-foreground"
                   )}
                 >
                   {count}

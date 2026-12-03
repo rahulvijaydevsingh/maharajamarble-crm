@@ -1425,7 +1425,7 @@ export function EnhancedTaskTable({
       )}
       
       {/* Saved Filter Quick Access */}
-      <div className="flex items-center gap-2 mb-4 overflow-x-auto pb-2 scrollbar-none">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
         {savedFilters.map((filter) => {
           const count = getFilterCount(filter);
           const isActive = activeFilterId === filter.id;
@@ -1435,14 +1435,14 @@ export function EnhancedTaskTable({
               variant={isActive ? "default" : "outline"}
               size="sm"
               onClick={() => applyFilter(filter)}
-              className="rounded-full px-4 h-8 shrink-0"
+              className="h-8 gap-2 rounded-md px-3 text-sm whitespace-nowrap"
             >
               {filter.name}
               <Badge
                 variant="secondary"
                 className={cn(
-                  "ml-2 h-5 min-w-[20px] px-1 justify-center rounded-full text-[10px] border-none font-medium",
-                  isActive ? "bg-primary-foreground/20 text-primary-foreground" : "bg-background/50 text-muted-foreground",
+                  "min-w-[22px] justify-center border-none px-1.5 py-0.5 text-sm font-semibold tabular-nums",
+                  isActive ? "bg-primary-foreground/20 text-primary-foreground" : "bg-muted text-foreground",
                 )}
               >
                 {count}
@@ -1451,11 +1451,11 @@ export function EnhancedTaskTable({
           );
         })}
         {activeFilterId && (
-          <Button variant="ghost" size="sm" onClick={clearFilters} className="text-xs text-red-600 shrink-0">
+          <Button variant="ghost" size="sm" onClick={clearFilters} className="text-xs text-red-600 whitespace-nowrap">
             <X className="mr-1 h-3 w-3" /> Clear Filter
           </Button>
         )}
-        <div className="ml-auto flex gap-2 shrink-0">
+        <div className="ml-auto flex items-center gap-2">
           <Button 
             variant="outline" 
             size="sm" 
