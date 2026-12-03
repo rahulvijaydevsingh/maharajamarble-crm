@@ -1,4 +1,4 @@
-name: AI PR Reviewer (Gemini 3.1 Pro Fixed)
+name: AI PR Reviewer (Gemini 4 Hydrogen / 3.8 Flash)
 
 on:
   pull_request:
@@ -6,23 +6,30 @@ on:
   issue_comment:
     types: [created, edited]
 
+concurrency:
+  group: pr-reviewer-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
 jobs:
   pr_agent_job:
-    # Omitted bot filtering so Jules' automated PRs are reviewed
+    # Always allow PR events (including bot-authored PRs); skip bot-authored comments.
+    if: github.event_name == 'pull_request' || (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.type != 'Bot')
     runs-on: ubuntu-latest
-    permissions:
-      issues: write
-      pull-requests: write
-      contents: write
     steps:
       - name: PR Agent Action
-        uses: the-pr-agent/pr-agent@main
+        # Pinned to The-PR-Agent/pr-agent main HEAD verified 2026-12-03 (commit date 2026-11-30).
+        uses: the-pr-agent/pr-agent@e34269a5faca6de7c5ef29b0a8eee417ee3019d0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GOOGLE_AI_STUDIO.GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          config.model: "gemini/gemini-3.5-flash"
-          config.fallback_models: '["gemini/gemini-3.1-flash-lite"]'
-          config.custom_model_max_tokens: "2097152"
+          config.model: "gemini/gemini-4-hydrogen"
+          config.fallback_models: '["gemini/gemini-3.8-flash", "gemini/gemini-3.6-flash", "gemini/gemini-3.5-flash-lite"]'
           github_action_config.auto_review: "true"
           github_action_config.auto_describe: "true"
-          github_action_config.auto_improve: "true"
+          github_action_config.auto_improve: "false"
+          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review", "synchronize"]'

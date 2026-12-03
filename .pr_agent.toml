@@ -1,0 +1,80 @@
+[config]
+max_model_tokens = 120000
+custom_model_max_tokens = 120000
+
+[github]
+# PR-Agent reads this setting from [github], not [config] or [github_app].
+ignore_bot_pr = false
+
+[github_action_config]
+pr_actions = ["opened", "reopened", "ready_for_review", "synchronize"]
+
+[ignore]
+glob = [
+  # Root and nested dependency lockfiles.
+  "package-lock.json",
+  "**/package-lock.json",
+  "npm-shrinkwrap.json",
+  "**/npm-shrinkwrap.json",
+  "bun.lock",
+  "**/bun.lock",
+  "bun.lockb",
+  "**/bun.lockb",
+  "yarn.lock",
+  "**/yarn.lock",
+  "pnpm-lock.yaml",
+  "**/pnpm-lock.yaml",
+  "Cargo.lock",
+  "**/Cargo.lock",
+  "Pipfile.lock",
+  "**/Pipfile.lock",
+  "poetry.lock",
+  "**/poetry.lock",
+  "uv.lock",
+  "**/uv.lock",
+  "composer.lock",
+  "**/composer.lock",
+  "Gemfile.lock",
+  "**/Gemfile.lock",
+
+  # Generated build, dependency, and coverage outputs.
+  "dist/**",
+  "**/dist/**",
+  "build/**",
+  "**/build/**",
+  "coverage/**",
+  "**/coverage/**",
+  "node_modules/**",
+  "**/node_modules/**",
+  ".next/**",
+  "**/.next/**",
+  ".vite/**",
+  "**/.vite/**",
+  "out/**",
+  "**/out/**",
+  ".vercel/**",
+  "**/.vercel/**",
+  "*.tsbuildinfo",
+  "**/*.tsbuildinfo",
+
+  # Generated Supabase client types.
+  "src/integrations/supabase/types.ts",
+]
+
+[pr_reviewer]
+# Review large diffs in bounded chunks so changed files are not silently omitted.
+enable_large_pr_chunking = true
+extra_instructions = """
+Review this repository against these domain invariants:
+
+- Staff attribution: assigned_to, created_by, and updated_by use the staff full_name convention consistently. Preserve the established human-readable staff identity in writes, filters, audit trails, and displays; do not silently substitute UUIDs or email addresses.
+- PostgREST aliased joins: when a relationship is selected with an alias (for example, staff:employees(...)), embedded filters and ordering must reference the alias name (staff.column), not the underlying table name. Preserve required !inner semantics.
+- Lead soft deletion: leads.deleted_at is the soft-delete field. Active-lead queries must account for deleted_at being NULL, and deletion flows must preserve soft-delete semantics rather than hard-delete lead rows.
+- India time handling: business dates and day boundaries use IST (Asia/Kolkata, UTC+05:30). Use explicit +05:30 offsets or the Asia/Kolkata time zone for date comparisons, ranges, and display; do not rely on the host machine's local zone or truncate UTC dates in a way that shifts the Indian business date.
+
+Report concrete invariant violations with the affected path and behavior. Do not flag compliant code merely for using a different implementation style.
+"""
+
+[pr_description]
+# Use PR-Agent's large-PR description mode; review chunking is configured above.
+enable_large_pr_handling = true
