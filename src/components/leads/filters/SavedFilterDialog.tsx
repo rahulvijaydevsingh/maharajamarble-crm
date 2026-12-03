@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from "react";
+import { DateRuleValue } from "@/components/filters/DateRuleValue";
+import { buildDynamicFilterOptions } from "@/lib/filterOptions";
 import {
   Dialog,
   DialogContent,
@@ -30,6 +32,8 @@ import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
 import { format } from "date-fns";
 import { CalendarIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
+import { useToast } from "@/hooks/use-toast";
 
 interface FilterRule {
   id: string;
@@ -47,11 +51,14 @@ interface SavedFilterDialogProps {
   onUpdate?: (id: string, filter: Partial<SavedFilterInsert>) => Promise<any>;
   editingFilter?: SavedFilter | null;
   uniqueSources: string[];
-  uniqueAssignedTo: string[];
+  uniqueAssignedTo: Array<{ value: string; label: string }>;
+  uniqueStatuses: string[];
+  uniquePriorities: string[];
   uniqueMaterials: string[];
   uniqueCreatedBy: string[];
   createdByDisplayMap: Map<string, string>;
   uniqueDesignations: string[];
+  uniqueConstructionStages: string[];
 }
 
 // Organized field options by category
@@ -123,8 +130,10 @@ const OPERATORS = {
   ],
   date: [
     { value: "equals", label: "equals" },
+    { value: "is", label: "is" },
     { value: "before", label: "before" },
     { value: "after", label: "after" },
+    { value: "between", label: "between" },
     { value: "is_empty", label: "is empty" },
     { value: "is_not_empty", label: "is not empty" },
     { value: "today", label: "is today" },
@@ -146,7 +155,7 @@ const STATUS_OPTIONS = [
   { value: "in-progress", label: "In Progress" },
   { value: "quoted", label: "Quoted" },
   { value: "won", label: "Won" },
-  { value: "pending_lost", label: "Pending Approval" },
+  { value: "pending_lost", label: "Loss Approval Pending" },
   { value: "lost", label: "Lost" },
   { value: "on-hold", label: "On Hold" },
 ];
@@ -159,6 +168,8 @@ const PRIORITY_OPTIONS = [
   { value: "5", label: "Very Low" },
 ];
 
+const DATE_VALUE_OPERATORS = ["equals", "is", "before", "after", "between"];
+
 export function SavedFilterDialog({
   open,
   onOpenChange,
@@ -167,12 +178,16 @@ export function SavedFilterDialog({
   editingFilter,
   uniqueSources,
   uniqueAssignedTo,
+  uniqueStatuses,
+  uniquePriorities,
   uniqueMaterials,
   uniqueCreatedBy,
   createdByDisplayMap,
   uniqueDesignations,
+  uniqueConstructionStages,
 }: SavedFilterDialogProps) {
   const { getFieldOptions, getOptionLabel } = useControlPanelSettings();
+  const { toast } = useToast();
   const [rules, setRules] = useState<FilterRule[]>([]);
   const [filterName, setFilterName] = useState("");
   const [isShared, setIsShared] = useState(false);
@@ -207,42 +222,26 @@ export function SavedFilterDialog({
           });
         });
       } else {
-        // Legacy fallback for old filters without advancedRules
-        if (config.statusFilter?.length > 0) {
-          config.statusFilter.forEach((v) => {
-            newRules.push({ id: crypto.randomUUID(), field: "status", operator: "equals", value: v, logic: "and" });
+        // Legacy fallback for old filters without advancedRules.
+        // Values in one legacy selector are alternatives, not cumulative constraints.
+        const pushLegacyGroup = (field: string, values: string[] | undefined) => {
+          (values || []).forEach((value, index) => {
+            newRules.push({
+              id: crypto.randomUUID(),
+              field,
+              operator: "equals",
+              value,
+              logic: index < (values || []).length - 1 ? "or" : "and",
+            });
           });
-        }
-        if (config.priorityFilter?.length > 0) {
-          config.priorityFilter.forEach((v) => {
-            newRules.push({ id: crypto.randomUUID(), field: "priority", operator: "equals", value: v, logic: "and" });
-          });
-        }
-        if (config.sourceFilter?.length > 0) {
-          config.sourceFilter.forEach((v) => {
-            newRules.push({ id: crypto.randomUUID(), field: "source", operator: "equals", value: v, logic: "and" });
-          });
-        }
-        if (config.assignedToFilter?.length > 0) {
-          config.assignedToFilter.forEach((v) => {
-            newRules.push({ id: crypto.randomUUID(), field: "assigned_to", operator: "equals", value: v, logic: "and" });
-          });
-        }
-        if (config.materialsFilter?.length > 0) {
-          config.materialsFilter.forEach((v) => {
-            newRules.push({ id: crypto.randomUUID(), field: "materials", operator: "equals", value: v, logic: "and" });
-          });
-        }
-        if (config.constructionStageFilter?.length > 0) {
-          config.constructionStageFilter.forEach((v) => {
-            newRules.push({ id: crypto.randomUUID(), field: "construction_stage", operator: "equals", value: v, logic: "and" });
-          });
-        }
-        if (config.designationFilter?.length > 0) {
-          config.designationFilter.forEach((v) => {
-            newRules.push({ id: crypto.randomUUID(), field: "designation", operator: "equals", value: v, logic: "and" });
-          });
-        }
+        };
+        pushLegacyGroup("status", config.statusFilter);
+        pushLegacyGroup("priority", config.priorityFilter);
+        pushLegacyGroup("source", config.sourceFilter);
+        pushLegacyGroup("assigned_to", config.assignedToFilter);
+        pushLegacyGroup("materials", config.materialsFilter);
+        pushLegacyGroup("construction_stage", config.constructionStageFilter);
+        pushLegacyGroup("designation", config.designationFilter);
       }
       
       setRules(newRules.length > 0 ? newRules : [createEmptyRule()]);
@@ -302,28 +301,35 @@ export function SavedFilterDialog({
     return OPERATORS[type] || OPERATORS.text;
   };
 
+  const dynamicOptions = (entity: string, field: string, observed: string[], fallback: Array<{ value: string; label: string }> = []) =>
+    buildDynamicFilterOptions([...getFieldOptions(entity, field), ...fallback], observed, { includeUnspecified: true });
+
   const getValueOptions = (field: string) => {
     switch (field) {
       case "status":
-        return STATUS_OPTIONS;
+        return dynamicOptions("leads", "status", uniqueStatuses || [], STATUS_OPTIONS);
       case "priority":
-        return PRIORITY_OPTIONS;
+        return dynamicOptions("leads", "priority", uniquePriorities || [], PRIORITY_OPTIONS);
       case "source":
-        return uniqueSources.map((s) => ({ value: s, label: s }));
-      case "assigned_to":
-        return uniqueAssignedTo.map((a) => ({ value: a, label: a }));
+        return dynamicOptions("leads", "source", uniqueSources || []);
+      case "assigned_to": {
+        const options = (uniqueAssignedTo || []).map((option) => ({ ...option }));
+        if (!options.some((option) => option.value === UNASSIGNED_FILTER_VALUE)) {
+          options.push({ value: UNASSIGNED_FILTER_VALUE, label: "Unassigned" });
+        }
+        return options;
+      }
       case "created_by":
         return (uniqueCreatedBy || []).map((c) => ({ value: c, label: createdByDisplayMap?.get(c) || c }));
       case "materials":
-        return uniqueMaterials.map((m) => ({ value: m, label: m }));
+        return dynamicOptions("leads", "material_interests", uniqueMaterials || []);
       case "construction_stage":
-        return getFieldOptions('leads', 'construction_stage').map(o => ({ value: o.value, label: o.label }));
-      case "designation": {
-        const items = uniqueDesignations && uniqueDesignations.length > 0
-          ? uniqueDesignations
-          : getFieldOptions('leads', 'designation').map(o => o.value);
-        return items.map((val) => ({ value: val, label: getOptionLabel('leads', 'designation', val) }));
-      }
+        return dynamicOptions("leads", "construction_stage", uniqueConstructionStages || []);
+      case "designation":
+        return dynamicOptions("leads", "designation", uniqueDesignations || []).map((option) => ({
+          ...option,
+          label: getOptionLabel("leads", "designation", option.value) || option.label,
+        }));
       case "kit_status":
         return [
           { value: "none", label: "None" },
@@ -338,10 +344,7 @@ export function SavedFilterDialog({
           { value: "no_tasks", label: "No Tasks" },
         ];
       case "task_type":
-        return getFieldOptions('tasks', 'type').map((option) => ({
-          value: option.value,
-          label: option.label,
-        }));
+        return dynamicOptions("tasks", "type", getFieldOptions("tasks", "type").map((option) => option.value));
       default:
         return [];
     }
@@ -378,48 +381,6 @@ export function SavedFilterDialog({
         logic: rule.logic,
       });
 
-      // Also populate legacy filter arrays for backward compatibility
-      if (rule.operator === "equals" && rule.value) {
-        switch (rule.field) {
-          case "status":
-            if (!config.statusFilter.includes(rule.value)) {
-              config.statusFilter.push(rule.value);
-            }
-            break;
-          case "priority":
-            if (!config.priorityFilter.includes(rule.value)) {
-              config.priorityFilter.push(rule.value);
-            }
-            break;
-          case "source":
-            if (!config.sourceFilter.includes(rule.value)) {
-              config.sourceFilter.push(rule.value);
-            }
-            break;
-          case "assigned_to":
-            if (!config.assignedToFilter.includes(rule.value)) {
-              config.assignedToFilter.push(rule.value);
-            }
-            break;
-          case "materials":
-            if (!config.materialsFilter.includes(rule.value)) {
-              config.materialsFilter.push(rule.value);
-            }
-            break;
-          case "construction_stage":
-            config.constructionStageFilter = config.constructionStageFilter || [];
-            if (!config.constructionStageFilter.includes(rule.value)) {
-              config.constructionStageFilter.push(rule.value);
-            }
-            break;
-          case "designation":
-            config.designationFilter = config.designationFilter || [];
-            if (!config.designationFilter.includes(rule.value)) {
-              config.designationFilter.push(rule.value);
-            }
-            break;
-        }
-      }
     });
 
     return config;
@@ -427,6 +388,22 @@ export function SavedFilterDialog({
 
   const handleSubmit = async () => {
     if (!filterName.trim() && saveFilter) {
+      return;
+    }
+
+    const emptyDateRule = rules.find(
+      (rule) =>
+        rule.field &&
+        getFieldType(rule.field) === "date" &&
+        DATE_VALUE_OPERATORS.includes(rule.operator) &&
+        !rule.value.trim(),
+    );
+    if (emptyDateRule) {
+      toast({
+        title: "Date value required",
+        description: `The "${FIELD_OPTIONS.find((field) => field.value === emptyDateRule.field)?.label || emptyDateRule.field}" rule uses "${emptyDateRule.operator}" and needs a date value.`,
+        variant: "destructive",
+      });
       return;
     }
 
@@ -548,7 +525,10 @@ export function SavedFilterDialog({
                       {/* Operator Select */}
                       <Select
                         value={rule.operator}
-                        onValueChange={(v) => updateRule(rule.id, { operator: v })}
+                        onValueChange={(v) => updateRule(rule.id, {
+                          operator: v,
+                          value: getFieldType(rule.field) === "date" ? "" : rule.value,
+                        })}
                       >
                         <SelectTrigger className="w-[140px] shrink-0">
                           <SelectValue />
@@ -582,28 +562,7 @@ export function SavedFilterDialog({
                               </SelectContent>
                             </Select>
                           ) : getFieldType(rule.field) === "date" ? (
-                            <Popover>
-                              <PopoverTrigger asChild>
-                                <Button
-                                  variant="outline"
-                                  className={cn(
-                                    "flex-1 min-w-[120px] justify-start text-left font-normal",
-                                    !rule.value && "text-muted-foreground"
-                                  )}
-                                >
-                                  <CalendarIcon className="mr-2 h-4 w-4" />
-                                  {rule.value ? format(new Date(rule.value), "PPP") : "Pick a date"}
-                                </Button>
-                              </PopoverTrigger>
-                              <PopoverContent className="w-auto p-0">
-                                <Calendar
-                                  mode="single"
-                                  selected={rule.value ? new Date(rule.value) : undefined}
-                                  onSelect={(date) => updateRule(rule.id, { value: date?.toISOString() || "" })}
-                                  initialFocus
-                                />
-                              </PopoverContent>
-                            </Popover>
+                            <DateRuleValue value={rule.value} isRange={rule.operator === "between"} onChange={(value) => updateRule(rule.id, { value })} />
                           ) : (
                             <Input
                               className="flex-1 min-w-[120px]"

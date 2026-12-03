@@ -55,6 +55,8 @@ import {
 } from "@/components/ui/select";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { buildStaffGroups } from "@/lib/staffSelect";
+import { resolveToFullName, isEmailLike, isUuidLike } from "@/lib/staffIdentity";
+import { normalizeEntityType } from "@/lib/entityType";
 import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 
 interface RelatedEntity {
@@ -179,13 +181,15 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
       // Set related entity from task data
       const resolveEntity = async () => {
         if (taskData.related_entity_type && taskData.related_entity_id) {
+          // Normalize plural/legacy related_entity_type values ("customers", "leads", ...) to canonical form.
+          const normalizedEntityType = normalizeEntityType(taskData.related_entity_type);
           let name = taskData.lead?.name || taskData.related_entity_name || '';
           let phone = taskData.lead?.phone || taskData.related_entity_phone || '';
           
           // If name is missing, fetch from DB
           if (!name || name === 'Unknown') {
-            const table = taskData.related_entity_type === 'lead' ? 'leads' 
-              : taskData.related_entity_type === 'customer' ? 'customers' 
+            const table = normalizedEntityType === 'lead' ? 'leads' 
+              : normalizedEntityType === 'customer' ? 'customers' 
               : 'professionals';
             const { data } = await supabase
               .from(table)
@@ -202,11 +206,11 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
             id: taskData.related_entity_id,
             name: name || 'Unknown',
             phone,
-            type: taskData.related_entity_type as "lead" | "professional" | "customer",
+            type: (normalizedEntityType || 'lead') as "lead" | "professional" | "customer",
           };
           setSelectedEntity(entity);
           setOriginalEntity(entity);
-          setRelatedEntityType(taskData.related_entity_type);
+          setRelatedEntityType(normalizedEntityType || 'lead');
         } else if (taskData.lead_id && taskData.lead) {
           const entity: RelatedEntity = {
             id: taskData.lead_id,
@@ -250,6 +254,21 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
       refetchSubtasks();
     }
   }, [taskData]);
+
+  // Normalize legacy UUID/email assignments once active staff is loaded. Only
+  // replace the persisted value if the user has not changed the field yet.
+  useEffect(() => {
+    if (!taskData || staffLoading) return;
+    const storedAssignee = taskData.assigned_to || taskData.assignedTo || "";
+    if (!storedAssignee) return;
+    const canonicalAssignee = resolveToFullName(storedAssignee, staffMembers, "");
+    if (!canonicalAssignee) return;
+    setFormData((current) => {
+      if (current.assignedTo === canonicalAssignee) return current;
+      if (current.assignedTo !== storedAssignee) return current;
+      return { ...current, assignedTo: canonicalAssignee };
+    });
+  }, [taskData, staffLoading, staffMembers]);
 
   const handleRecurrenceChange = (updates: Partial<typeof recurrenceData>) => {
     setRecurrenceData(prev => ({ ...prev, ...updates }));
@@ -336,13 +355,26 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
       return;
     }
 
+    // INVARIANT-04: never persist a raw email/UUID into assigned_to. Resolve to
+    // the staff full name first and block the submit when it cannot be resolved.
+    const resolvedAssignee = resolveToFullName(formData.assignedTo, staffMembers, "");
+    if (formData.assignedTo && formData.assignedTo.trim() &&
+        (!resolvedAssignee || isEmailLike(resolvedAssignee) || isUuidLike(resolvedAssignee))) {
+      toast({
+        title: "Assignee could not be resolved",
+        description: "The selected assignee does not match an active staff member, so the task cannot be saved with a raw email or account id.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     setSaving(true);
     try {
       const updatedData: Record<string, any> = {
         title: formData.title,
         type: formData.type,
         priority: formData.priority,
-        assigned_to: formData.assignedTo,
+        assigned_to: resolvedAssignee,
         status: formData.status,
         due_date: newDueDateStr,
         due_time: formData.dueTime || null,
@@ -359,9 +391,9 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
         recurrence_end_type: recurrenceData.endType,
         recurrence_end_date: recurrenceData.endDate ? format(recurrenceData.endDate, 'yyyy-MM-dd') : null,
         recurrence_occurrences_limit: recurrenceData.occurrencesLimit,
-        // Related entity fields
+        // Related entity fields (normalized to the canonical singular form)
         lead_id: selectedEntity?.type === "lead" ? selectedEntity.id : null,
-        related_entity_type: selectedEntity?.type || null,
+        related_entity_type: selectedEntity ? (normalizeEntityType(selectedEntity.type) ?? null) : null,
         related_entity_id: selectedEntity?.id || null,
       };
 
@@ -443,8 +475,10 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
       if (taskData.priority !== formData.priority) {
         changes.push(`Priority: "${taskData.priority}" → "${formData.priority}"`);
       }
-      if ((taskData.assigned_to || taskData.assignedTo) !== formData.assignedTo) {
-        changes.push(`Assigned To: "${taskData.assigned_to || taskData.assignedTo}" → "${formData.assignedTo}"`);
+      const oldAssignee = resolveToFullName(taskData.assigned_to || taskData.assignedTo, staffMembers, taskData.assigned_to || taskData.assignedTo || "");
+      const newAssignee = resolveToFullName(formData.assignedTo, staffMembers, formData.assignedTo);
+      if (oldAssignee !== newAssignee) {
+        changes.push(`Assigned To: "${oldAssignee || "Unassigned"}" → "${newAssignee || "Unassigned"}"`);
       }
       
       // Due Date comparison

@@ -1,6 +1,10 @@
 import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { startOfWeek, endOfWeek, startOfMonth, endOfMonth, subMonths, subWeeks, startOfDay, endOfDay, startOfQuarter, parseISO, differenceInHours } from "date-fns";
+import { fetchAllPages } from "@/lib/supabasePagination";
+import { matchesStaffAssignment } from "@/lib/staffIdentity";
+import { calculateTaskStatus } from "@/lib/taskStatusService";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 
 export type PeriodType = "today" | "this_week" | "this_month" | "last_month" | "this_quarter" | "last_3_months" | "all_time";
 
@@ -113,62 +117,95 @@ export function usePerformanceMetrics(
         return query;
       };
 
-      // Staff activity log queries
-      let activityQuery = (supabase.from("staff_activity_log" as any).select("*") as any)
-        .eq("user_id", staffId);
-      if (start && end) {
-        activityQuery = activityQuery.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
-      }
-
-      // Tasks query - match by assigned_to (name or email)
-      let tasksQuery = supabase.from("tasks").select("id, type, status, created_at, completed_at, due_date, assigned_to");
-      if (start && end) {
-        tasksQuery = tasksQuery.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
-      }
-
-      // Leads query
-      let leadsAssignedQuery = supabase.from("leads").select("id, status, is_converted, assigned_to, created_by, created_at, deleted_at");
-      if (start && end) {
-        leadsAssignedQuery = leadsAssignedQuery.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
-      }
-
-      // Quotations query
-      let quotationsQuery = supabase.from("quotations").select("id, status, total, created_by, assigned_to, created_at");
-      if (start && end) {
-        quotationsQuery = quotationsQuery.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
-      }
-
-      const [
-        { data: activities },
-        { data: allTasks },
-        { data: allLeads },
-        { data: allQuotations },
-      ] = await Promise.all([activityQuery, tasksQuery, leadsAssignedQuery, quotationsQuery]);
-
-      const staffActivities = (activities || []) as any[];
-
-      // Filter tasks/leads/quotations for this staff
-      const isMyEntity = (entityAssignedTo: string, entityCreatedBy?: string) => {
-        return entityAssignedTo === staffEmail || entityAssignedTo === staffName ||
-          (entityCreatedBy && (entityCreatedBy === staffEmail || entityCreatedBy === staffName));
+      // Staff activity log queries use stable, paginated ordering.
+      const fetchActivityPage = (from: number, to: number) => {
+        let query = (supabase.from("staff_activity_log" as any).select("*") as any)
+          .eq("user_id", staffId);
+        if (start && end) {
+          query = query.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
+        }
+        return query.order("id", { ascending: true }).range(from, to);
       };
 
-      const myTasks = (allTasks || []).filter((t: any) => t.assigned_to === staffEmail || t.assigned_to === staffName);
-      const myLeadsAssigned = (allLeads || []).filter((l: any) => l.assigned_to === staffEmail || l.assigned_to === staffName);
-      const myLeadsCreated = (allLeads || []).filter((l: any) => l.created_by === staffEmail || l.created_by === staffName);
-      const myQuotations = (allQuotations || []).filter((q: any) => q.created_by === staffEmail || q.created_by === staffName || q.assigned_to === staffEmail || q.assigned_to === staffName);
+      // Paginated queries: each page builds a fresh builder so .range() chains
+      // never accumulate across pages.
+      const fetchTasksPage = (from: number, to: number) => {
+        let query = supabase.from("tasks").select("id, type, status, created_at, completed_at, due_date, assigned_to");
+        if (start && end) {
+          query = query.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
+      const fetchLeadsPage = (from: number, to: number) => {
+        let query = supabase.from("leads").select("id, status, is_converted, assigned_to, created_by, created_at, deleted_at").is("deleted_at", null);
+        if (start && end) {
+          query = query.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
+      const fetchQuotationsPage = (from: number, to: number) => {
+        let query = supabase.from("quotations").select("id, status, total, created_by, assigned_to, created_at");
+        if (start && end) {
+          query = query.gte("created_at", start.toISOString()).lte("created_at", end.toISOString());
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
+
+      const [activitiesResult, tasksResult, leadsResult, quotationsResult] = await Promise.all([
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchActivityPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchTasksPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchLeadsPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchQuotationsPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
+      ]);
+
+      if (activitiesResult.error) throw activitiesResult.error;
+      if (tasksResult.error) throw tasksResult.error;
+      if (leadsResult.error) throw leadsResult.error;
+      if (quotationsResult.error) throw quotationsResult.error;
+
+      const allTasks = tasksResult.data;
+      const allLeads = leadsResult.data;
+      const allQuotations = quotationsResult.data;
+      const staffActivities = activitiesResult.data;
+
+      // Staff identity resolution shared with the filter engine (aliases for
+      // full_name/email/UUID stored values).
+      const staffIdentity = [{ id: staffId, full_name: staffName, email: staffEmail }];
+      const isMyEntity = (entityAssignedTo: string | null, entityCreatedBy?: string | null) => {
+        return matchesStaffAssignment(entityAssignedTo ?? null, [staffEmail, staffName], staffIdentity) ||
+          (entityCreatedBy != null && matchesStaffAssignment(entityCreatedBy, [staffEmail, staffName], staffIdentity));
+      };
+
+      const myTasks = (allTasks || []).filter((t: any) => matchesStaffAssignment(t.assigned_to ?? null, [staffEmail, staffName], staffIdentity));
+      const myLeadsAssigned = (allLeads || []).filter((l: any) => matchesStaffAssignment(l.assigned_to ?? null, [staffEmail, staffName], staffIdentity));
+      const myLeadsCreated = (allLeads || []).filter((l: any) => matchesStaffAssignment(l.created_by ?? null, [staffEmail, staffName], staffIdentity));
+      const myQuotations = (allQuotations || []).filter((q: any) =>
+        matchesStaffAssignment(q.assigned_to ?? null, [staffEmail, staffName], staffIdentity) ||
+        matchesStaffAssignment(q.created_by ?? null, [staffEmail, staffName], staffIdentity));
 
       const now = new Date();
 
       // Calls
       const directCallsMade = staffActivities.filter((a: any) => a.action_type === "call_made").length;
-      const callTasksCompleted = myTasks.filter((t: any) => CALL_TASK_TYPES.includes(t.type) && t.status === "Completed").length;
+      const callTasksCompleted = myTasks.filter((t: any) => CALL_TASK_TYPES.includes(t.type) && calculateTaskStatus(t, now) === "Completed").length;
       const totalCalls = directCallsMade + callTasksCompleted;
 
       // Visits & Meetings
-      const siteVisitsCompleted = myTasks.filter((t: any) => VISIT_TASK_TYPES.includes(t.type) && t.status === "Completed").length;
-      const meetingsHeld = myTasks.filter((t: any) => MEETING_TASK_TYPES.includes(t.type) && t.status === "Completed").length;
-      const followUpsCompleted = myTasks.filter((t: any) => FOLLOWUP_TASK_TYPES.includes(t.type) && t.status === "Completed").length;
+      const siteVisitsCompleted = myTasks.filter((t: any) => VISIT_TASK_TYPES.includes(t.type) && calculateTaskStatus(t, now) === "Completed").length;
+      const meetingsHeld = myTasks.filter((t: any) => MEETING_TASK_TYPES.includes(t.type) && calculateTaskStatus(t, now) === "Completed").length;
+      const followUpsCompleted = myTasks.filter((t: any) => FOLLOWUP_TASK_TYPES.includes(t.type) && calculateTaskStatus(t, now) === "Completed").length;
 
       // Leads
       const leadsAssigned = myLeadsAssigned.length;
@@ -190,19 +227,18 @@ export function usePerformanceMetrics(
         .filter((q: any) => q.status === "draft" || q.status === "sent")
         .reduce((s: number, q: any) => s + (q.total || 0), 0);
 
-      // Tasks
-      const tasksCompleted = myTasks.filter((t: any) => t.status === "Completed").length;
+      // Tasks — classification aligned with calculateTaskStatus/isTerminalTaskStatus.
+      const tasksCompleted = myTasks.filter((t: any) => calculateTaskStatus(t, now) === "Completed").length;
       const tasksOverdue = myTasks.filter((t: any) =>
-        t.status !== "Completed" && t.status !== "Cancelled" &&
-        t.due_date && new Date(t.due_date) < now
+        calculateTaskStatus(t, now) === "Overdue"
       ).length;
       const tasksPending = myTasks.filter((t: any) =>
-        t.status !== "Completed" && t.status !== "Cancelled"
+        !isTerminalTaskStatus(calculateTaskStatus(t, now))
       ).length;
       const totalTasks = tasksCompleted + tasksPending;
       const taskCompletionRate = totalTasks > 0 ? Math.round((tasksCompleted / totalTasks) * 100) : 0;
 
-      const completedWithTime = myTasks.filter((t: any) => t.completed_at && t.created_at && t.status === "Completed");
+      const completedWithTime = myTasks.filter((t: any) => t.completed_at && t.created_at && calculateTaskStatus(t, now) === "Completed");
       const avgTaskCompletionHours = completedWithTime.length > 0
         ? Math.round(completedWithTime.reduce((sum: number, t: any) =>
             sum + differenceInHours(parseISO(t.completed_at), parseISO(t.created_at)), 0
@@ -277,24 +313,72 @@ export function useAllStaffMetrics(period: PeriodType = "this_month") {
         if (r) roleMap[p.id] = r as string;
       }
 
-      // Fetch all data in parallel
-      let actQuery = (supabase.from("staff_activity_log" as any).select("*") as any);
-      let tasksQuery = supabase.from("tasks").select("id, type, status, created_at, completed_at, due_date, assigned_to");
-      let leadsQuery = supabase.from("leads").select("id, status, is_converted, assigned_to, created_by, created_at");
-      let quotationsQuery = supabase.from("quotations").select("id, status, total, created_by, assigned_to, created_at");
+      // Paginated queries: each page builds a fresh builder so .range() chains
+      // never accumulate across pages.
+      const fetchTasksPage = (from: number, to: number) => {
+        let query = supabase.from("tasks").select("id, type, status, created_at, completed_at, due_date, assigned_to");
+        if (start && end) {
+          const s = start.toISOString();
+          const e = end.toISOString();
+          query = query.gte("created_at", s).lte("created_at", e);
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
+      const fetchLeadsPage = (from: number, to: number) => {
+        let query = supabase.from("leads").select("id, status, is_converted, assigned_to, created_by, created_at, deleted_at").is("deleted_at", null);
+        if (start && end) {
+          const s = start.toISOString();
+          const e = end.toISOString();
+          query = query.gte("created_at", s).lte("created_at", e);
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
+      const fetchQuotationsPage = (from: number, to: number) => {
+        let query = supabase.from("quotations").select("id, status, total, created_by, assigned_to, created_at");
+        if (start && end) {
+          const s = start.toISOString();
+          const e = end.toISOString();
+          query = query.gte("created_at", s).lte("created_at", e);
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
+      const fetchActivityPage = (from: number, to: number) => {
+        let query = (supabase.from("staff_activity_log" as any).select("*") as any);
+        if (start && end) {
+          const s = start.toISOString();
+          const e = end.toISOString();
+          query = query.gte("created_at", s).lte("created_at", e);
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
 
-      if (start && end) {
-        const s = start.toISOString();
-        const e = end.toISOString();
-        actQuery = actQuery.gte("created_at", s).lte("created_at", e);
-        tasksQuery = tasksQuery.gte("created_at", s).lte("created_at", e);
-        leadsQuery = leadsQuery.gte("created_at", s).lte("created_at", e);
-        quotationsQuery = quotationsQuery.gte("created_at", s).lte("created_at", e);
-      }
-
-      const [{ data: activities }, { data: tasks }, { data: leads }, { data: quotations }] = await Promise.all([
-        actQuery, tasksQuery, leadsQuery, quotationsQuery,
+      const [activitiesResult, tasksResult, leadsResult, quotationsResult] = await Promise.all([
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchActivityPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchTasksPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchLeadsPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchQuotationsPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
       ]);
+      if (activitiesResult.error) throw activitiesResult.error;
+      if (tasksResult.error) throw tasksResult.error;
+      if (leadsResult.error) throw leadsResult.error;
+      if (quotationsResult.error) throw quotationsResult.error;
+
+      const activities = activitiesResult.data;
+      const tasks = tasksResult.data;
+      const leads = leadsResult.data;
+      const quotations = quotationsResult.data;
 
       const now = new Date();
 
@@ -302,17 +386,20 @@ export function useAllStaffMetrics(period: PeriodType = "this_month") {
         const name = p.full_name || p.email || "";
         const email = p.email || "";
         const staffActs = ((activities || []) as any[]).filter((a: any) => a.user_id === p.id);
-        const myTasks = (tasks || []).filter((t: any) => t.assigned_to === email || t.assigned_to === name);
-        const myLeads = (leads || []).filter((l: any) => l.assigned_to === email || l.assigned_to === name);
-        const myLeadsCreated = (leads || []).filter((l: any) => l.created_by === email || l.created_by === name);
-        const myQuotes = (quotations || []).filter((q: any) => q.created_by === email || q.created_by === name || q.assigned_to === email || q.assigned_to === name);
+        const staffIdentity = [{ id: p.id, full_name: name, email }];
+        const myTasks = (tasks || []).filter((t: any) => matchesStaffAssignment(t.assigned_to ?? null, [email, name], staffIdentity));
+        const myLeads = (leads || []).filter((l: any) => matchesStaffAssignment(l.assigned_to ?? null, [email, name], staffIdentity));
+        const myLeadsCreated = (leads || []).filter((l: any) => matchesStaffAssignment(l.created_by ?? null, [email, name], staffIdentity));
+        const myQuotes = (quotations || []).filter((q: any) =>
+          matchesStaffAssignment(q.assigned_to ?? null, [email, name], staffIdentity) ||
+          matchesStaffAssignment(q.created_by ?? null, [email, name], staffIdentity));
 
         const directCallsMade = staffActs.filter((a: any) => a.action_type === "call_made").length;
-        const callTasksCompleted = myTasks.filter((t: any) => CALL_TASK_TYPES.includes(t.type) && t.status === "Completed").length;
+        const callTasksCompleted = myTasks.filter((t: any) => CALL_TASK_TYPES.includes(t.type) && calculateTaskStatus(t, now) === "Completed").length;
         const totalCalls = directCallsMade + callTasksCompleted;
-        const siteVisitsCompleted = myTasks.filter((t: any) => VISIT_TASK_TYPES.includes(t.type) && t.status === "Completed").length;
-        const meetingsHeld = myTasks.filter((t: any) => MEETING_TASK_TYPES.includes(t.type) && t.status === "Completed").length;
-        const followUpsCompleted = myTasks.filter((t: any) => FOLLOWUP_TASK_TYPES.includes(t.type) && t.status === "Completed").length;
+        const siteVisitsCompleted = myTasks.filter((t: any) => VISIT_TASK_TYPES.includes(t.type) && calculateTaskStatus(t, now) === "Completed").length;
+        const meetingsHeld = myTasks.filter((t: any) => MEETING_TASK_TYPES.includes(t.type) && calculateTaskStatus(t, now) === "Completed").length;
+        const followUpsCompleted = myTasks.filter((t: any) => FOLLOWUP_TASK_TYPES.includes(t.type) && calculateTaskStatus(t, now) === "Completed").length;
 
         const leadsAssigned = myLeads.length;
         const leadsCreated = myLeadsCreated.length;
@@ -328,13 +415,13 @@ export function useAllStaffMetrics(period: PeriodType = "this_month") {
         const avgQuotationValue = wonQ.length > 0 ? Math.round(wonQ.reduce((s: number, q: any) => s + (q.total || 0), 0) / wonQ.length) : null;
         const totalRevenuePipeline = myQuotes.filter((q: any) => q.status === "draft" || q.status === "sent").reduce((s: number, q: any) => s + (q.total || 0), 0);
 
-        const tasksCompleted = myTasks.filter((t: any) => t.status === "Completed").length;
-        const tasksOverdue = myTasks.filter((t: any) => t.status !== "Completed" && t.status !== "Cancelled" && t.due_date && new Date(t.due_date) < now).length;
-        const tasksPending = myTasks.filter((t: any) => t.status !== "Completed" && t.status !== "Cancelled").length;
+        const tasksCompleted = myTasks.filter((t: any) => calculateTaskStatus(t, now) === "Completed").length;
+        const tasksOverdue = myTasks.filter((t: any) => calculateTaskStatus(t, now) === "Overdue").length;
+        const tasksPending = myTasks.filter((t: any) => !isTerminalTaskStatus(calculateTaskStatus(t, now))).length;
         const totalTaskCount = tasksCompleted + tasksPending;
         const taskCompletionRate = totalTaskCount > 0 ? Math.round((tasksCompleted / totalTaskCount) * 100) : 0;
 
-        const completedWithTime = myTasks.filter((t: any) => t.completed_at && t.created_at && t.status === "Completed");
+        const completedWithTime = myTasks.filter((t: any) => t.completed_at && t.created_at && calculateTaskStatus(t, now) === "Completed");
         const avgTaskCompletionHours = completedWithTime.length > 0
           ? Math.round(completedWithTime.reduce((sum: number, t: any) => sum + differenceInHours(parseISO(t.completed_at), parseISO(t.created_at)), 0) / completedWithTime.length)
           : null;

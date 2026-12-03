@@ -2,8 +2,8 @@ import React, { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Clock, CheckCircle, XCircle, Loader2 } from "lucide-react";
-import { format } from "date-fns";
 import { usePermissions } from "@/hooks/usePermissions";
+import { formatDynamicOptionLabel } from "@/lib/filterOptions";
 
 interface PendingLostBannerProps {
   lostReason: string | null;
@@ -23,6 +23,19 @@ const REASON_LABELS: Record<string, string> = {
   duplicate: "Duplicate Lead",
   other: "Other",
 };
+
+const REASON_CP_OPTIONS = Object.entries(REASON_LABELS).map(([value, label]) => ({ value, label }));
+
+// The pending-lost timestamp is always shown in IST (Asia/Kolkata).
+const istDateTimeFormat = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: true,
+});
 
 export function PendingLostBanner({
   lostReason,
@@ -59,14 +72,14 @@ export function PendingLostBanner({
             </Badge>
           </div>
           <p className="text-sm text-violet-700 mt-1">
-            <strong>Reason:</strong> {REASON_LABELS[lostReason || ""] || lostReason || "—"}
+            <strong>Reason:</strong> {lostReason ? formatDynamicOptionLabel(lostReason, REASON_CP_OPTIONS, REASON_LABELS) : "—"}
             {lostReasonNotes && (
               <span className="ml-2 text-violet-600">— {lostReasonNotes}</span>
             )}
           </p>
           {pendingLostSince && (
             <p className="text-xs text-violet-500 mt-1">
-              Requested on {format(new Date(pendingLostSince), "dd MMM yyyy, hh:mm a")}
+              Requested on {istDateTimeFormat.format(new Date(pendingLostSince))}
             </p>
           )}
 

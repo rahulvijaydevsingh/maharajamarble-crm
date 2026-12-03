@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
+import { fetchAllPages } from "@/lib/supabasePagination";
 
 export interface DeletedLead {
   id: string;
@@ -25,12 +26,18 @@ export function useDeletedLeads() {
   const fetchDeletedLeads = async () => {
     try {
       setLoading(true);
-      const { data, error } = await supabase
-        .from("leads")
-        .select("id, name, phone, assigned_to, deleted_at, deleted_by, status, previous_status, priority, source, created_at")
-        .eq("status", "deleted")
-        .not("deleted_at", "is", null)
-        .order("deleted_at", { ascending: false });
+      // Paginate beyond the PostgREST page size so the recycle bin never truncates.
+      const { data, error } = await fetchAllPages<DeletedLead>(async (from, to) => {
+        const result = await supabase
+          .from("leads")
+          .select("id, name, phone, assigned_to, deleted_at, deleted_by, status, previous_status, priority, source, created_at")
+          .eq("status", "deleted")
+          .not("deleted_at", "is", null)
+          .order("deleted_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(from, to);
+        return { data: result.data, error: result.error };
+      });
 
       if (error) throw error;
       setDeletedLeads(data || []);

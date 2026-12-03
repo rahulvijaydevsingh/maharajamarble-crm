@@ -1,4 +1,9 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from "react";
+import { formatDateOnlyLocal, parseCalendarDateLocal } from "@/lib/dateRange";
+import { buildDynamicFilterOptions } from "@/lib/filterOptions";
+import { filterOptionLabel } from "@/lib/filterOptionLabels";
+import { buildAssigneeFilterOptions, UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
+import { evaluateSavedFilter, normalizeSavedFilterConfig } from "@/lib/savedFilterEvaluation";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { 
   Table, 
@@ -99,7 +104,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
 import { ColumnManagerDialog } from "@/components/shared/ColumnManagerDialog";
-import { evaluateRules, AdvancedRule } from "@/lib/filterRuleEngine";
+import { AdvancedRule } from "@/lib/filterRuleEngine";
 import { ScrollableTableContainer } from "@/components/shared/ScrollableTableContainer";
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
 import { extractReferredBy } from '@/lib/referredBy';
@@ -324,34 +329,89 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   }, [toast]);
 
   // Get unique values for filters
-  const uniqueSources = useMemo(() => 
-    Array.from(new Set(leads.map(lead => lead.source))), [leads]);
-  const uniqueMaterials = useMemo(() => 
-    Array.from(new Set(leads.flatMap(lead => (lead.material_interests as string[]) || []))), [leads]);
-  const uniqueCreatedBy = useMemo(() => 
-    Array.from(new Set(leads.map(lead => lead.created_by).filter(Boolean))), [leads]);
-
-  const uniqueDesignations = useMemo(() => {
-    const designationOptions = getFieldOptions('leads', 'designation');
-    const canonical = new Set(designationOptions.map(d => d.value));
-    const extra = new Set(
-      leads.map(l => l.designation).filter((d): d is string => !!d && !canonical.has(d))
-    );
-    return [...designationOptions.map(d => d.value), ...extra];
-  }, [leads, getFieldOptions]);
+  // Keep observed database values (including blanks) separate from inline option lists.
+  const uniqueSources = useMemo(
+    () => Array.from(new Set(leads.map((lead) => lead.source ?? ""))),
+    [leads],
+  );
+  const uniqueMaterials = useMemo(
+    () => Array.from(new Set(leads.flatMap((lead) => (lead.material_interests as string[]) || []))),
+    [leads],
+  );
+  const uniqueCreatedBy = useMemo(
+    () => Array.from(new Set(leads.map((lead) => lead.created_by).filter(Boolean))),
+    [leads],
+  );
+  const uniqueStatuses = useMemo(
+    () => Array.from(new Set(leads.map((lead) => lead.status ?? ""))),
+    [leads],
+  );
+  const uniquePriorities = useMemo(
+    () => Array.from(new Set(leads.map((lead) => String(lead.priority ?? "")))),
+    [leads],
+  );
+  const uniqueDesignations = useMemo(
+    () => Array.from(new Set(leads.map((lead) => lead.designation ?? ""))),
+    [leads],
+  );
+  const uniqueConstructionStages = useMemo(
+    () => Array.from(new Set(leads.map((lead) => lead.construction_stage ?? ""))),
+    [leads],
+  );
+  const inlineUniqueSources = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("leads", "source"), uniqueSources, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueSources],
+  );
+  const inlineUniqueMaterials = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("leads", "material_interests"), uniqueMaterials, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueMaterials],
+  );
+  const inlineUniqueDesignations = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("leads", "designation"), uniqueDesignations, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueDesignations],
+  );
+  const inlineUniqueConstructionStages = useMemo(
+    () => buildDynamicFilterOptions(getFieldOptions("leads", "construction_stage"), uniqueConstructionStages, { includeUnspecified: true }).map((option) => option.value),
+    [getFieldOptions, uniqueConstructionStages],
+  );
+  const inlineStatusOptions = useMemo(
+    () => buildDynamicFilterOptions(
+      [...getFieldOptions("leads", "status"), ...Object.entries(statuses).map(([value, option]) => ({ value, label: option.label }))],
+      uniqueStatuses,
+      { includeUnspecified: true },
+    ),
+    [getFieldOptions, uniqueStatuses],
+  );
+  const inlineStatuses: Record<string, { label: string; className: string }> = Object.fromEntries(
+    inlineStatusOptions.map((option) => [
+      option.value,
+      {
+        label: option.label,
+        className: statuses[option.value]?.className || "bg-gray-50 text-gray-600 hover:bg-gray-50",
+      },
+    ]),
+  );
+  const inlinePriorityOptions = useMemo(
+    () => buildDynamicFilterOptions(
+      [...getFieldOptions("leads", "priority"), ...Object.entries(priorities).map(([value, option]) => ({ value, label: option.label }))],
+      uniquePriorities,
+      { includeUnspecified: true },
+    ),
+    [getFieldOptions, uniquePriorities],
+  );
+  const inlinePriorities = Object.fromEntries(
+    inlinePriorityOptions.map((option) => [
+      option.value,
+      {
+        label: option.label,
+        color: priorities[Number(option.value) as keyof typeof priorities]?.color || "text-gray-600",
+      },
+    ]),
+  ) as Record<number, { label: string; color: string }>;
 
   const designationLabel = useCallback((key: string): string => {
-    return getOptionLabel('leads', 'designation', key);
+    return getOptionLabel("leads", "designation", key);
   }, [getOptionLabel]);
-
-  const uniqueConstructionStages = useMemo(() => {
-    const stageOptions = getFieldOptions('leads', 'construction_stage');
-    const canonical = new Set(stageOptions.map(o => o.value));
-    const extra = new Set(
-      leads.map(l => l.construction_stage).filter((c): c is string => !!c && !canonical.has(c))
-    );
-    return [...stageOptions.map(o => o.value), ...extra];
-  }, [leads, getFieldOptions]);
 
   // Build staff-based creator display map
   const createdByDisplayMap = useMemo(() => {
@@ -367,40 +427,22 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
     return displayMap;
   }, [uniqueCreatedBy, staffMembers]);
 
-  // Build staff-based assignee filter (same pattern as Tasks)
-  const { uniqueAssignedTo, assigneeDisplayMap } = useMemo(() => {
-    const displayMap = new Map<string, string>();
-    const options: string[] = [];
-
-    // Collect every unique assigned_to value that appears in leads
-    const rawValues = new Set<string>();
-    for (const lead of leads) {
-      if (lead.assigned_to) rawValues.add(lead.assigned_to);
+  // Canonical staff-name values are resolved against stored email/UUID aliases at evaluation time.
+  const { uniqueAssignedTo, uniqueAssignedToOptions, assigneeDisplayMap } = useMemo(() => {
+    const options = buildAssigneeFilterOptions(leads, staffMembers).map((option) => ({
+      ...option,
+      label: option.value === UNASSIGNED_FILTER_VALUE
+        ? option.label
+        : getStaffDisplayName(option.value, staffMembers) || option.label,
+    }));
+    if (!options.some((option) => option.value === UNASSIGNED_FILTER_VALUE)) {
+      options.push({ value: UNASSIGNED_FILTER_VALUE, label: "Unassigned" });
     }
-
-    // For each raw value, find the best display name
-    for (const rawValue of rawValues) {
-      const lower = rawValue.toLowerCase();
-
-      // Try to find a matching staff member by email OR name
-      const staffMatch = staffMembers.find(
-        s =>
-          (s.email && s.email.toLowerCase() === lower) ||
-          (s.name && s.name.toLowerCase() === lower)
-      );
-
-      const displayName = staffMatch?.name || rawValue;
-      // Key stays as rawValue (how it's stored in DB) for filtering to work
-      displayMap.set(rawValue, displayName);
-      options.push(rawValue);
-    }
-
-    // Sort by display name alphabetically
-    options.sort((a, b) =>
-      (displayMap.get(a) || a).localeCompare(displayMap.get(b) || b)
-    );
-
-    return { uniqueAssignedTo: options, assigneeDisplayMap: displayMap };
+    return {
+      uniqueAssignedTo: options.map((option) => option.value),
+      uniqueAssignedToOptions: options,
+      assigneeDisplayMap: new Map(options.map((option) => [option.value, option.label])),
+    };
   }, [leads, staffMembers]);
 
   const getLeadTaskTypes = useCallback((leadId: string): string[] => {
@@ -416,70 +458,40 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   }, [tasks]);
 
   // Filter and sort leads
+  const matchesLeadSavedFilter = (lead: (typeof leads)[number], config: Partial<FilterConfig>) =>
+    evaluateSavedFilter(lead as Record<string, any>, config, "leads", { staffMembers, getLeadTasks, getLeadTaskTypes });
+
   const filteredLeads = useMemo(() => {
-    let result = leads.filter(lead => {
-      const searchMatch = searchTerm.length < 2 || 
+    const liveConfig: Partial<FilterConfig> = {
+      statusFilter, assignedToFilter, sourceFilter, priorityFilter, materialsFilter,
+      constructionStageFilter, createdByFilter, designationFilter,
+      createdDateRange: {
+        from: createdDateRange.from ? formatDateOnlyLocal(createdDateRange.from) : null,
+        to: createdDateRange.to ? formatDateOnlyLocal(createdDateRange.to) : null,
+      },
+      lastFollowUpDateRange: {
+        from: lastFollowUpRange.from ? formatDateOnlyLocal(lastFollowUpRange.from) : null,
+        to: lastFollowUpRange.to ? formatDateOnlyLocal(lastFollowUpRange.to) : null,
+      },
+      nextFollowUpDateRange: {
+        from: nextFollowUpRange.from ? formatDateOnlyLocal(nextFollowUpRange.from) : null,
+        to: nextFollowUpRange.to ? formatDateOnlyLocal(nextFollowUpRange.to) : null,
+      },
+      tasksFilter, advancedRules: activeAdvancedRules,
+    };
+    let result = leads.filter((lead) => {
+      const searchMatch = searchTerm.length < 2 ||
         lead.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
         lead.phone.includes(searchTerm) ||
         (lead.email || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
         (lead.address || "").toLowerCase().includes(searchTerm.toLowerCase()) ||
         (lead.notes || "").toLowerCase().includes(searchTerm.toLowerCase());
-
-      const statusMatch = statusFilter.length === 0 || statusFilter.includes(lead.status);
-      const assignedMatch = assignedToFilter.length === 0 || assignedToFilter.includes(lead.assigned_to);
-      const sourceMatch = sourceFilter.length === 0 || sourceFilter.includes(lead.source);
-      const priorityMatch = priorityFilter.length === 0 || priorityFilter.includes(lead.priority.toString());
-      const materialsMatch = materialsFilter.length === 0 || materialsFilter.some(material => 
-        ((lead.material_interests as string[]) || []).includes(material)
-      );
-
-      const createdByMatch = (createdByFilter || []).length === 0 || (lead.created_by && (createdByFilter || []).includes(lead.created_by));
-      const designationMatch = (designationFilter || []).length === 0 || (lead.designation && (designationFilter || []).includes(lead.designation));
-      const constructionStageMatch = (constructionStageFilter || []).length === 0 || (lead.construction_stage && (constructionStageFilter || []).includes(lead.construction_stage));
-
-      // Date range helper: supports single-date selection, inclusive end-of-day, auto-swap
-      const dateInRange = (dateStr: string | null, range: DateRange): boolean => {
-        if (!range.from && !range.to) return true;
-        if (!dateStr) return !range.from && !range.to; // if no date on lead, only pass if no filter set
-        const date = new Date(dateStr);
-        let from = range.from;
-        let to = range.to;
-        // Auto-swap if from > to
-        if (from && to && from > to) { [from, to] = [to, from]; }
-        const toEnd = to ? new Date(to.getFullYear(), to.getMonth(), to.getDate(), 23, 59, 59, 999) : undefined;
-        if (from && toEnd) return date >= from && date <= toEnd;
-        if (from) return date >= from;
-        if (toEnd) return date <= toEnd;
-        return true;
-      };
-
-      const createdDateMatch = dateInRange(lead.created_at, createdDateRange);
-      const lastFollowUpMatch = dateInRange(lead.last_follow_up, lastFollowUpRange);
-      const nextFollowUpMatch = dateInRange(lead.next_follow_up, nextFollowUpRange);
-
-      // Tasks filter
-      const tasksMatch = tasksFilter.length === 0 || (() => {
-        const taskInfo = getLeadTasks(lead.id);
-        return tasksFilter.some(f => {
-          if (f === "has_tasks") return taskInfo.total > 0;
-          if (f === "has_overdue") return taskInfo.overdue > 0;
-          if (f === "no_tasks") return taskInfo.total === 0;
-          return true;
-        });
-      })();
-
-      const advancedMatch = activeAdvancedRules.length === 0 ||
-        evaluateRules(lead as Record<string, any>, activeAdvancedRules, { getLeadTasks, getLeadTaskTypes });
-      return searchMatch && statusMatch && assignedMatch && sourceMatch && priorityMatch && 
-             materialsMatch && createdByMatch && designationMatch && constructionStageMatch && createdDateMatch && lastFollowUpMatch && nextFollowUpMatch && tasksMatch && advancedMatch;
+      return searchMatch && matchesLeadSavedFilter(lead, liveConfig);
     });
-
-    // Apply sorting
     if (sortField && sortDirection) {
       result = [...result].sort((a, b) => {
         let aVal: any;
         let bVal: any;
-        
         if (sortField === "tasks") {
           aVal = getLeadTasks(a.id).total;
           bVal = getLeadTasks(b.id).total;
@@ -487,39 +499,36 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
           aVal = a[sortField];
           bVal = b[sortField];
         }
-        
         if (aVal === null || aVal === undefined) aVal = "";
         if (bVal === null || bVal === undefined) bVal = "";
-        
         if (typeof aVal === "string") aVal = aVal.toLowerCase();
         if (typeof bVal === "string") bVal = bVal.toLowerCase();
-        
         if (aVal < bVal) return sortDirection === "asc" ? -1 : 1;
         if (aVal > bVal) return sortDirection === "asc" ? 1 : -1;
         return 0;
       });
     }
-
     return result;
-  }, [leads, searchTerm, statusFilter, assignedToFilter, sourceFilter, priorityFilter, 
-      materialsFilter, constructionStageFilter, createdByFilter, designationFilter, createdDateRange, lastFollowUpRange, nextFollowUpRange, tasksFilter, sortField, sortDirection, getLeadTasks, getLeadTaskTypes, activeAdvancedRules]);
+  }, [leads, searchTerm, statusFilter, assignedToFilter, sourceFilter, priorityFilter, materialsFilter,
+      constructionStageFilter, createdByFilter, designationFilter, createdDateRange, lastFollowUpRange,
+      nextFollowUpRange, tasksFilter, sortField, sortDirection, getLeadTasks, getLeadTaskTypes,
+      activeAdvancedRules, staffMembers]);
 
-  // Filter counts for saved filters
-  const getFilterCount = (filter: SavedFilter): number => {
-    const config = filter.filter_config;
-    return leads.filter(lead => {
-      const statusMatch = config.statusFilter.length === 0 || config.statusFilter.includes(lead.status);
-      const assignedMatch = config.assignedToFilter.length === 0 || config.assignedToFilter.includes(lead.assigned_to);
-      const sourceMatch = config.sourceFilter.length === 0 || config.sourceFilter.includes(lead.source);
-      const priorityMatch = config.priorityFilter.length === 0 || config.priorityFilter.includes(lead.priority.toString());
-      const materialsMatch = config.materialsFilter.length === 0 || config.materialsFilter.some(material => 
-        ((lead.material_interests as string[]) || []).includes(material)
-      );
-      const advancedMatch = ((config as any).advancedRules?.length || 0) === 0 ||
-        evaluateRules(lead as Record<string, any>, (config as any).advancedRules || [], { getLeadTasks, getLeadTaskTypes });
-      return statusMatch && assignedMatch && sourceMatch && priorityMatch && materialsMatch && advancedMatch;
-    }).length;
-  };
+  const savedFilterCounts = useMemo(
+    () => new Map(
+      savedFilters.map((filter) => [
+        filter.id,
+        leads.filter((lead) =>
+          matchesLeadSavedFilter(lead, normalizeSavedFilterConfig(filter.filter_config, "leads")),
+        ).length,
+      ]),
+    ),
+    [savedFilters, leads, staffMembers, getLeadTasks, getLeadTaskTypes],
+  );
+
+  const getFilterCount = (filter: SavedFilter): number =>
+    savedFilterCounts.get(filter.id) ?? 0;
+
 
   const handleViewModeChange = (mode: "list" | "kanban") => {
     setViewMode(mode);
@@ -610,42 +619,36 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   };
 
   const applyFilter = (filter: SavedFilter) => {
-    const config = filter.filter_config;
+    const config = normalizeSavedFilterConfig(filter.filter_config, "leads");
+    setCreatedByFilter(config.createdByFilter || []);
+    setTasksFilter(Array.isArray(config.tasksFilter) ? config.tasksFilter : config.tasksFilter ? [config.tasksFilter] : config.pendingTasksFilter || []);
     setStatusFilter(config.statusFilter || []);
     setAssignedToFilter(config.assignedToFilter || []);
     setSourceFilter(config.sourceFilter || []);
     setPriorityFilter(config.priorityFilter || []);
     setMaterialsFilter(config.materialsFilter || []);
 
-    // Extract constructionStageFilter and designationFilter from advancedRules if not present in legacy config fields
-    const constructionStageFromRules: string[] = [];
-    const designationFromRules: string[] = [];
-    if (config.advancedRules) {
-      config.advancedRules.forEach((rule) => {
-        if (rule.operator === "equals" && rule.value) {
-          if (rule.field === "construction_stage") {
-            constructionStageFromRules.push(rule.value);
-          } else if (rule.field === "designation") {
-            designationFromRules.push(rule.value);
-          }
-        }
-      });
-    }
-
-    setConstructionStageFilter(config.constructionStageFilter || constructionStageFromRules);
-    setDesignationFilter(config.designationFilter || designationFromRules);
+    // Advanced rules keep their own AND/OR logic. Copying construction stage or
+    // designation values out of advancedRules into the manual toolbar filters
+    // would collapse OR rules into AND, so those selectors stay empty whenever
+    // advanced rules are present. Legacy filters are only restored otherwise.
+    const hasAdvancedRules = Boolean(config.advancedRules && config.advancedRules.length > 0);
+    setConstructionStageFilter(hasAdvancedRules ? [] : config.constructionStageFilter || []);
+    setDesignationFilter(hasAdvancedRules ? [] : config.designationFilter || []);
 
     setCreatedDateRange({
-      from: config.createdDateRange?.from ? new Date(config.createdDateRange.from) : undefined,
-      to: config.createdDateRange?.to ? new Date(config.createdDateRange.to) : undefined,
+      from: config.createdDateRange?.from ? parseCalendarDateLocal(config.createdDateRange.from) ?? undefined : undefined,
+      to: config.createdDateRange?.to ? parseCalendarDateLocal(config.createdDateRange.to) ?? undefined : undefined,
     });
+    const lastFollowUp = config.lastFollowUpDateRange || config.lastFollowUpRange;
     setLastFollowUpRange({
-      from: config.lastFollowUpRange?.from ? new Date(config.lastFollowUpRange.from) : undefined,
-      to: config.lastFollowUpRange?.to ? new Date(config.lastFollowUpRange.to) : undefined,
+      from: lastFollowUp?.from ? parseCalendarDateLocal(lastFollowUp.from) ?? undefined : undefined,
+      to: lastFollowUp?.to ? parseCalendarDateLocal(lastFollowUp.to) ?? undefined : undefined,
     });
+    const nextFollowUp = config.nextFollowUpDateRange || config.nextFollowUpRange;
     setNextFollowUpRange({
-      from: config.nextFollowUpRange?.from ? new Date(config.nextFollowUpRange.from) : undefined,
-      to: config.nextFollowUpRange?.to ? new Date(config.nextFollowUpRange.to) : undefined,
+      from: nextFollowUp?.from ? parseCalendarDateLocal(nextFollowUp.from) ?? undefined : undefined,
+      to: nextFollowUp?.to ? parseCalendarDateLocal(nextFollowUp.to) ?? undefined : undefined,
     });
     setActiveAdvancedRules((config as any).advancedRules || []);
     setActiveFilterId(filter.id);
@@ -667,6 +670,22 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
     setActiveAdvancedRules([]);
     setActiveFilterId(null);
   };
+  
+  const hasActiveFilters =
+    statusFilter.length > 0 ||
+    assignedToFilter.length > 0 ||
+    sourceFilter.length > 0 ||
+    priorityFilter.length > 0 ||
+    materialsFilter.length > 0 ||
+    constructionStageFilter.length > 0 ||
+    createdByFilter.length > 0 ||
+    designationFilter.length > 0 ||
+    tasksFilter.length > 0 ||
+    Boolean(createdDateRange.from || createdDateRange.to) ||
+    Boolean(lastFollowUpRange.from || lastFollowUpRange.to) ||
+    Boolean(nextFollowUpRange.from || nextFollowUpRange.to) ||
+    activeAdvancedRules.length > 0;
+
 
   const handleEditFilter = (filter: SavedFilter) => {
     setEditingFilter(filter);
@@ -958,7 +977,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
               onSelectionChange(checked ? [...selected, option] : selected.filter(s => s !== option));
             }}
           >
-            {renderLabel ? renderLabel(option) : option}
+            {filterOptionLabel(option, renderLabel ? renderLabel(option) : option)}
           </DropdownMenuCheckboxItem>
         ))}
         {selected.length > 0 && (
@@ -1055,21 +1074,33 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
     <div className="space-y-4">
       {/* Saved Filters Quick Access */}
       {savedFilters.length > 0 && (
-        <div className="flex flex-wrap gap-2">
-          {savedFilters.map((filter) => (
-            <Button
-              key={filter.id}
-              variant={activeFilterId === filter.id ? "default" : "outline"}
-              size="sm"
-              onClick={() => applyFilter(filter)}
-              className="gap-1"
-            >
-              <span className="font-semibold">{getFilterCount(filter)}</span>
-              <span>{filter.name}</span>
-            </Button>
-          ))}
+        <div className="flex items-center gap-2 mb-4 overflow-x-auto pb-2 scrollbar-none">
+          {savedFilters.map((filter) => {
+            const count = getFilterCount(filter);
+            const isActive = activeFilterId === filter.id;
+            return (
+              <Button
+                key={filter.id}
+                variant={isActive ? "default" : "outline"}
+                size="sm"
+                onClick={() => applyFilter(filter)}
+                className="rounded-full px-4 h-8 shrink-0"
+              >
+                {filter.name}
+                <Badge
+                  variant="secondary"
+                  className={cn(
+                    "ml-2 h-5 min-w-[20px] px-1 justify-center rounded-full text-[10px] border-none font-medium",
+                    isActive ? "bg-primary-foreground/20 text-primary-foreground" : "bg-background/50 text-muted-foreground",
+                  )}
+                >
+                  {count}
+                </Badge>
+              </Button>
+            );
+          })}
           {activeFilterId && (
-            <Button variant="ghost" size="sm" onClick={clearFilters}>
+            <Button variant="ghost" size="sm" className="shrink-0" onClick={clearFilters}>
               <X className="h-4 w-4 mr-1" />
               Clear
             </Button>
@@ -1154,6 +1185,12 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
             <Button variant="outline" size="sm" onClick={() => setManageFiltersDialogOpen(true)}>
               <SlidersHorizontal className="mr-2 h-4 w-4" />
               Manage Filters
+            </Button>
+          )}
+
+          {hasActiveFilters && (
+            <Button variant="outline" size="sm" onClick={clearFilters}>
+              <X className="mr-1 h-4 w-4" /> Clear Filters
             </Button>
           )}
 
@@ -1244,16 +1281,16 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
           setLastFollowUpRange={setLastFollowUpRange}
           nextFollowUpRange={nextFollowUpRange}
           setNextFollowUpRange={setNextFollowUpRange}
-          uniqueSources={uniqueSources}
-          uniqueMaterials={uniqueMaterials}
+          uniqueSources={inlineUniqueSources}
+          uniqueMaterials={inlineUniqueMaterials}
           uniqueAssignedTo={uniqueAssignedTo}
           assigneeDisplayMap={assigneeDisplayMap}
           uniqueCreatedBy={uniqueCreatedBy}
-          uniqueDesignations={uniqueDesignations}
-          uniqueConstructionStages={uniqueConstructionStages}
+          uniqueDesignations={inlineUniqueDesignations}
+          uniqueConstructionStages={inlineUniqueConstructionStages}
           designationLabel={designationLabel}
-          statuses={statuses}
-          priorities={priorities}
+          statuses={inlineStatuses}
+          priorities={inlinePriorities}
           SortableHeader={SortableHeader}
           MultiSelectFilter={MultiSelectFilter}
           DateRangeFilter={DateRangeFilter}
@@ -1280,11 +1317,14 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
         onUpdate={updateFilter}
         editingFilter={editingFilter}
         uniqueSources={uniqueSources}
-        uniqueAssignedTo={uniqueAssignedTo}
+        uniqueAssignedTo={uniqueAssignedToOptions}
+        uniqueStatuses={uniqueStatuses}
+        uniquePriorities={uniquePriorities}
         uniqueMaterials={uniqueMaterials}
         uniqueCreatedBy={uniqueCreatedBy}
         createdByDisplayMap={createdByDisplayMap}
         uniqueDesignations={uniqueDesignations}
+        uniqueConstructionStages={uniqueConstructionStages}
       />
 
       <ManageFiltersDialog

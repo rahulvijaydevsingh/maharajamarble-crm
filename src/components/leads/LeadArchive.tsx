@@ -34,6 +34,8 @@ import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { fetchAllPages } from "@/lib/supabasePagination";
+import { buildDynamicFilterOptions, matchesDynamicOptionFilter } from "@/lib/filterOptions";
 
 interface ArchivedLead {
   id: string;
@@ -63,6 +65,27 @@ const LOST_REASON_LABELS: Record<string, string> = {
   other: "Other",
 };
 
+// All archive timestamps are rendered in IST (Asia/Kolkata) regardless of host TZ.
+const istDateFormat = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+});
+const istDateTimeFormat = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: true,
+});
+const formatIstDate = (value: string | null | undefined): string =>
+  value ? istDateFormat.format(new Date(value)) : "-";
+const formatIstDateTime = (value: string | null | undefined): string =>
+  value ? istDateTimeFormat.format(new Date(value)) : "-";
+
 export function LeadArchive() {
   const { toast } = useToast();
   const navigate = useNavigate();
@@ -83,11 +106,17 @@ export function LeadArchive() {
   const fetchArchivedLeads = async () => {
     setLoading(true);
     try {
-      const { data, error } = await supabase
-        .from("leads")
-        .select("*")
-        .eq("status", "lost")
-        .order("lost_at", { ascending: false });
+      // Paginate beyond the PostgREST page size so large archives never silently truncate.
+      const { data, error } = await fetchAllPages<ArchivedLead>(async (from, to) => {
+        const result = await supabase
+          .from("leads")
+          .select("*")
+          .eq("status", "lost")
+          .order("lost_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(from, to);
+        return { data: result.data, error: result.error };
+      });
 
       if (error) throw error;
       setLeads((data || []) as unknown as ArchivedLead[]);
@@ -141,6 +170,18 @@ export function LeadArchive() {
     };
   }, [viewingLead?.id]);
 
+  // Dynamic lost-reason options: canonical tokens plus observed values (with
+  // "Unspecified" whenever blank reasons exist in the archive).
+  const lostReasonOptions = useMemo(
+    () =>
+      buildDynamicFilterOptions(
+        Object.entries(LOST_REASON_LABELS).map(([value, label]) => ({ value, label })),
+        leads.map((lead) => lead.lost_reason ?? ""),
+        { includeUnspecified: true },
+      ),
+    [leads],
+  );
+
   const filteredLeads = useMemo(() => {
     let result = leads;
     if (searchQuery) {
@@ -153,7 +194,7 @@ export function LeadArchive() {
       );
     }
     if (reasonFilter !== "all") {
-      result = result.filter((l) => l.lost_reason === reasonFilter);
+      result = result.filter((l) => matchesDynamicOptionFilter(l.lost_reason, [reasonFilter]));
     }
     return result;
   }, [leads, searchQuery, reasonFilter]);
@@ -235,8 +276,8 @@ export function LeadArchive() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All Reasons</SelectItem>
-            {Object.entries(LOST_REASON_LABELS).map(([key, label]) => (
-              <SelectItem key={key} value={key}>{label}</SelectItem>
+            {lostReasonOptions.map((option) => (
+              <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
             ))}
           </SelectContent>
         </Select>
@@ -284,9 +325,7 @@ export function LeadArchive() {
                     )}
                   </TableCell>
                   <TableCell className="text-sm text-muted-foreground">
-                    {lead.lost_at
-                      ? format(new Date(lead.lost_at), "dd MMM yyyy")
-                      : "-"}
+                    {formatIstDate(lead.lost_at)}
                   </TableCell>
                   <TableCell className="text-sm">{lead.assigned_to}</TableCell>
                   <TableCell>
@@ -299,7 +338,7 @@ export function LeadArchive() {
                             : "text-muted-foreground"
                         )}
                       >
-                        {format(new Date(lead.cooling_off_due_date), "dd MMM yyyy")}
+                        {formatIstDate(lead.cooling_off_due_date)}
                         {new Date(lead.cooling_off_due_date) <= new Date() && " ✓ Due"}
                       </span>
                     ) : (
@@ -411,13 +450,13 @@ export function LeadArchive() {
                     <div>
                       <Label className="text-muted-foreground text-xs uppercase tracking-wider">Lost Date</Label>
                       <p className="text-sm font-medium">
-                        {viewingLead.lost_at ? format(new Date(viewingLead.lost_at), "PPP") : "-"}
+                        {formatIstDateTime(viewingLead.lost_at)}
                       </p>
                     </div>
                     <div>
                       <Label className="text-muted-foreground text-xs uppercase tracking-wider">Re-engagement Due</Label>
                       <p className="text-sm font-medium">
-                        {viewingLead.cooling_off_due_date ? format(new Date(viewingLead.cooling_off_due_date), "PPP") : "-"}
+                        {formatIstDate(viewingLead.cooling_off_due_date)}
                       </p>
                     </div>
                     {viewingLead.lost_reason_notes && (

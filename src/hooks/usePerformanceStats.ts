@@ -1,6 +1,10 @@
 import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { startOfMonth, endOfMonth, subMonths, parseISO, differenceInHours } from "date-fns";
+import { fetchAllPages } from "@/lib/supabasePagination";
+import { matchesStaffAssignment } from "@/lib/staffIdentity";
+import { calculateTaskStatus } from "@/lib/taskStatusService";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 
 export interface StaffPerformance {
   staffId: string;
@@ -71,57 +75,94 @@ export function usePerformanceStats(period: "this_month" | "last_month" | "last_
         if (r) roleMap[p.id] = r as string;
       }
 
-      // Build queries with optional date filters
-      let leadsQuery = supabase.from("leads").select("id, created_by, status, is_converted, created_at, lost_at");
-      let tasksQuery = supabase.from("tasks").select("id, assigned_to, status, created_at, completed_at, due_date");
-      let customersQuery = supabase.from("customers").select("id, created_by, created_at");
-      let quotationsQuery = supabase.from("quotations").select("id, created_by, created_at");
+      // Paginated queries: each page builds a fresh builder so .range() chains
+      // never accumulate across pages. Leads keep the soft-delete exclusion.
+      const s = start ? start.toISOString() : "";
+      const e = end ? end.toISOString() : "";
+      const fetchLeadsPage = (from: number, to: number) => {
+        let query = supabase.from("leads").select("id, created_by, status, is_converted, created_at, lost_at, deleted_at").is("deleted_at", null);
+        if (start && end) {
+          query = query.gte("created_at", s).lte("created_at", e);
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
+      const fetchTasksPage = (from: number, to: number) => {
+        let query = supabase.from("tasks").select("id, assigned_to, status, created_at, completed_at, due_date");
+        if (start && end) {
+          query = query.gte("created_at", s).lte("created_at", e);
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
+      const fetchCustomersPage = (from: number, to: number) => {
+        let query = supabase.from("customers").select("id, created_by, created_at");
+        if (start && end) {
+          query = query.gte("created_at", s).lte("created_at", e);
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
+      const fetchQuotationsPage = (from: number, to: number) => {
+        let query = supabase.from("quotations").select("id, created_by, created_at");
+        if (start && end) {
+          query = query.gte("created_at", s).lte("created_at", e);
+        }
+        return query.order("id", { ascending: true }).range(from, to);
+      };
 
-      if (start && end) {
-        const s = start.toISOString();
-        const e = end.toISOString();
-        leadsQuery = leadsQuery.gte("created_at", s).lte("created_at", e);
-        tasksQuery = tasksQuery.gte("created_at", s).lte("created_at", e);
-        customersQuery = customersQuery.gte("created_at", s).lte("created_at", e);
-        quotationsQuery = quotationsQuery.gte("created_at", s).lte("created_at", e);
-      }
+      const [leadsResult, tasksResult, customersResult, quotationsResult] = await Promise.all([
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchLeadsPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchTasksPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchCustomersPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
+        fetchAllPages<any>(async (from, to) => {
+          const result = await fetchQuotationsPage(from, to);
+          return { data: result.data, error: result.error };
+        }),
+      ]);
+      if (leadsResult.error) throw leadsResult.error;
+      if (tasksResult.error) throw tasksResult.error;
+      if (customersResult.error) throw customersResult.error;
+      if (quotationsResult.error) throw quotationsResult.error;
 
-      const [
-        { data: leads },
-        { data: tasks },
-        { data: customers },
-        { data: quotations },
-      ] = await Promise.all([leadsQuery, tasksQuery, customersQuery, quotationsQuery]);
+      const leads = leadsResult.data;
+      const tasks = tasksResult.data;
+      const customers = customersResult.data;
+      const quotations = quotationsResult.data;
 
       const now = new Date();
       const staffPerf: StaffPerformance[] = profiles.map((p) => {
         const email = p.email || "";
         const name = p.full_name || email;
+        const staffIdentity = [{ id: p.id, full_name: name, email }];
 
-        const myLeads = (leads || []).filter(l => l.created_by === email || l.created_by === name);
+        const myLeads = (leads || []).filter(l => matchesStaffAssignment(l.created_by ?? null, [email, name], staffIdentity));
         const leadsCreated = myLeads.length;
         const leadsConverted = myLeads.filter(l => l.is_converted).length;
         const leadsLost = myLeads.filter(l => l.status === "lost").length;
 
-        const myTasks = (tasks || []).filter(t => t.assigned_to === email || t.assigned_to === name);
-        const tasksCompleted = myTasks.filter(t => t.status === "Completed").length;
-        const tasksOverdue = myTasks.filter(t =>
-          t.status !== "Completed" && t.status !== "Cancelled" &&
-          t.due_date && new Date(t.due_date) < now
-        ).length;
-        const tasksPending = myTasks.filter(t =>
-          t.status !== "Completed" && t.status !== "Cancelled"
-        ).length;
+        const myTasks = (tasks || []).filter(t => matchesStaffAssignment(t.assigned_to ?? null, [email, name], staffIdentity));
+        const tasksCompleted = myTasks.filter(t => calculateTaskStatus(t, now) === "Completed").length;
+        const tasksOverdue = myTasks.filter(t => calculateTaskStatus(t, now) === "Overdue").length;
+        const tasksPending = myTasks.filter(t => !isTerminalTaskStatus(calculateTaskStatus(t, now))).length;
 
-        const completedWithTime = myTasks.filter(t => t.completed_at && t.created_at);
+        const completedWithTime = myTasks.filter(
+          t => t.completed_at && t.created_at && calculateTaskStatus(t, now) === "Completed",
+        );
         const avgHours = completedWithTime.length > 0
           ? completedWithTime.reduce((sum, t) =>
               sum + differenceInHours(parseISO(t.completed_at!), parseISO(t.created_at)), 0
             ) / completedWithTime.length
           : null;
 
-        const customersCreated = (customers || []).filter(c => c.created_by === email || c.created_by === name).length;
-        const quotationsCreated = (quotations || []).filter(q => q.created_by === email || q.created_by === name).length;
+        const customersCreated = (customers || []).filter(c => matchesStaffAssignment(c.created_by ?? null, [email, name], staffIdentity)).length;
+        const quotationsCreated = (quotations || []).filter(q => matchesStaffAssignment(q.created_by ?? null, [email, name], staffIdentity)).length;
 
         return {
           staffId: p.id,

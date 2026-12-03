@@ -1,4 +1,6 @@
 import React, { useState, useEffect } from "react";
+import { DateRuleValue } from "@/components/filters/DateRuleValue";
+import { buildDynamicFilterOptions } from "@/lib/filterOptions";
 import {
   Dialog,
   DialogContent,
@@ -29,6 +31,8 @@ import { format } from "date-fns";
 import { CalendarIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
+import { UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
+import { useToast } from "@/hooks/use-toast";
 
 interface FilterRule {
   id: string;
@@ -45,7 +49,12 @@ interface CustomerSavedFilterDialogProps {
   onSave: (filter: SavedFilterInsert) => Promise<any>;
   onUpdate?: (id: string, filter: Partial<SavedFilterInsert>) => Promise<any>;
   editingFilter?: SavedFilter | null;
-  uniqueAssignedTo: string[];
+  /** Canonical assignee options (full-name values + explicit "Unassigned"). */
+  uniqueAssignedTo: Array<{ value: string; label: string }>;
+  uniqueStatuses: string[];
+  uniquePriorities: string[];
+  /** Observed customer source values (blanks preserved). */
+  uniqueSources: string[];
 }
 
 const FIELD_OPTIONS = [
@@ -98,8 +107,10 @@ const OPERATORS = {
   ],
   date: [
     { value: "equals", label: "equals" },
+    { value: "is", label: "is" },
     { value: "before", label: "before" },
     { value: "after", label: "after" },
+    { value: "between", label: "between" },
     { value: "is_empty", label: "is empty" },
     { value: "is_not_empty", label: "is not empty" },
     { value: "today", label: "is today" },
@@ -114,6 +125,9 @@ const OPERATORS = {
   ],
 };
 
+// Date operators that require a non-empty rule value.
+const DATE_VALUE_OPERATORS = ["equals", "is", "before", "after", "between"];
+
 export function CustomerSavedFilterDialog({
   open,
   onOpenChange,
@@ -121,8 +135,12 @@ export function CustomerSavedFilterDialog({
   onUpdate,
   editingFilter,
   uniqueAssignedTo,
+  uniqueStatuses,
+  uniquePriorities,
+  uniqueSources,
 }: CustomerSavedFilterDialogProps) {
   const { getFieldOptions } = useControlPanelSettings();
+  const { toast } = useToast();
   const [rules, setRules] = useState<FilterRule[]>([]);
   const [filterName, setFilterName] = useState("");
   const [isShared, setIsShared] = useState(false);
@@ -195,17 +213,20 @@ export function CustomerSavedFilterDialog({
   const getValueOptions = (field: string) => {
     switch (field) {
       case "status": {
-        const canonical = getFieldOptions('customers', 'customer_status');
-        return canonical.map(o => ({ value: o.value, label: o.label }));
+        return buildDynamicFilterOptions(getFieldOptions("customers", "customer_status"), uniqueStatuses, { includeUnspecified: true });
       }
       case "priority": {
-        const canonical = getFieldOptions('customers', 'priority');
-        return canonical.map(o => ({ value: o.value, label: o.label }));
+        return buildDynamicFilterOptions(getFieldOptions("customers", "priority"), uniquePriorities, { includeUnspecified: true });
       }
       case "source":
-        return getFieldOptions("leads", "source").map((option) => ({ value: option.value, label: option.label }));
-      case "assigned_to":
-        return uniqueAssignedTo.map((a) => ({ value: a, label: a }));
+        return buildDynamicFilterOptions(getFieldOptions("leads", "source"), uniqueSources, { includeUnspecified: true });
+      case "assigned_to": {
+        const options = (uniqueAssignedTo || []).map((option) => ({ ...option }));
+        if (!options.some((option) => option.value === UNASSIGNED_FILTER_VALUE)) {
+          options.push({ value: UNASSIGNED_FILTER_VALUE, label: "Unassigned" });
+        }
+        return options;
+      }
       case "pending_tasks":
         return [
           { value: "has_pending", label: "Has Pending Tasks" },
@@ -243,6 +264,23 @@ export function CustomerSavedFilterDialog({
 
   const handleSubmit = async () => {
     if (!filterName.trim()) return;
+
+    // Block saving date rules whose operator requires a value but has none.
+    const emptyDateRule = rules.find(
+      (rule) =>
+        rule.field &&
+        getFieldType(rule.field) === "date" &&
+        DATE_VALUE_OPERATORS.includes(rule.operator) &&
+        !rule.value.trim(),
+    );
+    if (emptyDateRule) {
+      toast({
+        title: "Date value required",
+        description: `The "${FIELD_OPTIONS.find((f) => f.value === emptyDateRule.field)?.label || emptyDateRule.field}" rule uses "${emptyDateRule.operator}" and needs a date value.`,
+        variant: "destructive",
+      });
+      return;
+    }
     setIsSubmitting(true);
     try {
       const filterConfig = buildFilterConfig();
@@ -351,7 +389,11 @@ export function CustomerSavedFilterDialog({
                   </Select>
 
                   {rule.field && (
-                    <Select value={rule.operator} onValueChange={(v) => updateRule(rule.id, { operator: v })}>
+                    <Select value={rule.operator} onValueChange={(v) => updateRule(rule.id, {
+                      operator: v,
+                      // Switching to a different date operator invalidates the old value format.
+                      value: getFieldType(rule.field) === "date" ? "" : rule.value,
+                    })}>
                       <SelectTrigger className="w-[140px]">
                         <SelectValue placeholder="Operator" />
                       </SelectTrigger>
@@ -376,17 +418,7 @@ export function CustomerSavedFilterDialog({
                         </SelectContent>
                       </Select>
                     ) : getFieldType(rule.field) === "date" ? (
-                      <Popover>
-                        <PopoverTrigger asChild>
-                          <Button variant="outline" className={cn("flex-1 justify-start text-left font-normal", !rule.value && "text-muted-foreground")}>
-                            <CalendarIcon className="mr-2 h-4 w-4" />
-                            {rule.value ? format(new Date(rule.value), "PPP") : "Pick a date"}
-                          </Button>
-                        </PopoverTrigger>
-                        <PopoverContent className="w-auto p-0">
-                          <Calendar mode="single" selected={rule.value ? new Date(rule.value) : undefined} onSelect={(date) => updateRule(rule.id, { value: date?.toISOString() || "" })} />
-                        </PopoverContent>
-                      </Popover>
+                      <DateRuleValue value={rule.value} isRange={rule.operator === "between"} onChange={(value) => updateRule(rule.id, { value })} />
                     ) : (
                       <Input
                         type={getFieldType(rule.field) === "number" ? "number" : "text"}
