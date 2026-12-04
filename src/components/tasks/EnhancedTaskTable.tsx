@@ -543,6 +543,9 @@ export function EnhancedTaskTable({
   const [bulkRescheduleTimeMode, setBulkRescheduleTimeMode] = useState<BulkRescheduleTimeMode>("keep");
   const [bulkRescheduleTime, setBulkRescheduleTime] = useState("10:00");
   const [bulkRescheduleReason, setBulkRescheduleReason] = useState("");
+  // Double-submit lock: a bulk write is in flight. Buttons and the dialog
+  // close path consult this so a second click cannot re-run the batch.
+  const [bulkActionSubmitting, setBulkActionSubmitting] = useState(false);
 
   const resetBulkRescheduleFields = () => {
     setBulkRescheduleDate(undefined);
@@ -590,10 +593,19 @@ export function EnhancedTaskTable({
       ...task,
       computedStatus: task.calculatedStatus || calculateTaskStatus(task) || task.status
     }));
-    if (boardMode === "lost") return mapped.filter(isLostLeadTask);
-    if (boardMode === "recycle") return mapped.filter(isRecycleBinTask);
-    return mapped.filter(isActiveBoardTask);
+    // Capture "now" once so every predicate receives a real Date instead of
+    // the array index (the bare-filter form passed the index as `now`).
+    const now = new Date();
+    if (boardMode === "lost") return mapped.filter((task) => isLostLeadTask(task, now));
+    if (boardMode === "recycle") return mapped.filter((task) => isRecycleBinTask(task));
+    return mapped.filter((task) => isActiveBoardTask(task, now));
   }, [tasks, boardMode]);
+
+  // Selections must never carry across the Active / Lost / Recycle boards —
+  // a task picked on one board is rarely valid on another.
+  useEffect(() => {
+    setSelectedTasks([]);
+  }, [boardMode]);
 
   // Preserve raw observations for saved-filter dialogs; derive merged options for inline controls.
   const uniqueTypes = useMemo(
@@ -814,6 +826,7 @@ export function EnhancedTaskTable({
 
   // Bulk actions
   const handleBulkAction = async () => {
+    if (bulkActionSubmitting) return;
     if (selectedTasks.length === 0) return;
 
     // Filter sentinels are read-side only. They must never reach the assigned_to
@@ -838,21 +851,49 @@ export function EnhancedTaskTable({
       }
 
       try {
+        setBulkActionSubmitting(true);
         const result = await bulkRescheduleTasks(Array.from(selectedTasks), {
           dueDate: format(bulkRescheduleDate, "yyyy-MM-dd"),
           timeMode: bulkRescheduleTimeMode,
           dueTime: bulkRescheduleTimeMode === "set" ? bulkRescheduleTime : null,
           reason: bulkRescheduleReason,
         });
+
+        const auditSuffix = result.auditWarningCount > 0
+          ? ` · ${result.auditWarningCount} audit log warning${result.auditWarningCount === 1 ? "" : "s"}`
+          : "";
+
+        if (result.updatedCount === 0 && result.failedCount > 0) {
+          // Nothing committed: keep the dialog open with the selection, date,
+          // time and reason intact so the user can simply retry.
+          toast({
+            title: "Bulk reschedule failed",
+            description: `0 updated · ${result.failedCount} failed${auditSuffix}. Please review the reschedule details and try again.`,
+            variant: "destructive",
+          });
+          return;
+        }
+
+        if (result.failedCount > 0) {
+          // Partial success: keep only the failed tasks selected and leave the
+          // dialog open so the user can retry just the leftovers.
+          toast({
+            title: "Bulk reschedule partially finished",
+            description: `${result.updatedCount} updated · ${result.failedCount} failed${auditSuffix}. The failed tasks stay selected — retry when ready.`,
+            variant: "destructive",
+          });
+          setSelectedTasks(result.failedTaskIds);
+          return;
+        }
+
         toast({
           title: "Bulk reschedule finished",
           description: [
             result.updatedCount + " updated",
             result.skippedTerminalCount + " completed/cancelled/suspended/deleted skipped",
             result.skippedUnchangedCount + " unchanged skipped",
-            result.failedCount + " failed",
-          ].join(" · "),
-          ...(result.failedCount > 0 ? { variant: "destructive" as const } : {}),
+            result.auditWarningCount > 0 ? result.auditWarningCount + " audit log warning" + (result.auditWarningCount === 1 ? "" : "s") : null,
+          ].filter(Boolean).join(" · "),
         });
         setSelectedTasks([]);
         setBulkActionDialogOpen(false);
@@ -860,11 +901,15 @@ export function EnhancedTaskTable({
         setBulkActionValue("");
         resetBulkRescheduleFields();
       } catch (error) {
+        // The batch never ran (validation/re-entry): keep the dialog open with
+        // every field intact so the user can correct and retry.
         toast({
           title: "Bulk reschedule failed",
           description: error instanceof Error ? error.message : "Please review the reschedule details and try again.",
           variant: "destructive",
         });
+      } finally {
+        setBulkActionSubmitting(false);
       }
       return;
     }
@@ -879,6 +924,7 @@ export function EnhancedTaskTable({
     }
 
     try {
+      setBulkActionSubmitting(true);
       const nowIso = new Date().toISOString();
       await Promise.all(selectedTasks.map((taskId) => {
         if (bulkActionType === "status") return updateTask(taskId, { status: bulkActionValue });
@@ -905,6 +951,8 @@ export function EnhancedTaskTable({
       setBulkRescheduleDate(undefined);
     } catch (error) {
       toast({ title: "Error performing bulk action", variant: "destructive" });
+    } finally {
+      setBulkActionSubmitting(false);
     }
   };
 
@@ -1715,6 +1763,9 @@ export function EnhancedTaskTable({
 
       {/* Bulk Action Dialog */}
       <Dialog open={bulkActionDialogOpen} onOpenChange={(open) => {
+        // Never close mid-flight via Esc/overlay — the submit lock owns the
+        // dialog lifecycle until the batch settles.
+        if (bulkActionSubmitting) return;
         setBulkActionDialogOpen(open);
         if (!open) {
           setBulkActionType("");
@@ -1918,7 +1969,7 @@ export function EnhancedTaskTable({
           )}
           
           <DialogFooter>
-            <Button variant="outline" onClick={() => {
+            <Button variant="outline" disabled={bulkActionSubmitting} onClick={() => {
               setBulkActionDialogOpen(false);
               setBulkActionType("");
               setBulkActionValue("");
@@ -1930,6 +1981,7 @@ export function EnhancedTaskTable({
               variant={bulkActionType === "delete" ? "destructive" : "default"}
               onClick={handleBulkAction}
               disabled={
+                bulkActionSubmitting ||
                 (bulkActionType === "reschedule" && (
                   bulkReschedulePartition.eligible.length === 0 ||
                   !bulkRescheduleDate ||
