@@ -11,7 +11,22 @@ import {
 
 const now = new Date("2026-12-04T12:00:00+05:30");
 
-function makeTask(overrides: Record<string, unknown> = {}) {
+interface TestTask {
+  id: string;
+  title?: string;
+  type: string;
+  status: string;
+  completed_at: string | null;
+  due_date: string | null;
+  due_time: string | null;
+  is_deleted: boolean;
+  lead_id: string | null;
+  related_entity_type: string | null;
+  related_entity_id: string | null;
+  lead: { status: string | null; deleted_at: string | null } | null;
+}
+
+function makeTask(overrides: Partial<TestTask> = {}): TestTask {
   return {
     id: "task-1",
     type: "Follow-up Call",
