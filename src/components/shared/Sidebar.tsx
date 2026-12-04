@@ -54,6 +54,10 @@ interface SidebarTaskRow {
   due_date: string | null;
   due_time: string | null;
   is_deleted: boolean | null;
+  type: string | null;
+  lead_id: string | null;
+  related_entity_type: string | null;
+  related_entity_id: string | null;
   lead: { status: string | null; deleted_at: string | null } | null;
 }
 
@@ -140,7 +144,7 @@ export function SidebarNav() {
           async (from, to) => {
             const result = await supabase
               .from("tasks")
-              .select("id, status, completed_at, due_date, due_time, is_deleted, lead:leads(status, deleted_at)")
+              .select("id, status, completed_at, due_date, due_time, is_deleted, type, lead_id, related_entity_type, related_entity_id, lead:leads(status, deleted_at)")
               .eq("is_deleted", false)
               .order("id", { ascending: true })
               .range(from, to);

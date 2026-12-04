@@ -47,6 +47,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  partitionBulkRescheduleTasks,
+  type BulkRescheduleTimeMode,
+} from "@/lib/bulkReschedule";
 import { 
   Calendar as CalendarIcon, 
   Clock, 
@@ -400,7 +405,7 @@ export function EnhancedTaskTable({
   readOnly = false,
 }: TaskTableProps) {
   const { getFieldOptions, getOptionLabel } = useControlPanelSettings();
-  const { tasks, loading, updateTask, deleteTask, restoreTask, refetch, toggleStar, snoozeTask } = useTasks();
+  const { tasks, loading, updateTask, bulkRescheduleTasks, deleteTask, restoreTask, refetch, toggleStar, snoozeTask } = useTasks();
   const { leads } = useLeads();
   const { customers } = useCustomers();
   const { professionals } = useProfessionals();
@@ -529,12 +534,31 @@ export function EnhancedTaskTable({
   
   // Selection state
   const [selectedTasks, setSelectedTasks] = useState<string[]>([]);
-  
-  // Bulk action dialog
+
+  // Bulk action dialog and complete reschedule form.
   const [bulkActionDialogOpen, setBulkActionDialogOpen] = useState(false);
   const [bulkActionType, setBulkActionType] = useState<string>("");
   const [bulkActionValue, setBulkActionValue] = useState("");
   const [bulkRescheduleDate, setBulkRescheduleDate] = useState<Date | undefined>(undefined);
+  const [bulkRescheduleTimeMode, setBulkRescheduleTimeMode] = useState<BulkRescheduleTimeMode>("keep");
+  const [bulkRescheduleTime, setBulkRescheduleTime] = useState("10:00");
+  const [bulkRescheduleReason, setBulkRescheduleReason] = useState("");
+
+  const resetBulkRescheduleFields = () => {
+    setBulkRescheduleDate(undefined);
+    setBulkRescheduleTimeMode("keep");
+    setBulkRescheduleTime("10:00");
+    setBulkRescheduleReason("");
+  };
+
+  const selectedTaskObjects = useMemo(
+    () => tasks.filter((task) => selectedTasks.includes(task.id)),
+    [tasks, selectedTasks],
+  );
+  const bulkReschedulePartition = useMemo(
+    () => partitionBulkRescheduleTasks(selectedTaskObjects),
+    [selectedTaskObjects],
+  );
   
   // Column visibility (for backward compatibility with existing table render)
   const [columnVisibility, setColumnVisibility] = useState<ColumnVisibility>({
@@ -803,6 +827,48 @@ export function EnhancedTaskTable({
       return;
     }
 
+    if (bulkActionType === "reschedule") {
+      if (!bulkRescheduleDate) {
+        toast({
+          title: "A new due date is required",
+          description: "Please select the date for the selected tasks.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      try {
+        const result = await bulkRescheduleTasks(Array.from(selectedTasks), {
+          dueDate: format(bulkRescheduleDate, "yyyy-MM-dd"),
+          timeMode: bulkRescheduleTimeMode,
+          dueTime: bulkRescheduleTimeMode === "set" ? bulkRescheduleTime : null,
+          reason: bulkRescheduleReason,
+        });
+        toast({
+          title: "Bulk reschedule finished",
+          description: [
+            result.updatedCount + " updated",
+            result.skippedTerminalCount + " completed/cancelled/suspended/deleted skipped",
+            result.skippedUnchangedCount + " unchanged skipped",
+            result.failedCount + " failed",
+          ].join(" · "),
+          ...(result.failedCount > 0 ? { variant: "destructive" as const } : {}),
+        });
+        setSelectedTasks([]);
+        setBulkActionDialogOpen(false);
+        setBulkActionType("");
+        setBulkActionValue("");
+        resetBulkRescheduleFields();
+      } catch (error) {
+        toast({
+          title: "Bulk reschedule failed",
+          description: error instanceof Error ? error.message : "Please review the reschedule details and try again.",
+          variant: "destructive",
+        });
+      }
+      return;
+    }
+
     if (bulkActionType === "complete" && !isAdmin) {
       toast({
         title: "Bulk complete not allowed",
@@ -819,7 +885,6 @@ export function EnhancedTaskTable({
         if (bulkActionType === "priority") return updateTask(taskId, { priority: bulkActionValue });
         if (bulkActionType === "assigned_to") return updateTask(taskId, { assigned_to: bulkActionValue });
         if (bulkActionType === "type") return updateTask(taskId, { type: bulkActionValue });
-        if (bulkActionType === "reschedule" && bulkRescheduleDate) return updateTask(taskId, { due_date: format(bulkRescheduleDate, 'yyyy-MM-dd') });
         if (bulkActionType === "complete") return updateTask(taskId, { status: "Completed", completed_at: nowIso });
         if (bulkActionType === "incomplete") return updateTask(taskId, { status: "Pending", completed_at: null });
         if (bulkActionType === "star") return updateTask(taskId, { is_starred: true });
@@ -844,6 +909,7 @@ export function EnhancedTaskTable({
   };
 
   const openBulkActionDialog = (type: string) => {
+    if (type === "reschedule") resetBulkRescheduleFields();
     setBulkActionType(type);
     // For actions that don't need a dialog, execute immediately
     if (["complete", "incomplete", "star", "unstar"].includes(type)) {
@@ -1653,7 +1719,9 @@ export function EnhancedTaskTable({
         if (!open) {
           setBulkActionType("");
           setBulkActionValue("");
-          setBulkRescheduleDate(undefined);
+          resetBulkRescheduleFields();
+        } else {
+          resetBulkRescheduleFields();
         }
       }}>
         <DialogContent className="sm:max-w-[400px]">
@@ -1752,24 +1820,98 @@ export function EnhancedTaskTable({
               )}
               
               {bulkActionType === "reschedule" && (
-                <div className="space-y-2">
-                  <Label>New Due Date</Label>
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <Button variant="outline" className="w-full justify-start text-left font-normal">
-                        <CalendarIcon className="mr-2 h-4 w-4" />
-                        {bulkRescheduleDate ? format(bulkRescheduleDate, 'PPP') : 'Pick a date'}
-                      </Button>
-                    </PopoverTrigger>
-                    <PopoverContent className="w-auto p-0" align="start">
-                      <Calendar
-                        mode="single"
-                        selected={bulkRescheduleDate}
-                        onSelect={setBulkRescheduleDate}
-                        initialFocus
+                <div className="space-y-4">
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium">
+                      Rescheduling {bulkReschedulePartition.eligible.length} open task(s)
+                    </p>
+                    {bulkReschedulePartition.skippedTerminal.length > 0 && (
+                      <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                        {bulkReschedulePartition.skippedTerminal.length} completed/cancelled/suspended/deleted task(s) in your selection will be skipped.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>New Due Date *</Label>
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <Button variant="outline" className="w-full justify-start text-left font-normal">
+                          <CalendarIcon className="mr-2 h-4 w-4" />
+                          {bulkRescheduleDate ? format(bulkRescheduleDate, "PPP") : "Pick a date"}
+                        </Button>
+                      </PopoverTrigger>
+                      <PopoverContent className="w-auto p-0" align="start">
+                        <Calendar
+                          mode="single"
+                          selected={bulkRescheduleDate}
+                          onSelect={setBulkRescheduleDate}
+                          initialFocus
+                        />
+                      </PopoverContent>
+                    </Popover>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>Due Time</Label>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Bulk reschedule time mode">
+                      <label className={cn(
+                        "flex cursor-pointer items-start gap-2 rounded-md border p-3 text-sm",
+                        bulkRescheduleTimeMode === "keep" && "border-primary bg-primary/5",
+                      )}>
+                        <input
+                          type="radio"
+                          name="bulk-reschedule-time-mode"
+                          value="keep"
+                          checked={bulkRescheduleTimeMode === "keep"}
+                          onChange={() => setBulkRescheduleTimeMode("keep")}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          <span className="block font-medium">Keep original time</span>
+                          <span className="block text-xs text-muted-foreground">Preserve each task's current due time.</span>
+                        </span>
+                      </label>
+                      <label className={cn(
+                        "flex cursor-pointer items-start gap-2 rounded-md border p-3 text-sm",
+                        bulkRescheduleTimeMode === "set" && "border-primary bg-primary/5",
+                      )}>
+                        <input
+                          type="radio"
+                          name="bulk-reschedule-time-mode"
+                          value="set"
+                          checked={bulkRescheduleTimeMode === "set"}
+                          onChange={() => setBulkRescheduleTimeMode("set")}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          <span className="block font-medium">Set new time</span>
+                          <span className="block text-xs text-muted-foreground">Apply one time to every eligible task.</span>
+                        </span>
+                      </label>
+                    </div>
+                    {bulkRescheduleTimeMode === "set" && (
+                      <Input
+                        type="time"
+                        value={bulkRescheduleTime}
+                        onChange={(event) => setBulkRescheduleTime(event.target.value)}
+                        aria-label="New due time"
                       />
-                    </PopoverContent>
-                  </Popover>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>Reason for Rescheduling *</Label>
+                    <Textarea
+                      value={bulkRescheduleReason}
+                      onChange={(event) => setBulkRescheduleReason(event.target.value)}
+                      placeholder="Why are these tasks being rescheduled?"
+                      rows={3}
+                    />
+                    <p className="text-xs text-muted-foreground">
+                      A reason is required and will be saved in each task's reschedule history.
+                    </p>
+                  </div>
                 </div>
               )}
             </div>
@@ -1780,7 +1922,7 @@ export function EnhancedTaskTable({
               setBulkActionDialogOpen(false);
               setBulkActionType("");
               setBulkActionValue("");
-              setBulkRescheduleDate(undefined);
+              resetBulkRescheduleFields();
             }}>
               Cancel
             </Button>
@@ -1788,7 +1930,12 @@ export function EnhancedTaskTable({
               variant={bulkActionType === "delete" ? "destructive" : "default"}
               onClick={handleBulkAction}
               disabled={
-                (bulkActionType === "reschedule" && !bulkRescheduleDate) ||
+                (bulkActionType === "reschedule" && (
+                  bulkReschedulePartition.eligible.length === 0 ||
+                  !bulkRescheduleDate ||
+                  bulkRescheduleReason.trim().length === 0 ||
+                  (bulkRescheduleTimeMode === "set" && !bulkRescheduleTime)
+                )) ||
                 (["status", "priority", "type", "assigned_to"].includes(bulkActionType) && !bulkActionValue)
               }
             >

@@ -7,6 +7,13 @@ import { useLogActivity } from "@/hooks/useActivityLog";
 import { useAuth } from "@/contexts/AuthContext";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import { TablesInsert } from "@/integrations/supabase/types";
+import type { Database } from "@/integrations/supabase/types";
+import {
+  buildBulkReschedulePlanItem,
+  partitionBulkRescheduleTasks,
+  validateBulkRescheduleInput,
+  type BulkRescheduleInput,
+} from "@/lib/bulkReschedule";
 import {
   fetchAndResolveProfessionalForLead,
   isProfessionalDesignation,
@@ -352,6 +359,7 @@ export const resolveToFullName = async (value: string | null | undefined): Promi
 function useTasksStore() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
+  const bulkRescheduleInProgressRef = React.useRef(false);
   const { toast } = useToast();
   const { logActivity } = useLogActivity();
   const { user, profile, loading: authLoading } = useAuth();
@@ -841,6 +849,164 @@ function useTasksStore() {
     }
   };
 
+
+  const bulkRescheduleTasks = async (
+    taskIds: string[],
+    input: BulkRescheduleInput,
+  ): Promise<{
+    updatedCount: number;
+    skippedTerminalCount: number;
+    skippedUnchangedCount: number;
+    failedCount: number;
+  }> => {
+    const validation = validateBulkRescheduleInput(input);
+    if (
+      !validation.valid ||
+      !validation.normalizedDueDate ||
+      !validation.normalizedReason
+    ) {
+      throw new Error(validation.error || "Please provide valid reschedule details.");
+    }
+
+    const normalizedInput: BulkRescheduleInput = {
+      dueDate: validation.normalizedDueDate,
+      timeMode: input.timeMode,
+      dueTime: validation.normalizedDueTime,
+      reason: validation.normalizedReason,
+    };
+    const uniqueTaskIds = Array.from(new Set(taskIds));
+    const selectedTasks = uniqueTaskIds
+      .map((taskId) => tasks.find((task) => task.id === taskId))
+      .filter((task): task is Task => Boolean(task));
+    let failedCount = uniqueTaskIds.length - selectedTasks.length;
+
+    const { eligible, skippedTerminal } = partitionBulkRescheduleTasks(selectedTasks);
+    const actorFullName = profile?.full_name?.trim() || "System";
+    const planEntries = eligible.map((task) => ({
+      task,
+      plan: buildBulkReschedulePlanItem(task, normalizedInput, actorFullName, true),
+    }));
+    const skippedUnchangedCount = planEntries.filter(({ plan }) => plan.unchanged).length;
+    const changedEntries = planEntries.filter(({ plan }) => !plan.unchanged);
+    let updatedCount = 0;
+
+    bulkRescheduleInProgressRef.current = true;
+    try {
+      const results = await Promise.all(changedEntries.map(async ({ task, plan }) => {
+        try {
+          const { error: taskError } = await supabase
+            .from("tasks")
+            .update(plan.updatePayload as Database["public"]["Tables"]["tasks"]["Update"])
+            .eq("id", task.id);
+          if (taskError) throw taskError;
+
+          const oldValue = {
+            due_date: plan.oldDueDate,
+            due_time: plan.oldDueTime,
+          };
+          const newValue = {
+            due_date: plan.newDueDate,
+            due_time: plan.newDueTime,
+          };
+          const reason = normalizedInput.reason;
+          const source = "bulk_reschedule";
+
+          const [taskActivityResult, activityResult] = await Promise.all([
+            supabase.from("task_activity_log").insert({
+              task_id: task.id,
+              event_type: "rescheduled",
+              user_id: user?.id ?? null,
+              user_name: actorFullName,
+              metadata: {
+                old_value: oldValue,
+                new_value: newValue,
+                reason,
+                reschedule_count: plan.nextRescheduleCount,
+                source,
+              },
+              notes: null,
+            }),
+            supabase.from("activity_log").insert({
+              lead_id: task.lead_id || null,
+              customer_id: task.related_entity_type?.toLowerCase() === "customer"
+                ? task.related_entity_id || null
+                : null,
+              activity_type: "task_rescheduled",
+              activity_category: "task",
+              user_id: user?.id ?? null,
+              user_name: actorFullName,
+              title: "Task Rescheduled: " + (task.title || "Untitled task"),
+              description:
+                "Moved from " + (plan.oldDueDate || "not set") +
+                " to " + plan.newDueDate + ". Reason: " + reason,
+              metadata: {
+                task_id: task.id,
+                old_value: oldValue,
+                new_value: newValue,
+                reason,
+                reschedule_count: plan.nextRescheduleCount,
+                source,
+              },
+              is_manual: false,
+              is_editable: false,
+              activity_timestamp: new Date().toISOString(),
+              related_entity_type: "task",
+              related_entity_id: task.id,
+            }),
+          ]);
+
+          if (taskActivityResult.error) throw taskActivityResult.error;
+          if (activityResult.error) throw activityResult.error;
+
+          // Keep the linked KIT touch in step with the task, matching updateTask's
+          // existing non-blocking KIT reschedule side effect.
+          try {
+            const { data: linkedTouch } = await supabase
+              .from("kit_touches")
+              .select("id, reschedule_count")
+              .eq("linked_task_id", task.id)
+              .maybeSingle();
+
+            if (linkedTouch) {
+              await supabase
+                .from("kit_touches")
+                .update({
+                  scheduled_date: plan.newDueDate,
+                  status: "pending",
+                  snoozed_until: null,
+                  reschedule_count: (linkedTouch.reschedule_count || 0) + 1,
+                })
+                .eq("id", linkedTouch.id);
+            }
+          } catch (_kitErr) {
+            // KIT sync is non-critical, matching updateTask.
+          }
+
+          return true;
+        } catch (error) {
+          console.error("Failed to bulk reschedule task " + task.id, error);
+          return false;
+        }
+      }));
+
+      updatedCount = results.filter(Boolean).length;
+      failedCount += results.filter((updated) => !updated).length;
+
+      // Realtime events from this batch are suppressed until this single refresh
+      // completes, avoiding one full-table fetch per updated task.
+      if (updatedCount > 0) await fetchTasks();
+
+      return {
+        updatedCount,
+        skippedTerminalCount: skippedTerminal.length,
+        skippedUnchangedCount,
+        failedCount,
+      };
+    } finally {
+      bulkRescheduleInProgressRef.current = false;
+    }
+  };
+
   const completeRecurringTask = async (id: string) => {
     const task = tasks.find((t) => t.id === id);
     if (!task || !task.is_recurring) {
@@ -1281,8 +1447,8 @@ function useTasksStore() {
         "postgres_changes",
         { event: "*", schema: "public", table: "tasks" },
         () => {
-          // Refetch to get joined lead data
-          fetchTasks();
+          // Batch reschedules perform one final refresh after all row updates.
+          if (!bulkRescheduleInProgressRef.current) fetchTasks();
         }
       )
       .subscribe();
@@ -1297,6 +1463,7 @@ function useTasksStore() {
     loading,
     addTask,
     updateTask,
+    bulkRescheduleTasks,
     deleteTask,
     restoreTask,
     completeRecurringTask,

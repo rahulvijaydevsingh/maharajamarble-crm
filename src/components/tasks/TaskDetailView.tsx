@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState, useRef } from "react";
 import { isEntityTypeMatch, normalizeEntityType } from "@/lib/entityType";
 import { isTerminalTaskStatus } from "@/lib/taskTerminal";
+import { calculateTaskStatus } from "@/lib/taskStatusService";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { usePermissions } from "@/hooks/usePermissions";
@@ -478,6 +479,8 @@ export function TaskDetailView({
     void openProfessionalDetailById(related.id);
   };
 
+  const displayStatus = task ? calculateTaskStatus(task) : null;
+
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
@@ -498,7 +501,12 @@ export function TaskDetailView({
                 <div className="flex flex-wrap items-center gap-2 mt-2">
                   <Badge variant="outline">{getOptionLabel('tasks', 'type', task.type)}</Badge>
                   <Badge variant="secondary">{task.priority}</Badge>
-                  <Badge variant={task.status === "Completed" ? "secondary" : "outline"}>{task.status}</Badge>
+                  <Badge
+                    variant={displayStatus === "Completed" ? "secondary" : "outline"}
+                    className={displayStatus === "Overdue" ? "border-red-200 bg-red-100 text-red-800" : undefined}
+                  >
+                    {displayStatus}
+                  </Badge>
                 </div>
               )}
 
