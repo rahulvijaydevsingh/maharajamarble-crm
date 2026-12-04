@@ -7,6 +7,15 @@ import { useLogActivity } from "@/hooks/useActivityLog";
 import { useAuth } from "@/contexts/AuthContext";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import { TablesInsert } from "@/integrations/supabase/types";
+import type { Database } from "@/integrations/supabase/types";
+import {
+  buildBulkReschedulePlanItem,
+  partitionBulkRescheduleTasks,
+  runBulkRescheduleBatch,
+  validateBulkRescheduleInput,
+  type BulkRescheduleInput,
+} from "@/lib/bulkReschedule";
+import { isEntityTypeMatch } from "@/lib/entityType";
 import {
   fetchAndResolveProfessionalForLead,
   isProfessionalDesignation,
@@ -87,6 +96,7 @@ export interface Task {
     site_plus_code?: string | null;
     site_location?: string | null;
     status?: string | null;
+    deleted_at?: string | null;
   } | null;
   // Computed fields
   subtasks_count?: number;
@@ -352,6 +362,8 @@ export const resolveToFullName = async (value: string | null | undefined): Promi
 function useTasksStore() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
+  const bulkRescheduleInProgressRef = React.useRef(false);
+  const missedRealtimeDuringBatchRef = React.useRef(false);
   const { toast } = useToast();
   const { logActivity } = useLogActivity();
   const { user, profile, loading: authLoading } = useAuth();
@@ -375,7 +387,7 @@ function useTasksStore() {
           .from("tasks")
           .select(`
           *,
-          lead:leads(id, name, phone, site_plus_code, site_location, status)
+          lead:leads(id, name, phone, site_plus_code, site_location, status, deleted_at)
         `)
           .order("due_date", { ascending: true })
           .order("id", { ascending: true })
@@ -706,7 +718,7 @@ function useTasksStore() {
         .eq("id", id)
         .select(`
           *,
-          lead:leads(id, name, phone, site_plus_code, status)
+          lead:leads(id, name, phone, site_plus_code, status, deleted_at)
         `)
         .single();
 
@@ -838,6 +850,241 @@ function useTasksStore() {
         variant: "destructive",
       });
       throw error;
+    }
+  };
+
+
+  const bulkRescheduleTasks = async (
+    taskIds: string[],
+    input: BulkRescheduleInput,
+  ): Promise<{
+    updatedCount: number;
+    skippedTerminalCount: number;
+    skippedUnchangedCount: number;
+    failedCount: number;
+    auditWarningCount: number;
+    failedTaskIds: string[];
+  }> => {
+    // Re-entry guard: a batch writing many rows must never run twice at once.
+    if (bulkRescheduleInProgressRef.current) {
+      throw new Error("A bulk reschedule is already in progress.");
+    }
+
+    const validation = validateBulkRescheduleInput(input);
+    if (
+      !validation.valid ||
+      !validation.normalizedDueDate ||
+      !validation.normalizedReason
+    ) {
+      throw new Error(validation.error || "Please provide valid reschedule details.");
+    }
+
+    const normalizedInput: BulkRescheduleInput = {
+      dueDate: validation.normalizedDueDate,
+      timeMode: input.timeMode,
+      dueTime: validation.normalizedDueTime,
+      reason: validation.normalizedReason,
+    };
+    const uniqueTaskIds = Array.from(new Set(taskIds));
+    const selectedTasks = uniqueTaskIds
+      .map((taskId) => tasks.find((task) => task.id === taskId))
+      .filter((task): task is Task => Boolean(task));
+    const foundIds = new Set(selectedTasks.map((task) => task.id));
+    const missingTaskIds = uniqueTaskIds.filter((taskId) => !foundIds.has(taskId));
+    let failedCount = missingTaskIds.length;
+    const failedTaskIds: string[] = [...missingTaskIds];
+
+    const { eligible, skippedTerminal } = partitionBulkRescheduleTasks(selectedTasks);
+    const actorFullName = profile?.full_name?.trim() || "System";
+    const planEntries = eligible.map((task) => ({
+      task,
+      plan: buildBulkReschedulePlanItem(task, normalizedInput, actorFullName, true),
+    }));
+    const skippedUnchangedCount = planEntries.filter(({ plan }) => plan.unchanged).length;
+    const changedEntries = planEntries.filter(({ plan }) => !plan.unchanged);
+    let updatedCount = 0;
+    let taskWriteCount = 0;
+    let auditWarningCount = 0;
+
+    bulkRescheduleInProgressRef.current = true;
+    try {
+      // Bounded concurrency: sequential chunks of at most 5 concurrent task
+      // writes. Production public.tasks carries duplicate automation triggers
+      // (automation_trigger + automation_trigger_tasks) plus the reminder and
+      // follow-up sync triggers, so an unbounded Promise.all across a large
+      // selection would storm Postgres with duplicated trigger work.
+      const batchResult = await runBulkRescheduleBatch(
+        changedEntries,
+        {
+          commitTask: async ({ task, plan }) => {
+            const { data: updatedTaskRow, error: taskError } = await supabase
+              .from("tasks")
+              .update(plan.updatePayload as Database["public"]["Tables"]["tasks"]["Update"])
+              .eq("id", task.id)
+              .select("*")
+              .single();
+            if (taskError) throw taskError;
+            if (!updatedTaskRow) throw new Error("Task update returned no row.");
+            return updatedTaskRow;
+          },
+          runPostCommitWrites: async ({ task, plan }, committedRow) => {
+            const updatedTaskRow = committedRow as Task;
+
+            // Keep the linked KIT touch in step with the task. Non-critical:
+            // a kit sync failure must never fail an already-committed row.
+            try {
+              const { data: linkedTouch } = await supabase
+                .from("kit_touches")
+                .select("id, reschedule_count")
+                .eq("linked_task_id", task.id)
+                .maybeSingle();
+
+              if (linkedTouch) {
+                await supabase
+                  .from("kit_touches")
+                  .update({
+                    scheduled_date: plan.newDueDate,
+                    scheduled_time: plan.newDueTime,
+                    status: "pending",
+                    snoozed_until: null,
+                    reschedule_count: (linkedTouch.reschedule_count || 0) + 1,
+                  })
+                  .eq("id", linkedTouch.id);
+              }
+            } catch (_kitErr) {
+              // KIT sync is non-critical, matching updateTask.
+            }
+
+            const oldValue = {
+              due_date: plan.oldDueDate,
+              due_time: plan.oldDueTime,
+            };
+            const newValue = {
+              due_date: plan.newDueDate,
+              due_time: plan.newDueTime,
+            };
+            const reason = normalizedInput.reason;
+            const source = "bulk_reschedule";
+
+            const [taskActivityResult, activityResult] = await Promise.all([
+              supabase.from("task_activity_log").insert({
+                task_id: task.id,
+                event_type: "rescheduled",
+                user_id: user?.id ?? null,
+                user_name: actorFullName,
+                metadata: {
+                  old_value: oldValue,
+                  new_value: newValue,
+                  reason,
+                  reschedule_count: plan.nextRescheduleCount,
+                  source,
+                },
+                notes: null,
+              }),
+              supabase.from("activity_log").insert({
+                lead_id: task.lead_id || null,
+                customer_id: isEntityTypeMatch(task.related_entity_type, "customer")
+                  ? task.related_entity_id || null
+                  : null,
+                activity_type: "task_rescheduled",
+                activity_category: "task",
+                user_id: user?.id ?? null,
+                user_name: actorFullName,
+                title: "Task Rescheduled: " + (task.title || "Untitled task"),
+                description:
+                  "Moved from " + (plan.oldDueDate || "not set") +
+                  " to " + plan.newDueDate + ". Reason: " + reason,
+                metadata: {
+                  task_id: task.id,
+                  old_value: oldValue,
+                  new_value: newValue,
+                  reason,
+                  reschedule_count: plan.nextRescheduleCount,
+                  source,
+                },
+                is_manual: false,
+                is_editable: false,
+                activity_timestamp: new Date().toISOString(),
+                related_entity_type: "task",
+                related_entity_id: task.id,
+              }),
+            ]);
+
+            // Audit-only failures are warnings, not task failures: rethrow so
+            // the runner counts them via auditWarningCount.
+            if (taskActivityResult.error) throw taskActivityResult.error;
+            if (activityResult.error) throw activityResult.error;
+
+            // Silently advance a linked lead from 'new' -> 'in-progress'.
+            try {
+              await maybeAdvanceLeadToInProgress(updatedTaskRow, { due_date: plan.newDueDate });
+            } catch (_leadErr) {
+              // Non-critical, matching updateTask.
+            }
+
+            // Staff activity log is non-critical — failure is acceptable.
+            try {
+              if (user) {
+                await logToStaffActivity(
+                  "task_rescheduled",
+                  user.email || "",
+                  user.id,
+                  "Rescheduled task: " + (task.title || "Untitled task"),
+                  "task",
+                  task.id,
+                );
+              }
+            } catch (_staffErr) {
+              // Non-critical.
+            }
+          },
+          onAuditWarning: (taskId, error) => {
+            console.warn("Audit log write failed for bulk-rescheduled task " + taskId, error);
+          },
+        },
+      );
+
+      // A committed reschedule is a success even if its audit writes warned.
+      updatedCount = batchResult.updatedCount;
+      taskWriteCount = batchResult.updatedCount;
+      auditWarningCount = batchResult.auditWarningCount;
+      failedCount += batchResult.failedCount;
+      failedTaskIds.push(...batchResult.failedTaskIds);
+
+      // Deduplicated follow-up sync for every successfully updated task —
+      // non-blocking catch-up writes after all chunks finish.
+      const failedIdSet = new Set(batchResult.failedTaskIds);
+      const affectedLeadIds = new Set<string>();
+      const affectedCustomerIds = new Set<string>();
+      for (const { task } of changedEntries) {
+        if (failedIdSet.has(task.id)) continue;
+        if (task.lead_id) affectedLeadIds.add(task.lead_id);
+        if (isEntityTypeMatch(task.related_entity_type, "customer") && task.related_entity_id) {
+          affectedCustomerIds.add(task.related_entity_id);
+        }
+      }
+      for (const leadId of affectedLeadIds) void syncLeadFollowUpDates(leadId);
+      for (const customerId of affectedCustomerIds) void syncCustomerFollowUpDates(customerId);
+
+      // Realtime events from this batch are suppressed until this single
+      // refresh completes, avoiding one full-table fetch per updated task.
+      // Events that arrived mid-batch set missedRealtimeDuringBatchRef, so a
+      // batch that suppressed realtime traffic always refreshes exactly once.
+      if (taskWriteCount > 0 || missedRealtimeDuringBatchRef.current) {
+        missedRealtimeDuringBatchRef.current = false;
+        await fetchTasks();
+      }
+
+      return {
+        updatedCount,
+        skippedTerminalCount: skippedTerminal.length,
+        skippedUnchangedCount,
+        failedCount,
+        auditWarningCount,
+        failedTaskIds,
+      };
+    } finally {
+      bulkRescheduleInProgressRef.current = false;
     }
   };
 
@@ -1281,8 +1528,14 @@ function useTasksStore() {
         "postgres_changes",
         { event: "*", schema: "public", table: "tasks" },
         () => {
-          // Refetch to get joined lead data
-          fetchTasks();
+          // Batch reschedules perform one final refresh after all row updates.
+          // Events that arrive mid-batch must not be lost: flag them so the
+          // post-batch refresh always runs.
+          if (bulkRescheduleInProgressRef.current) {
+            missedRealtimeDuringBatchRef.current = true;
+          } else {
+            fetchTasks();
+          }
         }
       )
       .subscribe();
@@ -1297,6 +1550,7 @@ function useTasksStore() {
     loading,
     addTask,
     updateTask,
+    bulkRescheduleTasks,
     deleteTask,
     restoreTask,
     completeRecurringTask,

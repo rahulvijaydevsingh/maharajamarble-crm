@@ -16,6 +16,7 @@ import type { CrmTask } from '@/mobile/types/crmTypes';
 import { isSameLocalDay } from '@/mobile/lib/format';
 import { isDesktopHandoffRole } from '@/mobile/lib/roleGating';
 import { isEntityTypeMatch, normalizeEntityType } from '@/lib/entityType';
+import { isLeadOwnedTask } from '@/lib/taskPartition';
 import { getStaffAliases, matchesStaffAssignment, type StaffIdentityRecord } from '@/lib/staffIdentity';
 
 export type TaskUrgency = 'overdue' | 'due_today' | 'upcoming' | 'completed' | 'cancelled';
@@ -38,18 +39,26 @@ export const CANCELLED_TASK_STATUS = 'Cancelled';
  *
  * Keeps a task when ALL of the following hold:
  *  - it is not soft deleted,
- *  - it is not an orphan (a non-null `lead_id` whose lead no longer resolves),
- *  - its parent lead is not itself deleted,
+ *  - it is not an orphan (a non-null `lead_id` whose lead no longer resolves) —
+ *    checked ONLY for Lead-owned tasks, so a Professional or Customer task
+ *    that merely carries a historical `lead_id` never vanishes when that lead
+ *    is deleted or masked by RLS,
+ *  - its parent lead (Lead-owned tasks only) is not itself deleted,
  *  - its status is not `Cancelled`.
  *
- * Customer and Professional tasks always have `lead_id === null` and a `null`
- * lead, so they survive this filter.
+ * Customer and Professional tasks always survive the lead gates; a task with
+ * no related entity at all keeps the legacy orphan rule.
  */
 export function isTaskActiveAndNotOrphan(task: CrmTask): boolean {
   if (!task) return false;
   if (task.is_deleted) return false;
-  if (task.lead_id !== null && task.lead_id !== undefined && task.lead === null) return false;
-  if (task.lead && task.lead.status === 'deleted') return false;
+  if (isLeadOwnedTask(task)) {
+    // The mobile lead shape carries no `deleted_at` column today; read it
+    // defensively so a future supabase join cannot silently break the gate.
+    const mobileLead = task.lead as (typeof task.lead & { deleted_at?: string | null }) | null | undefined;
+    if (task.lead_id != null && task.lead_id !== undefined && task.lead === null) return false;
+    if (mobileLead && (mobileLead.status === 'deleted' || Boolean(mobileLead.deleted_at))) return false;
+  }
   if (task.status === CANCELLED_TASK_STATUS) return false;
   return true;
 }

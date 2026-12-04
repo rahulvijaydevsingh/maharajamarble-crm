@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   isActiveBoardTask,
+  isCountableActiveTask,
+  isLeadOwnedTask,
   isLostLeadTask,
   isOrphanLeadTask,
   isRecycleBinTask,
+  isRevisitTaskType,
   partitionDesktopTasks,
   type PartitionableTask,
 } from "@/lib/taskPartition";
+import { isTaskActiveAndNotOrphan } from "@/mobile/lib/tasks";
 
 interface TestTask extends PartitionableTask {
   id: string;
@@ -126,5 +130,308 @@ describe("Desktop task partitioning", () => {
     ]);
     expect(partition.active.length + partition.lostLead.length + partition.recycleBin.length).toBe(tasks.length);
     expect(new Set(ids).size).toBe(tasks.length);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Merged from src/lib/taskPartition.test.ts (duplicate file removed in        */
+/* favor of this canonical __tests__ location).                                */
+/* -------------------------------------------------------------------------- */
+
+const probeNow = new Date("2026-12-04T12:00:00+05:30");
+
+interface LeadProbeTask {
+  id: string;
+  title?: string;
+  type: string;
+  status: string;
+  completed_at: string | null;
+  due_date: string | null;
+  due_time: string | null;
+  is_deleted: boolean;
+  suspended_at?: string | null;
+  lead_id: string | null;
+  related_entity_type: string | null;
+  related_entity_id: string | null;
+  lead: { status: string | null; deleted_at: string | null } | null;
+}
+
+function makeLeadProbeTask(overrides: Partial<LeadProbeTask> = {}): LeadProbeTask {
+  return {
+    id: "task-1",
+    type: "Follow-up Call",
+    status: "Pending",
+    completed_at: null,
+    due_date: "2026-12-05",
+    due_time: "10:00",
+    is_deleted: false,
+    lead_id: "lead-1",
+    related_entity_type: "lead",
+    related_entity_id: "lead-1",
+    lead: { status: "lost", deleted_at: null },
+    ...overrides,
+  };
+}
+
+describe("shared Lead/Professional/Customer task partition", () => {
+  it("keeps a Taliwan-style Professional revisit linked to a lost lead active and countable", () => {
+    const task = makeLeadProbeTask({
+      title: "Taliwan",
+      type: "Re-visit required",
+      related_entity_type: "professional",
+      related_entity_id: "professional-1",
+    });
+
+    expect(isLeadOwnedTask(task)).toBe(false);
+    expect(isLostLeadTask(task, probeNow)).toBe(false);
+    expect(isActiveBoardTask(task, probeNow)).toBe(true);
+    expect(isCountableActiveTask(task, probeNow)).toBe(true);
+  });
+
+  it("keeps a Manish Kapoor-style Professional task with lost lead lineage active and countable", () => {
+    const task = makeLeadProbeTask({
+      title: "Manish Kapoor",
+      type: "Site Visit",
+      due_date: "2026-12-20",
+      related_entity_type: "professional",
+      related_entity_id: "professional-2",
+    });
+
+    expect(isLeadOwnedTask(task)).toBe(false);
+    expect(isLostLeadTask(task, probeNow)).toBe(false);
+    expect(isActiveBoardTask(task, probeNow)).toBe(true);
+    expect(isCountableActiveTask(task, probeNow)).toBe(true);
+  });
+
+  it("keeps an open Re-visit required task on a lost Lead in Active Tasks and counts", () => {
+    const task = makeLeadProbeTask({
+      related_entity_type: "lead",
+      type: "Re-visit required",
+      status: "Pending",
+    });
+
+    expect(isLeadOwnedTask(task)).toBe(true);
+    expect(isLostLeadTask(task, probeNow)).toBe(false);
+    expect(isActiveBoardTask(task, probeNow)).toBe(true);
+    expect(isCountableActiveTask(task, probeNow)).toBe(true);
+  });
+
+  it("keeps completed revisit tasks for pure lost Leads in Lost Lead Tasks", () => {
+    const task = makeLeadProbeTask({
+      related_entity_type: "lead",
+      type: "Re-visit required",
+      status: "Completed",
+      completed_at: "2026-12-04T08:00:00.000Z",
+    });
+
+    expect(isLostLeadTask(task, probeNow)).toBe(true);
+    expect(isActiveBoardTask(task, probeNow)).toBe(false);
+    expect(isCountableActiveTask(task, probeNow)).toBe(false);
+  });
+
+  it("keeps non-revisit open tasks for pure lost Leads in Lost Lead Tasks", () => {
+    const task = makeLeadProbeTask({
+      related_entity_type: "lead",
+      type: "Follow-up Call",
+      status: "Pending",
+    });
+
+    expect(isLostLeadTask(task, probeNow)).toBe(true);
+    expect(isActiveBoardTask(task, probeNow)).toBe(false);
+    expect(isCountableActiveTask(task, probeNow)).toBe(false);
+  });
+
+  it("does not recycle Professional tasks when their historical Lead is deleted or RLS-masked", () => {
+    const deletedLead = makeLeadProbeTask({
+      related_entity_type: "professional",
+      lead: { status: "deleted", deleted_at: "2026-11-01T00:00:00.000Z" },
+    });
+    const maskedLead = makeLeadProbeTask({
+      related_entity_type: "professional",
+      lead: null,
+    });
+
+    expect(isLeadOwnedTask(deletedLead)).toBe(false);
+    expect(isOrphanLeadTask(deletedLead)).toBe(false);
+    expect(isRecycleBinTask(deletedLead)).toBe(false);
+    expect(isActiveBoardTask(deletedLead, probeNow)).toBe(true);
+    expect(isCountableActiveTask(deletedLead, probeNow)).toBe(true);
+
+    expect(isLeadOwnedTask(maskedLead)).toBe(false);
+    expect(isOrphanLeadTask(maskedLead)).toBe(false);
+    expect(isRecycleBinTask(maskedLead)).toBe(false);
+    expect(isActiveBoardTask(maskedLead, probeNow)).toBe(true);
+  });
+
+  it("recognizes a missing Lead join as an orphan only for a Lead-owned task", () => {
+    const leadTask = makeLeadProbeTask({ related_entity_type: "lead", lead: null });
+    const professionalTask = makeLeadProbeTask({ related_entity_type: "professional", lead: null });
+
+    expect(isOrphanLeadTask(leadTask)).toBe(true);
+    expect(isRecycleBinTask(leadTask)).toBe(true);
+    expect(isOrphanLeadTask(professionalTask)).toBe(false);
+    expect(isRecycleBinTask(professionalTask)).toBe(false);
+  });
+
+  it("excludes Lead-owned tasks whose joined Lead is soft-deleted from active counts", () => {
+    const task = makeLeadProbeTask({
+      related_entity_type: "lead",
+      lead: { status: "active", deleted_at: "2026-11-01T00:00:00.000Z" },
+    });
+
+    expect(isCountableActiveTask(task, probeNow)).toBe(false);
+  });
+
+  it("normalizes revisit type spelling and casing", () => {
+    expect(isRevisitTaskType("Re-visit required")).toBe(true);
+    expect(isRevisitTaskType("Revisit required")).toBe(true);
+    expect(isRevisitTaskType(" RE_VISIT ")).toBe(true);
+    expect(isRevisitTaskType("Follow-up Call")).toBe(false);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* PR #164 regression locks                                                    */
+/* -------------------------------------------------------------------------- */
+
+describe("PR #164 partition regression locks", () => {
+  it("isLeadOwnedTask trusts a present lead object without lead_id or related_entity_type, and never claims Professional tasks with a historical lead", () => {
+    expect(isLeadOwnedTask({ lead: { status: "lost" } })).toBe(true);
+    expect(isLeadOwnedTask({ lead_id: null, lead: { status: "lost" } })).toBe(true);
+    expect(isLeadOwnedTask({ lead_id: "lead-1", lead: null })).toBe(true);
+
+    expect(
+      isLeadOwnedTask({
+        related_entity_type: "professional",
+        lead_id: "lead-1",
+        lead: { status: "lost" },
+      }),
+    ).toBe(false);
+    expect(
+      isLeadOwnedTask({
+        related_entity_type: "customer",
+        lead: { status: "lost" },
+      }),
+    ).toBe(false);
+  });
+
+  it("isRecycleBinTask recycles a Lead-owned task whose lead carries deleted_at even when status is new", () => {
+    const task = makeLeadProbeTask({
+      related_entity_type: "lead",
+      lead: { status: "new", deleted_at: "2026-11-01T00:00:00.000Z" },
+    });
+
+    expect(isRecycleBinTask(task)).toBe(true);
+  });
+
+  it.each<{ label: string; overrides: Partial<LeadProbeTask> }>([
+    { label: "status Suspended", overrides: { type: "Re-visit required", status: "Suspended" } },
+    { label: "suspended_at set", overrides: { type: "Re-visit required", suspended_at: "2026-12-01T00:00:00.000Z" } },
+  ])("keeps a suspended Re-visit required task on a lost lead ($label) in Lost Lead Tasks and out of active counts", ({ overrides }) => {
+    const task = makeLeadProbeTask({ ...overrides });
+
+    expect(isLostLeadTask(task, probeNow)).toBe(true);
+    expect(isActiveBoardTask(task, probeNow)).toBe(false);
+    expect(isCountableActiveTask(task, probeNow)).toBe(false);
+  });
+
+  it("callback-style filters over an open lost-lead revisit run without throwing", () => {
+    const openLostLeadRevisit = makeLeadProbeTask({
+      related_entity_type: "lead",
+      type: "Re-visit required",
+      status: "Pending",
+    });
+
+    expect(() => [openLostLeadRevisit].filter((t) => isActiveBoardTask(t, probeNow))).not.toThrow();
+    expect(() => [openLostLeadRevisit].filter((t) => isLostLeadTask(t, probeNow))).not.toThrow();
+    expect([openLostLeadRevisit].filter((t) => isActiveBoardTask(t, probeNow))).toHaveLength(1);
+    expect([openLostLeadRevisit].filter((t) => isLostLeadTask(t, probeNow))).toHaveLength(0);
+  });
+
+  describe("mobile isTaskActiveAndNotOrphan parity", () => {
+    const makeCrmProbeTask = (
+      overrides: Partial<{
+        id: string;
+        title: string;
+        task_type: string;
+        due_at: string;
+        status: string;
+        is_recurring: boolean;
+        reminder_enabled: boolean;
+        lead_id: string | null;
+        customer_id: string | null;
+        professional_id: string | null;
+        related_entity_type: string | null;
+        related_entity_id: string | null;
+        lead: { id: string; full_name: string; phone: string; status?: string | null } | null;
+        assigned_to: string;
+        created_by: string;
+        updated_by: string;
+        created_at: string;
+        updated_at: string;
+      }> = {},
+    ) => ({
+      id: "mobile-task-1",
+      title: "Mobile follow-up",
+      task_type: "Follow-up Call",
+      due_at: "2026-12-05T10:00:00.000Z",
+      status: "Pending",
+      is_recurring: false,
+      reminder_enabled: false,
+      lead_id: "lead-9",
+      customer_id: null,
+      professional_id: null,
+      related_entity_type: "lead",
+      related_entity_id: "lead-9",
+      lead: { id: "lead-9", full_name: "Lead Nine", phone: "", status: "in-progress" },
+      assigned_to: "Mandeep Singh",
+      created_by: "System",
+      updated_by: "System",
+      created_at: "2026-12-01T00:00:00.000Z",
+      updated_at: "2026-12-01T00:00:00.000Z",
+      ...overrides,
+    });
+
+    it("retains Professional and Customer tasks whose historical lead is RLS-masked", () => {
+      const professionalMasked = makeCrmProbeTask({
+        related_entity_type: "professional",
+        professional_id: "professional-1",
+        lead: null,
+      });
+      const customerMasked = makeCrmProbeTask({
+        related_entity_type: "customer",
+        customer_id: "customer-1",
+        lead: null,
+      });
+
+      expect(isTaskActiveAndNotOrphan(professionalMasked)).toBe(true);
+      expect(isTaskActiveAndNotOrphan(customerMasked)).toBe(true);
+    });
+
+    it("retains Professional and Customer tasks whose historical lead is deleted", () => {
+      const professionalDeletedLead = makeCrmProbeTask({
+        related_entity_type: "professional",
+        professional_id: "professional-1",
+        lead: { id: "lead-9", full_name: "Lead Nine", phone: "", status: "deleted" },
+      });
+      const customerDeletedLead = makeCrmProbeTask({
+        related_entity_type: "customer",
+        customer_id: "customer-1",
+        lead: { id: "lead-9", full_name: "Lead Nine", phone: "", status: "deleted" },
+      });
+
+      expect(isTaskActiveAndNotOrphan(professionalDeletedLead)).toBe(true);
+      expect(isTaskActiveAndNotOrphan(customerDeletedLead)).toBe(true);
+    });
+
+    it("still excludes orphaned and deleted-lead Lead-owned tasks", () => {
+      const leadTaskOrphaned = makeCrmProbeTask({ lead: null });
+      const leadTaskDeletedLead = makeCrmProbeTask({
+        lead: { id: "lead-9", full_name: "Lead Nine", phone: "", status: "deleted" },
+      });
+
+      expect(isTaskActiveAndNotOrphan(leadTaskOrphaned)).toBe(false);
+      expect(isTaskActiveAndNotOrphan(leadTaskDeletedLead)).toBe(false);
+    });
   });
 });
