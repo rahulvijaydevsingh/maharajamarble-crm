@@ -1,9 +1,19 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { format } from 'date-fns';
+import { addDaysToDateString, getIstDateString } from '@/lib/dateRange';
 import { normalizePhone10 } from '@/lib/phone';
 import { extractReferredBy } from '@/lib/referredBy';
+import { getEntityTypeVariants } from '@/lib/entityType';
 import { resolveToFullName, type StaffIdentityRecord } from '@/lib/staffIdentity';
+import type { Database } from '@/integrations/supabase/types';
+import type { CreateActivityParams } from '@/hooks/useActivityLog';
+import type { CustomerInsert } from '@/hooks/useCustomers';
 import type { LeadImportSummary } from '@/lib/customerAttachmentsApi';
+
+export { getIstDateString };
+
+export function getIstOffsetDateString(daysOffset: number, baseDate: Date = new Date()): string {
+  return addDaysToDateString(getIstDateString(baseDate), daysOffset);
+}
 
 export type ConversionOption = 'convert_and_remove' | 'convert_and_keep';
 export type DuplicateResolutionMode = 'create_new' | 'link_existing';
@@ -77,6 +87,7 @@ export interface LeadConversionRequest {
   staffMembers: StaffIdentityRecord[];
   sourceOptions: ConversionSourceOption[];
   now?: Date;
+  excludeTaskIds?: string[];
 }
 
 export interface TaskRelinkSummary {
@@ -117,10 +128,10 @@ export interface LeadConversionExtension {
 }
 
 export interface LeadConversionDeps {
-  supabase: SupabaseClient;
-  createCustomer: (payload: Record<string, unknown>) => Promise<{ id: string; name?: string }>;
+  supabase: SupabaseClient<Database>;
+  createCustomer: (payload: CustomerInsert) => Promise<{ id: string; name?: string }>;
   importLeadFiles: (leadId: string, customerId: string) => Promise<LeadImportSummary>;
-  logActivity: (payload: Record<string, unknown>) => Promise<unknown>;
+  logActivity: (payload: CreateActivityParams) => Promise<unknown>;
   logStaffConversion: (params: {
     leadId: string;
     customerId: string;
@@ -138,15 +149,47 @@ interface RoutedTask {
   status: string | null;
 }
 
-/** Canonicalizes staff names per INVARIANT-04 (never 'System', UUID, or email). */
+const PLACEHOLDER_STAFF_RE = /^(system|staff|unknown|unassigned)$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function firstNonEmptyString(
+  ...values: Array<string | null | undefined>
+): string | null {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return null;
+}
+
+export function isInvalidActorName(value: string | null | undefined): boolean {
+  const trimmed = (value ?? '').trim();
+  if (!trimmed) return true;
+  if (PLACEHOLDER_STAFF_RE.test(trimmed)) return true;
+  if (trimmed.includes('@') || UUID_RE.test(trimmed)) return true;
+  return false;
+}
+
+/** Fail-closed actor resolver per INVARIANT-04: returns a safe staff full name or null. */
+export function resolveActorStaffName(
+  raw: string | null | undefined,
+  staffMembers: StaffIdentityRecord[],
+): string | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || PLACEHOLDER_STAFF_RE.test(trimmed)) return null;
+  const resolved = resolveToFullName(trimmed, staffMembers, '').trim();
+  if (isInvalidActorName(resolved)) return null;
+  return resolved;
+}
+
+/** Compatibility resolver for assignee fields; actor attribution uses resolveActorStaffName. */
 export function resolveConversionStaffName(
   raw: string | null | undefined,
   staffMembers: StaffIdentityRecord[],
   fallback: string,
 ): string {
-  const trimmed = (raw ?? '').trim();
-  const sanitized = /^(system|unassigned)?$/i.test(trimmed) ? '' : trimmed;
-  return resolveToFullName(sanitized, staffMembers, fallback);
+  return resolveActorStaffName(raw, staffMembers) ?? fallback;
 }
 
 /** Normalizes lead source against Control Panel options (case-insensitive value or label). */
@@ -183,9 +226,12 @@ export function buildUnifiedCustomerPayload(params: {
   actorName: string;
   staffMembers: StaffIdentityRecord[];
   sourceOptions: ConversionSourceOption[];
-}): Record<string, unknown> {
+}): CustomerInsert {
   const { lead, overrides, staffMembers, sourceOptions } = params;
-  const safeActor = resolveConversionStaffName(params.actorName, staffMembers, 'Staff');
+  const safeActor = resolveActorStaffName(params.actorName, staffMembers);
+  if (!safeActor) {
+    throw new Error('Could not resolve your staff profile name. Please refresh and try again.');
+  }
   const assignedTo = resolveConversionStaffName(
     getOverride(overrides, 'assigned_to', lead.assigned_to ?? null),
     staffMembers,
@@ -197,17 +243,17 @@ export function buildUnifiedCustomerPayload(params: {
   const rawAddress = getOverride(
     overrides,
     'address',
-    lead.address ?? lead.site_location ?? null,
+    firstNonEmptyString(lead.address, lead.site_location),
   );
   const address = typeof rawAddress === 'string' ? rawAddress.trim() || null : null;
   const rawCompanyName = getOverride(
     overrides,
     'company_name',
-    lead.firm_name ?? lead.company_name ?? null,
+    firstNonEmptyString(lead.firm_name, lead.company_name),
   );
   const companyName = typeof rawCompanyName === 'string' ? rawCompanyName.trim() || null : null;
   const normalizedSource = normalizeLeadConversionSource(
-    lead.source ?? lead.lead_source,
+    firstNonEmptyString(lead.source, lead.lead_source),
     sourceOptions,
   );
   const referred = extractReferredBy(lead.referred_by);
@@ -267,7 +313,7 @@ export function buildLeadConversionPatch(params: {
 
 /** Live DB duplicate lookup by normalized 10-digit phone (same suffix match as Desktop). */
 export async function findDuplicateCustomerByPhone(
-  supabase: SupabaseClient,
+  supabase: SupabaseClient<Database>,
   phone: string | null | undefined,
 ): Promise<DuplicateCustomerMatch | null> {
   const phone10 = normalizePhone10(phone ?? '');
@@ -277,6 +323,7 @@ export async function findDuplicateCustomerByPhone(
     .from('customers')
     .select('id, name, phone')
     .ilike('phone', `%${phone10}`)
+    .order('created_at', { ascending: false })
     .limit(1)
     .maybeSingle();
 
@@ -284,11 +331,32 @@ export async function findDuplicateCustomerByPhone(
   return data ? (data as DuplicateCustomerMatch) : null;
 }
 
-function asDateString(value: Date | string): string {
-  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    return value;
+function asDateString(value: Date | string | null | undefined): string {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      throw new Error('Follow-up due date is required and must be a valid date.');
+    }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const parsedDateOnly = new Date(`${trimmed}T00:00:00.000Z`);
+      if (
+        Number.isNaN(parsedDateOnly.getTime()) ||
+        parsedDateOnly.toISOString().slice(0, 10) !== trimmed
+      ) {
+        throw new Error('Follow-up due date is invalid.');
+      }
+      return trimmed;
+    }
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new Error('Follow-up due date is invalid.');
+    }
+    return getIstDateString(parsed);
   }
-  return format(value instanceof Date ? value : new Date(value), 'yyyy-MM-dd');
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return getIstDateString(value);
+  }
+  throw new Error('Follow-up due date is required and must be a valid date.');
 }
 
 function errorMessage(error: unknown): string {
@@ -311,17 +379,23 @@ export async function executeLeadConversion(
   request: LeadConversionRequest,
   deps: LeadConversionDeps,
 ): Promise<LeadConversionResult> {
-  const safeActor = resolveConversionStaffName(
-    request.actorName,
-    request.staffMembers,
-    'Staff',
-  );
+  const safeActor = resolveActorStaffName(request.actorName, request.staffMembers);
+  if (!safeActor) {
+    throw new Error('Your staff profile is still loading or missing a full name. Please wait a moment and try again.');
+  }
+  if (request.followUp?.enabled) {
+    try {
+      asDateString(request.followUp.dueDate);
+    } catch {
+      throw new Error('Follow-up due date is required and must be a valid date.');
+    }
+  }
   const now = request.now ?? new Date();
   const nowIso = now.toISOString();
   const steps: PipelineStepReport[] = [];
   const warnings: string[] = [];
   const extensionErrors: Array<{ name: string; message: string }> = [];
-  const pendingActivityLogs: Array<Record<string, unknown>> = [];
+  const pendingActivityLogs: CreateActivityParams[] = [];
   const taskSummary: TaskRelinkSummary = {
     relinkedCount: 0,
     autoCompletedCount: 0,
@@ -333,39 +407,49 @@ export async function executeLeadConversion(
   let customerId = '';
   let customerName = request.existingCustomerName || request.customerOverrides?.name || request.lead.name;
   const wasLinkedExisting = request.duplicateResolution === 'link_existing';
+  const excludedTaskIds = Array.from(new Set((request.excludeTaskIds ?? []).filter(Boolean)));
+  const excludedTaskSet = new Set(excludedTaskIds);
+  let currentCustomerNextFollowUp: string | null = null;
   let fileImportSummary: LeadImportSummary | null = null;
   let followUpTaskId: string | null = null;
   let effectiveLead = request.lead;
 
-  // Stage 1 — resolve/link the existing customer or create a new one.
+  // Stage 1 — read the live lead for both conversion paths, then resolve/link the customer.
+  const { data: leadRow, error: leadReadError } = await deps.supabase
+    .from('leads')
+    .select('*')
+    .eq('id', request.lead.id)
+    .maybeSingle();
+  if (leadReadError) throw leadReadError;
+  if (!leadRow) throw new Error('The lead could not be found. Refresh and try again.');
+  if (leadRow.is_converted && leadRow.converted_to_customer_id) {
+    throw new Error('This lead has already been converted to a customer. Refresh the page to view the linked customer.');
+  }
+  if (!wasLinkedExisting && leadRow.converted_to_customer_id) {
+    throw new Error('This lead is already linked to a customer record. Link to the existing customer instead of creating a duplicate.');
+  }
+  effectiveLead = { ...request.lead, ...leadRow } as LeadConversionSource;
+
   if (wasLinkedExisting) {
     if (!request.existingCustomerId) {
       throw new Error('Choose an existing customer before linking this lead.');
     }
     const { data, error } = await deps.supabase
       .from('customers')
-      .select('id, name')
+      .select('id, name, next_follow_up')
       .eq('id', request.existingCustomerId)
       .maybeSingle();
     if (error) throw error;
     if (!data) throw new Error('The selected customer no longer exists. Refresh and try again.');
     customerId = data.id;
     customerName = data.name || customerName;
+    currentCustomerNextFollowUp = data.next_follow_up ?? null;
     steps.push({
       stage: 'resolve_customer',
       status: 'completed',
       message: 'Linked the selected existing customer.',
     });
   } else {
-    const { data: leadRow, error: leadReadError } = await deps.supabase
-      .from('leads')
-      .select('*')
-      .eq('id', request.lead.id)
-      .maybeSingle();
-    if (leadReadError) throw leadReadError;
-    if (!leadRow) throw new Error('The lead could not be found. Refresh and try again.');
-    effectiveLead = { ...request.lead, ...leadRow } as LeadConversionSource;
-
     const payload = buildUnifiedCustomerPayload({
       lead: effectiveLead,
       overrides: request.customerOverrides,
@@ -391,12 +475,31 @@ export async function executeLeadConversion(
     actorName: safeActor,
     nowIso,
   });
-  const { error: leadUpdateError } = await deps.supabase
+  const { data: updatedLead, error: leadUpdateError } = await deps.supabase
     .from('leads')
     .update(leadPatch)
-    .eq('id', request.lead.id);
-  if (leadUpdateError) {
-    throw new Error(`Could not save the lead-to-customer link: ${leadUpdateError.message}`);
+    .eq('id', request.lead.id)
+    .select('id')
+    .maybeSingle();
+  if (leadUpdateError || !updatedLead) {
+    let compensationNote = '';
+    if (!wasLinkedExisting && customerId) {
+      try {
+        const { error: cleanupError } = await deps.supabase
+          .from('customers')
+          .delete()
+          .eq('id', customerId);
+        compensationNote = cleanupError
+          ? ` Automatic cleanup of newly created customer ${customerId} failed; please check Customers before retrying.`
+          : ' The newly created customer was rolled back automatically.';
+      } catch {
+        compensationNote = ` Automatic cleanup of newly created customer ${customerId} failed; please check Customers before retrying.`;
+      }
+    }
+    const reason = leadUpdateError
+      ? leadUpdateError.message
+      : 'no matching lead row was updated (permission denied or lead deleted)';
+    throw new Error(`Could not save the lead-to-customer link: ${reason}.${compensationNote}`);
   }
   steps.push({
     stage: 'persist_lead_link',
@@ -452,7 +555,7 @@ export async function executeLeadConversion(
     ];
     const feedbackTaskTypes = ['Feedback Collection'];
 
-    const { data: sweep1, error: sweep1Error } = await deps.supabase
+    let sweep1Query = deps.supabase
       .from('tasks')
       .update({
         related_entity_type: 'customer',
@@ -461,24 +564,32 @@ export async function executeLeadConversion(
       })
       .eq('lead_id', request.lead.id)
       .is('related_entity_id', null)
-      .select('id, type, status');
+      .eq('is_deleted', false);
+    for (const excludedTaskId of excludedTaskIds) {
+      sweep1Query = sweep1Query.neq('id', excludedTaskId);
+    }
+    const { data: sweep1, error: sweep1Error } = await sweep1Query.select('id, type, status');
     if (sweep1Error) throw sweep1Error;
 
-    const { data: sweep2, error: sweep2Error } = await deps.supabase
+    let sweep2Query = deps.supabase
       .from('tasks')
       .update({
         related_entity_type: 'customer',
         related_entity_id: customerId,
         updated_by: safeActor,
       })
-      .eq('related_entity_type', 'lead')
+      .in('related_entity_type', getEntityTypeVariants('lead'))
       .eq('related_entity_id', request.lead.id)
-      .select('id, type, status');
+      .eq('is_deleted', false);
+    for (const excludedTaskId of excludedTaskIds) {
+      sweep2Query = sweep2Query.neq('id', excludedTaskId);
+    }
+    const { data: sweep2, error: sweep2Error } = await sweep2Query.select('id, type, status');
     if (sweep2Error) throw sweep2Error;
 
     const seenIds = new Set<string>();
     const relinkedTasks = [...(sweep1 || []), ...(sweep2 || [])].filter((task) => {
-      if (seenIds.has(task.id)) return false;
+      if (excludedTaskSet.has(task.id) || seenIds.has(task.id)) return false;
       seenIds.add(task.id);
       return true;
     }) as RoutedTask[];
@@ -497,6 +608,7 @@ export async function executeLeadConversion(
     }
 
     for (const task of relinkedTasks) {
+      if (excludedTaskSet.has(task.id)) continue;
       const isOpen = !['Completed', 'Cancelled'].includes(task.status || '');
       if (!isOpen) continue;
 
@@ -538,27 +650,6 @@ export async function executeLeadConversion(
       // "Other" and unknown types intentionally retain their current status.
     }
 
-    const { data: openTasks, error: openTasksError } = await deps.supabase
-      .from('tasks')
-      .select('due_date')
-      .eq('related_entity_type', 'customer')
-      .eq('related_entity_id', customerId)
-      .in('status', ['Pending', 'In Progress'])
-      .not('due_date', 'is', null)
-      .order('due_date', { ascending: true })
-      .limit(1);
-    if (openTasksError) throw openTasksError;
-
-    taskSummary.nextFollowUpDate = openTasks?.[0]?.due_date ?? null;
-    const { error: customerFollowUpError } = await deps.supabase
-      .from('customers')
-      .update({
-        next_follow_up: taskSummary.nextFollowUpDate,
-        updated_by: safeActor,
-      })
-      .eq('id', customerId);
-    if (customerFollowUpError) throw customerFollowUpError;
-
     steps.push({
       stage: 'relink_and_route_tasks',
       status: 'completed',
@@ -583,7 +674,7 @@ export async function executeLeadConversion(
         safeActor,
       );
       const taskPayload = {
-        title: (followUp.title || `Collect feedback from ${customerName}`).trim(),
+        title: firstNonEmptyString(followUp.title) ?? `Collect feedback from ${customerName}`,
         description: followUp.description?.trim() || `Follow up with ${customerName} after lead conversion.`,
         type: followUp.type || 'Feedback Collection',
         priority: followUp.priority || 'Medium',
@@ -622,27 +713,6 @@ export async function executeLeadConversion(
         },
       });
 
-      // Include the newly-created follow-up when syncing the customer's next_follow_up.
-      const { data: openTasks, error: openTasksError } = await deps.supabase
-        .from('tasks')
-        .select('due_date')
-        .eq('related_entity_type', 'customer')
-        .eq('related_entity_id', customerId)
-        .in('status', ['Pending', 'In Progress'])
-        .not('due_date', 'is', null)
-        .order('due_date', { ascending: true })
-        .limit(1);
-      if (openTasksError) throw openTasksError;
-      taskSummary.nextFollowUpDate = openTasks?.[0]?.due_date ?? null;
-      const { error: customerFollowUpError } = await deps.supabase
-        .from('customers')
-        .update({
-          next_follow_up: taskSummary.nextFollowUpDate,
-          updated_by: safeActor,
-        })
-        .eq('id', customerId);
-      if (customerFollowUpError) throw customerFollowUpError;
-
       steps.push({
         stage: 'create_follow_up_task',
         status: 'completed',
@@ -664,8 +734,42 @@ export async function executeLeadConversion(
     });
   }
 
+  // Sync next_follow_up once, after both task relinking and optional task creation finish.
+  try {
+    const { data: openTasks, error: openTasksError } = await deps.supabase
+      .from('tasks')
+      .select('due_date')
+      .in('related_entity_type', getEntityTypeVariants('customer'))
+      .eq('related_entity_id', customerId)
+      .eq('is_deleted', false)
+      .in('status', ['Pending', 'In Progress'])
+      .not('due_date', 'is', null)
+      .order('due_date', { ascending: true })
+      .limit(1);
+    if (openTasksError) throw openTasksError;
+    taskSummary.nextFollowUpDate = openTasks?.[0]?.due_date ?? null;
+
+    if (taskSummary.nextFollowUpDate !== currentCustomerNextFollowUp) {
+      const { error: customerFollowUpError } = await deps.supabase
+        .from('customers')
+        .update({
+          next_follow_up: taskSummary.nextFollowUpDate,
+          updated_by: safeActor,
+        })
+        .eq('id', customerId);
+      if (customerFollowUpError) throw customerFollowUpError;
+    }
+  } catch (error) {
+    warnings.push(`Customer conversion succeeded, but next follow-up synchronization was incomplete: ${errorMessage(error)}`);
+    const relinkStep = steps.find((step) => step.stage === 'relink_and_route_tasks');
+    if (relinkStep) {
+      relinkStep.status = 'warning';
+      relinkStep.message += ' Customer next-follow-up synchronization was incomplete.';
+    }
+  }
+
   // Stage 6 — create activity rows with the canonical staff name, then staff metrics.
-  const activityPayloads: Array<Record<string, unknown>> = [];
+  const activityPayloads: CreateActivityParams[] = [];
   if (wasLinkedExisting) {
     activityPayloads.push({
       lead_id: request.lead.id,
@@ -727,7 +831,7 @@ export async function executeLeadConversion(
   const logFailures: string[] = [];
   for (const payload of activityPayloads) {
     try {
-      await deps.logActivity({ ...payload, user_name: safeActor });
+      await deps.logActivity({ ...payload, user_name: safeActor, throwOnError: true });
     } catch (error) {
       logFailures.push(errorMessage(error));
     }

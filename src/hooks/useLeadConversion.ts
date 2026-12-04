@@ -2,8 +2,8 @@ import { useCallback, useMemo, useRef, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
-import { useCustomers, type CustomerInsert } from '@/hooks/useCustomers';
-import { useLogActivity, type CreateActivityParams } from '@/hooks/useActivityLog';
+import { useCustomers } from '@/hooks/useCustomers';
+import { useLogActivity } from '@/hooks/useActivityLog';
 import { useSystemSettings } from '@/hooks/useSystemSettings';
 import { supabase } from '@/integrations/supabase/client';
 import { importLeadFiles } from '@/lib/customerAttachmentsApi';
@@ -12,7 +12,8 @@ import type { StaffIdentityRecord } from '@/lib/staffIdentity';
 import {
   executeLeadConversion,
   findDuplicateCustomerByPhone,
-  resolveConversionStaffName,
+  isInvalidActorName,
+  resolveActorStaffName,
   type DuplicateCustomerMatch,
   type LeadConversionRequest,
   type LeadConversionResult,
@@ -42,19 +43,29 @@ export function useLeadConversion() {
 
   const staffIdentityRecords = useMemo<StaffIdentityRecord[]>(
     () =>
-      staffMembers.map((member) => ({
-        id: member.id,
-        user_id: member.id,
-        name: member.name,
-        full_name: member.name,
-        email: member.email,
-      })),
+      staffMembers
+        .map((member) => {
+          const rawName = typeof member.name === 'string' ? member.name.trim() : '';
+          const safeName = isInvalidActorName(rawName) ? null : rawName;
+          return {
+            id: member.id,
+            user_id: member.id,
+            name: safeName,
+            full_name: safeName,
+            email: member.email,
+          };
+        })
+        .filter((member) => Boolean(member.full_name)),
     [staffMembers],
   );
 
   const actorName = useMemo(() => {
-    const rawActor = profile?.full_name || user?.id || user?.email || '';
-    return resolveConversionStaffName(rawActor, staffIdentityRecords, 'Staff');
+    const candidates = [profile?.full_name, user?.id, user?.email];
+    for (const candidate of candidates) {
+      const resolved = resolveActorStaffName(candidate, staffIdentityRecords);
+      if (resolved) return resolved;
+    }
+    return '';
   }, [profile?.full_name, user?.email, user?.id, staffIdentityRecords]);
 
   const activeStaffOptions = useMemo<ActiveConversionStaffOption[]>(
@@ -97,7 +108,7 @@ export function useLeadConversion() {
         return await executeLeadConversion(request, {
           supabase,
           createCustomer: async (payload) => {
-            const created = await addCustomer(payload as unknown as CustomerInsert);
+            const created = await addCustomer(payload);
             if (!created?.id) {
               throw new Error('The customer record could not be created.');
             }
@@ -108,7 +119,8 @@ export function useLeadConversion() {
             await logActivity({
               ...payload,
               user_name: actorName,
-            } as unknown as CreateActivityParams);
+              throwOnError: true,
+            });
           },
           logStaffConversion: async (params) => {
             if (!user) return;
@@ -152,5 +164,6 @@ export function useLeadConversion() {
     defaultRemindersEnabled,
     activeStaffOptions,
     actorName,
+    isActorReady: Boolean(actorName),
   };
 }

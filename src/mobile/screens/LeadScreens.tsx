@@ -68,6 +68,8 @@ import {
   type ConversionOption,
   type DuplicateCustomerMatch,
   type LeadConversionSource,
+  getIstDateString,
+  getIstOffsetDateString,
 } from '@/lib/leadConversionPipeline';
 
 import { normalizePhone10 } from '@/lib/phone';
@@ -3109,22 +3111,13 @@ export const MarkLostSheet: React.FC<{
 /* ConvertToCustomerSheet                                                      */
 /* -------------------------------------------------------------------------- */
 
-const mobileDefaultFollowUpDate = (): string => {
-  const date = new Date();
-  date.setDate(date.getDate() + 7);
-  const year = String(date.getFullYear());
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return [year, month, day].join('-');
-};
-
 export const ConvertToCustomerSheet: React.FC<{
   open: boolean;
   lead: Lead | null;
   excludeTaskId?: string | null;
   onClose: () => void;
   onSaved: () => void;
-}> = ({ open, lead, onClose, onSaved }) => {
+}> = ({ open, lead, excludeTaskId, onClose, onSaved }) => {
   const { isOnline } = useWeakSignalOutbox();
   const { toast } = useToast();
   const {
@@ -3134,6 +3127,7 @@ export const ConvertToCustomerSheet: React.FC<{
     defaultRemindersEnabled,
     activeStaffOptions,
     actorName,
+    isActorReady,
   } = useLeadConversion();
 
   const [fullName, setFullName] = useState('');
@@ -3145,14 +3139,18 @@ export const ConvertToCustomerSheet: React.FC<{
   const [existingCustomer, setExistingCustomer] = useState<DuplicateCustomerMatch | null>(null);
   const [duplicateChoice, setDuplicateChoice] = useState<'link_existing' | 'create_new' | null>(null);
   const [duplicateCheckDone, setDuplicateCheckDone] = useState(false);
+  const [duplicateCheckFailed, setDuplicateCheckFailed] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const assignedStaffTouchedRef = useRef(false);
+  const followUpAssigneeTouchedRef = useRef(false);
+  const followUpReminderTouchedRef = useRef(false);
 
   const [followUpExpanded, setFollowUpExpanded] = useState(false);
   const [followUpEnabled, setFollowUpEnabled] = useState(false);
   const [followUpTitle, setFollowUpTitle] = useState('');
   const [followUpType, setFollowUpType] = useState('Feedback Collection');
   const [followUpPriority, setFollowUpPriority] = useState('Medium');
-  const [followUpDate, setFollowUpDate] = useState(mobileDefaultFollowUpDate);
+  const [followUpDate, setFollowUpDate] = useState(() => getIstOffsetDateString(7));
   const [followUpTime, setFollowUpTime] = useState('');
   const [followUpAssignedTo, setFollowUpAssignedTo] = useState(actorName);
   const [followUpDescription, setFollowUpDescription] = useState('');
@@ -3169,13 +3167,17 @@ export const ConvertToCustomerSheet: React.FC<{
     setExistingCustomer(null);
     setDuplicateChoice(null);
     setDuplicateCheckDone(false);
+    setDuplicateCheckFailed(false);
     setErrorMsg(null);
+    assignedStaffTouchedRef.current = false;
+    followUpAssigneeTouchedRef.current = false;
+    followUpReminderTouchedRef.current = false;
     setFollowUpExpanded(false);
     setFollowUpEnabled(false);
     setFollowUpTitle('Collect feedback from ' + lead.full_name);
     setFollowUpType('Feedback Collection');
     setFollowUpPriority('Medium');
-    setFollowUpDate(mobileDefaultFollowUpDate());
+    setFollowUpDate(getIstOffsetDateString(7));
     setFollowUpTime('');
     setFollowUpDescription('');
     setFollowUpReminder(defaultRemindersEnabled);
@@ -3183,7 +3185,7 @@ export const ConvertToCustomerSheet: React.FC<{
   }, [open, lead?.id]);
 
   useEffect(() => {
-    if (!open || !lead) return;
+    if (!open || !lead || assignedStaffTouchedRef.current) return;
     const matched = activeStaffOptions.find(
       (option) =>
         option.id === lead.assigned_to ||
@@ -3194,14 +3196,20 @@ export const ConvertToCustomerSheet: React.FC<{
   }, [open, lead?.id, lead?.assigned_to, activeStaffOptions]);
 
   useEffect(() => {
-    if (open) setFollowUpReminder(defaultRemindersEnabled);
+    if (!open || followUpReminderTouchedRef.current) return;
+    setFollowUpReminder(defaultRemindersEnabled);
   }, [open, defaultRemindersEnabled]);
 
   useEffect(() => {
-    if (open && followUpAssignedTo === 'Staff' && actorName !== 'Staff') {
-      setFollowUpAssignedTo(actorName);
-    }
-  }, [open, actorName, followUpAssignedTo]);
+    if (!open || !lead || followUpAssigneeTouchedRef.current) return;
+    const matched = activeStaffOptions.find(
+      (option) =>
+        option.id === lead.assigned_to ||
+        option.name === lead.assigned_to ||
+        option.email === lead.assigned_to,
+    );
+    setFollowUpAssignedTo(matched?.name || actorName);
+  }, [open, lead?.id, lead?.assigned_to, activeStaffOptions, actorName]);
 
   useEffect(() => {
     if (!open || !lead) return;
@@ -3209,6 +3217,7 @@ export const ConvertToCustomerSheet: React.FC<{
     const phone10 = normalizePhone10(phone);
     setExistingCustomer(null);
     setDuplicateChoice(null);
+    setDuplicateCheckFailed(false);
 
     if (!phone10) {
       setDuplicateCheckDone(true);
@@ -3225,6 +3234,7 @@ export const ConvertToCustomerSheet: React.FC<{
         })
         .catch((error) => {
           if (active) {
+            setDuplicateCheckFailed(true);
             setErrorMsg(
               error instanceof Error
                 ? 'Duplicate check failed: ' + error.message
@@ -3246,8 +3256,9 @@ export const ConvertToCustomerSheet: React.FC<{
   if (!open || !lead) return null;
 
   const fileCount = Array.isArray(lead.attachments) ? lead.attachments.length : 0;
-  const assignedName =
-    activeStaffOptions.find((option) => option.id === assignedStaffId)?.name || lead.assigned_to || actorName;
+  const assignedName = assignedStaffId === ''
+    ? actorName
+    : (activeStaffOptions.find((option) => option.id === assignedStaffId)?.name || actorName);
   const companyPreview = lead.firm_name?.trim() || '';
   const materialPreview = Array.isArray(lead.material_interests)
     ? lead.material_interests.filter(Boolean)
@@ -3256,6 +3267,14 @@ export const ConvertToCustomerSheet: React.FC<{
   const handleConvert = async () => {
     if (!isOnline) {
       setErrorMsg('Internet required — Retry');
+      return;
+    }
+    if (!isActorReady) {
+      setErrorMsg('Your staff profile is still loading or missing a full name. Please wait and try again.');
+      return;
+    }
+    if (followUpEnabled && !followUpDate.trim()) {
+      setErrorMsg('Please select a due date for the follow-up task.');
       return;
     }
     const phone10 = normalizePhone10(phone);
@@ -3309,6 +3328,7 @@ export const ConvertToCustomerSheet: React.FC<{
           assigned_to: assignedName,
         },
         copyLeadFiles,
+        excludeTaskIds: excludeTaskId ? [excludeTaskId] : undefined,
         followUp: {
           enabled: followUpEnabled,
           title: followUpTitle,
@@ -3322,7 +3342,11 @@ export const ConvertToCustomerSheet: React.FC<{
         },
       });
 
-      const warnings = result.warnings.length > 0 ? ' ' + result.warnings.join(' ') : '';
+      const completionMessages = [
+        ...result.warnings,
+        ...result.extensionErrors.map((failure) => `Extension ${failure.name} failed: ${failure.message}`),
+      ];
+      const warnings = completionMessages.length > 0 ? ' ' + completionMessages.join(' ') : '';
       toast({
         title: result.wasLinkedExisting ? 'Lead linked' : 'Conversion successful',
         description: formatConversionToastSummary(result) + warnings,
@@ -3439,7 +3463,10 @@ export const ConvertToCustomerSheet: React.FC<{
               <select
                 id="conv-staff"
                 value={assignedStaffId}
-                onChange={(event) => setAssignedStaffId(event.target.value)}
+                onChange={(event) => {
+                  assignedStaffTouchedRef.current = true;
+                  setAssignedStaffId(event.target.value);
+                }}
                 className="min-h-[48px] w-full rounded-[12px] border border-[#E2E8F0] bg-white px-3 text-base text-[#191C1D]"
               >
                 <option value="">{actorName} (current user)</option>
@@ -3515,7 +3542,10 @@ export const ConvertToCustomerSheet: React.FC<{
                 </button>
               </div>
             )}
-            {duplicateCheckDone && !existingCustomer && (
+            {duplicateCheckDone && duplicateCheckFailed && (
+              <p className="text-xs font-semibold text-amber-800">Could not verify duplicates right now. Continuing will create a new customer record.</p>
+            )}
+            {duplicateCheckDone && !duplicateCheckFailed && !existingCustomer && (
               <p className="text-xs text-[#1E40AF]">No matching customer was found for this phone number.</p>
             )}
           </section>
@@ -3610,6 +3640,7 @@ export const ConvertToCustomerSheet: React.FC<{
                         <input
                           id="conv-follow-date"
                           type="date"
+                          min={getIstDateString()}
                           value={followUpDate}
                           onChange={(event) => setFollowUpDate(event.target.value)}
                           className="min-h-[46px] w-full rounded-[10px] border border-[#E2E8F0] px-2 text-sm"
@@ -3631,10 +3662,15 @@ export const ConvertToCustomerSheet: React.FC<{
                       <select
                         id="conv-follow-assignee"
                         value={followUpAssignedTo}
-                        onChange={(event) => setFollowUpAssignedTo(event.target.value)}
+                        onChange={(event) => {
+                          followUpAssigneeTouchedRef.current = true;
+                          setFollowUpAssignedTo(event.target.value);
+                        }}
                         className="min-h-[46px] w-full rounded-[10px] border border-[#E2E8F0] bg-white px-3 text-sm"
                       >
-                        <option value={actorName}>{actorName}</option>
+                        {actorName && !activeStaffOptions.some((option) => option.name === actorName) && (
+                          <option value={actorName}>{actorName}</option>
+                        )}
                         {activeStaffOptions.map((option) => (
                           <option key={option.id} value={option.name}>{option.label}</option>
                         ))}
@@ -3654,7 +3690,10 @@ export const ConvertToCustomerSheet: React.FC<{
                       <input
                         type="checkbox"
                         checked={followUpReminder}
-                        onChange={(event) => setFollowUpReminder(event.target.checked)}
+                        onChange={(event) => {
+                          followUpReminderTouchedRef.current = true;
+                          setFollowUpReminder(event.target.checked);
+                        }}
                         className="h-5 w-5 accent-[#1A1A2E]"
                       />
                       CRM Reminder
@@ -3675,10 +3714,13 @@ export const ConvertToCustomerSheet: React.FC<{
         </div>
 
         <div className="border-t border-[#E2E8F0] bg-white p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+          {!isActorReady && (
+            <p className="mb-2 text-xs text-amber-700">Loading your staff profile. Conversion will be available when your full name is ready.</p>
+          )}
           <button
             type="button"
             onClick={() => void handleConvert()}
-            disabled={isConverting || !isOnline || !duplicateCheckDone || duplicateRequiresChoice}
+            disabled={isConverting || !isOnline || !isActorReady || !duplicateCheckDone || duplicateRequiresChoice}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[12px] bg-[#C9A84C] text-base font-semibold text-[#1A1A2E] shadow-[0_10px_20px_-3px_rgba(201,168,76,0.35)] disabled:opacity-60"
           >
             {isConverting && <Loader2 className="h-4 w-4 animate-spin" />}

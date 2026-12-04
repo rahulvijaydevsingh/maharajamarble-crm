@@ -1,5 +1,4 @@
-import React, { useEffect, useState } from 'react';
-import { addDays, format } from 'date-fns';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRightLeft,
@@ -38,6 +37,8 @@ import {
   type ConversionFollowUpInput,
   type DuplicateCustomerMatch,
   type LeadConversionSource,
+  getIstDateString,
+  getIstOffsetDateString,
 } from '@/lib/leadConversionPipeline';
 import { useLeadConversion } from '@/hooks/useLeadConversion';
 import { cn } from '@/lib/utils';
@@ -70,8 +71,6 @@ interface AddToCustomerDialogProps {
 
 type DuplicateChoice = 'link_existing' | 'create_new';
 
-const defaultDueDate = () => format(addDays(new Date(), 7), 'yyyy-MM-dd');
-
 export function AddToCustomerDialog({
   open,
   onOpenChange,
@@ -84,6 +83,7 @@ export function AddToCustomerDialog({
     defaultRemindersEnabled,
     activeStaffOptions,
     actorName,
+    isActorReady,
   } = useLeadConversion();
   const { toast } = useToast();
 
@@ -91,13 +91,16 @@ export function AddToCustomerDialog({
   const [existingCustomer, setExistingCustomer] = useState<DuplicateCustomerMatch | null>(null);
   const [dupChoice, setDupChoice] = useState<DuplicateChoice | null>(null);
   const [dupCheckDone, setDupCheckDone] = useState(false);
+  const [dupCheckFailed, setDupCheckFailed] = useState(false);
+  const assigneeTouchedRef = useRef(false);
+  const reminderTouchedRef = useRef(false);
   const [copyLeadFiles, setCopyLeadFiles] = useState(true);
   const [followUpExpanded, setFollowUpExpanded] = useState(false);
   const [followUpEnabled, setFollowUpEnabled] = useState(false);
   const [followUpTitle, setFollowUpTitle] = useState(`Collect feedback from ${leadData.name}`);
   const [followUpType, setFollowUpType] = useState('Feedback Collection');
   const [followUpPriority, setFollowUpPriority] = useState('Medium');
-  const [followUpDueDate, setFollowUpDueDate] = useState(defaultDueDate);
+  const [followUpDueDate, setFollowUpDueDate] = useState(() => getIstOffsetDateString(7));
   const [followUpDueTime, setFollowUpDueTime] = useState('');
   const [followUpAssignedTo, setFollowUpAssignedTo] = useState(actorName);
   const [followUpDescription, setFollowUpDescription] = useState('');
@@ -105,32 +108,40 @@ export function AddToCustomerDialog({
 
   useEffect(() => {
     if (!open) return;
-    let current = true;
+    setConversionOption('convert_and_remove');
     setExistingCustomer(null);
     setDupChoice(null);
     setDupCheckDone(false);
-    setConversionOption('convert_and_remove');
+    setDupCheckFailed(false);
     setCopyLeadFiles(true);
-    setFollowUpEnabled(false);
     setFollowUpExpanded(false);
+    setFollowUpEnabled(false);
     setFollowUpTitle(`Collect feedback from ${leadData.name}`);
-    setFollowUpDueDate(defaultDueDate());
+    setFollowUpType('Feedback Collection');
+    setFollowUpPriority('Medium');
+    setFollowUpDueDate(getIstOffsetDateString(7));
+    setFollowUpDueTime('');
+    setFollowUpAssignedTo('');
+    setFollowUpDescription('');
     setReminderEnabled(defaultRemindersEnabled);
+    assigneeTouchedRef.current = false;
+    reminderTouchedRef.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, leadData.id]);
 
-    const matchedStaff = activeStaffOptions.find(
-      (member) =>
-        member.id === leadData.assigned_to ||
-        member.name === leadData.assigned_to ||
-        member.email === leadData.assigned_to,
-    );
-    setFollowUpAssignedTo(matchedStaff?.name || actorName);
-
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setExistingCustomer(null);
+    setDupCheckFailed(false);
+    setDupCheckDone(false);
     void checkDuplicate(leadData.phone || '')
       .then((match) => {
-        if (current) setExistingCustomer(match);
+        if (active) setExistingCustomer(match);
       })
       .catch((error) => {
-        if (current) {
+        if (active) {
+          setDupCheckFailed(true);
           toast({
             title: 'Duplicate check unavailable',
             description: error instanceof Error ? error.message : 'The customer phone lookup failed.',
@@ -139,27 +150,48 @@ export function AddToCustomerDialog({
         }
       })
       .finally(() => {
-        if (current) setDupCheckDone(true);
+        if (active) setDupCheckDone(true);
       });
-
     return () => {
-      current = false;
+      active = false;
     };
-  }, [
-    open,
-    leadData.id,
-    leadData.name,
-    leadData.phone,
-    leadData.assigned_to,
-    activeStaffOptions,
-    actorName,
-    checkDuplicate,
-    defaultRemindersEnabled,
-    toast,
-  ]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, leadData.id, leadData.phone, checkDuplicate]);
+
+  useEffect(() => {
+    if (!open || assigneeTouchedRef.current) return;
+    const matchedStaff = activeStaffOptions.find(
+      (member) =>
+        member.id === leadData.assigned_to ||
+        member.name === leadData.assigned_to ||
+        member.email === leadData.assigned_to,
+    );
+    setFollowUpAssignedTo(matchedStaff?.name || actorName);
+  }, [open, leadData.assigned_to, activeStaffOptions, actorName]);
+
+  useEffect(() => {
+    if (!open || reminderTouchedRef.current) return;
+    setReminderEnabled(defaultRemindersEnabled);
+  }, [open, defaultRemindersEnabled]);
 
   const handleConvert = async () => {
+    if (!isActorReady) {
+      toast({
+        title: 'Staff profile is still loading',
+        description: 'Please wait until your canonical staff name is available, then try again.',
+        variant: 'destructive',
+      });
+      return;
+    }
     if (!dupCheckDone) return;
+    if (followUpEnabled && !followUpDueDate.trim()) {
+      toast({
+        title: 'Follow-up due date required',
+        description: 'Please select a valid due date for the follow-up task.',
+        variant: 'destructive',
+      });
+      return;
+    }
     if (existingCustomer && !dupChoice) {
       toast({
         title: 'Choose how to handle the duplicate',
@@ -211,8 +243,12 @@ export function AddToCustomerDialog({
         followUp,
       });
 
-      const warningText = result.warnings.length > 0
-        ? ` ${result.warnings.join(' ')}`
+      const completionMessages = [
+        ...result.warnings,
+        ...result.extensionErrors.map((failure) => `Extension ${failure.name} failed: ${failure.message}`),
+      ];
+      const warningText = completionMessages.length > 0
+        ? ` ${completionMessages.join(' ')}`
         : '';
       toast({
         title: result.wasLinkedExisting ? 'Lead linked to customer' : 'Lead converted successfully',
@@ -279,6 +315,12 @@ export function AddToCustomerDialog({
           )}
           {!dupCheckDone && (
             <p className="text-sm text-muted-foreground">Checking the live customer database for a matching phone number…</p>
+          )}
+          {dupCheckFailed && (
+            <p className="text-sm text-amber-700">Could not verify duplicates right now. Continuing will create a new customer record.</p>
+          )}
+          {!isActorReady && (
+            <p className="text-sm text-muted-foreground">Loading your staff profile. Conversion will be available when your full name is ready.</p>
           )}
 
           <section className="space-y-3">
@@ -418,7 +460,7 @@ export function AddToCustomerDialog({
                         <input
                           id="follow-up-date"
                           type="date"
-                          min={format(new Date(), 'yyyy-MM-dd')}
+                          min={getIstDateString()}
                           value={followUpDueDate}
                           onChange={(event) => setFollowUpDueDate(event.target.value)}
                           className="h-10 w-full rounded-md border border-input bg-background pl-9 pr-3 text-sm"
@@ -437,7 +479,13 @@ export function AddToCustomerDialog({
                     </div>
                     <div className="space-y-2 sm:col-span-2">
                       <Label htmlFor="follow-up-assignee">Assigned To</Label>
-                      <Select value={followUpAssignedTo} onValueChange={setFollowUpAssignedTo}>
+                      <Select
+                        value={followUpAssignedTo}
+                        onValueChange={(value) => {
+                          assigneeTouchedRef.current = true;
+                          setFollowUpAssignedTo(value);
+                        }}
+                      >
                         <SelectTrigger id="follow-up-assignee">
                           <SelectValue placeholder="Select team member" />
                         </SelectTrigger>
@@ -445,6 +493,9 @@ export function AddToCustomerDialog({
                           {activeStaffOptions.map((member) => (
                             <SelectItem key={member.id} value={member.name}>{member.label}</SelectItem>
                           ))}
+                          {actorName && !activeStaffOptions.some((member) => member.name === actorName) && (
+                            <SelectItem value={actorName}>{actorName} (current user)</SelectItem>
+                          )}
                         </SelectContent>
                       </Select>
                     </div>
@@ -462,7 +513,10 @@ export function AddToCustomerDialog({
                       <Checkbox
                         id="follow-up-reminder"
                         checked={reminderEnabled}
-                        onCheckedChange={(checked) => setReminderEnabled(checked === true)}
+                        onCheckedChange={(checked) => {
+                          reminderTouchedRef.current = true;
+                          setReminderEnabled(checked === true);
+                        }}
                       />
                       <div>
                         <Label htmlFor="follow-up-reminder" className="cursor-pointer text-sm font-medium">
@@ -492,7 +546,7 @@ export function AddToCustomerDialog({
           <Button
             type="button"
             onClick={() => void handleConvert()}
-            disabled={isConverting || !dupCheckDone || duplicateNeedsChoice}
+            disabled={isConverting || !isActorReady || !dupCheckDone || duplicateNeedsChoice}
           >
             {isConverting ? 'Converting…' : existingCustomer && dupChoice === 'link_existing' ? 'Link & Convert' : 'Convert to Customer'}
           </Button>

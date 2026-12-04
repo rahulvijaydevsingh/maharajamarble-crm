@@ -63,6 +63,7 @@ export interface CustomerInsert {
   notes?: string | null;
   source?: string | null;
   lead_id?: string | null;
+  created_from_lead_id?: string | null;
   assigned_to: string;
   created_by?: string;
   last_purchase?: string | null;

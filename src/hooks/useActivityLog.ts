@@ -45,6 +45,8 @@ export interface CreateActivityParams {
   related_entity_id?: string;
   /** Optional canonical staff name override used by shared domain workflows. */
   user_name?: string;
+  /** When true, propagate an insert failure to the calling workflow. */
+  throwOnError?: boolean;
 }
 
 export function mergeActivityById(
@@ -164,7 +166,8 @@ export function useActivityLog(leadId?: string, customerId?: string, professiona
       return transformedData;
     } catch (error) {
       console.error('Error creating activity:', error);
-      throw error;
+      if (params.throwOnError ?? true) throw error;
+      return null;
     }
   }, [leadId, customerId, user]);
 
@@ -322,11 +325,10 @@ export function useLogActivity() {
           related_entity_id: params.related_entity_id,
         });
 
-      if (error) {
-        console.error('Error logging activity:', error);
-      }
+      if (error) throw error;
     } catch (error) {
       console.error('Error logging activity:', error);
+      if (params.throwOnError) throw error;
     }
   }, [user]);
 
