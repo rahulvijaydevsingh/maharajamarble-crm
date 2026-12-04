@@ -241,3 +241,213 @@ describe("source-level task UI parity", () => {
     expect(updateIndex).toBeGreaterThan(guardIndex);
   });
 });
+
+/* -------------------------------------------------------------------------- */
+/* PR #164: bounded-concurrency batch runner accounting                        */
+/* -------------------------------------------------------------------------- */
+
+import {
+  BULK_RESCHEDULE_CHUNK_SIZE,
+  runBulkRescheduleBatch,
+} from "@/lib/bulkReschedule";
+
+describe("runBulkRescheduleBatch commit-vs-audit accounting", () => {
+  const makeEntry = (id: string) => ({
+    task: {
+      id,
+      title: "Task " + id,
+      lead_id: "lead-1",
+      related_entity_type: null as string | null,
+      related_entity_id: null as string | null,
+    },
+    plan: {
+      taskId: id,
+      unchanged: false,
+      oldDueDate: "2026-12-05",
+      oldDueTime: "09:30",
+      newDueDate: "2026-12-12",
+      newDueTime: "09:30",
+      nextRescheduleCount: 3,
+      updatePayload: { due_date: "2026-12-12", updated_by: "Nipun Tantia" },
+    },
+  });
+
+  it("counts a committed row as updated and an audit-log failure as a warning, never a failure", async () => {
+    const result = await runBulkRescheduleBatch([makeEntry("task-1")], {
+      commitTask: async () => ({ id: "task-1" }),
+      runPostCommitWrites: async () => {
+        throw new Error("activity_log insert failed");
+      },
+    });
+
+    expect(result.updatedCount).toBe(1);
+    expect(result.failedCount).toBe(0);
+    expect(result.auditWarningCount).toBe(1);
+    expect(result.failedTaskIds).toEqual([]);
+  });
+
+  it("records a failed tasks.update as failed, adds the id to failedTaskIds, and skips all post-commit work", async () => {
+    let postCommitRan = false;
+    const result = await runBulkRescheduleBatch([makeEntry("task-1")], {
+      commitTask: async () => {
+        throw new Error("tasks.update failed");
+      },
+      runPostCommitWrites: async () => {
+        postCommitRan = true;
+      },
+    });
+
+    expect(postCommitRan).toBe(false);
+    expect(result.updatedCount).toBe(0);
+    expect(result.failedCount).toBe(1);
+    expect(result.failedTaskIds).toEqual(["task-1"]);
+    expect(result.auditWarningCount).toBe(0);
+  });
+
+  it("treats a commit that returns no row as a failure", async () => {
+    const result = await runBulkRescheduleBatch([makeEntry("task-2")], {
+      commitTask: async () => null,
+      runPostCommitWrites: async () => {},
+    });
+
+    expect(result.updatedCount).toBe(0);
+    expect(result.failedCount).toBe(1);
+    expect(result.failedTaskIds).toEqual(["task-2"]);
+    expect(result.auditWarningCount).toBe(0);
+  });
+
+  it("processes every entry and never exceeds BULK_RESCHEDULE_CHUNK_SIZE concurrent commits", async () => {
+    const concurrency = { current: 0, max: 0 };
+    const entries = Array.from({ length: 13 }, (_, i) => makeEntry("task-" + i));
+    const result = await runBulkRescheduleBatch(
+      entries,
+      {
+        commitTask: async (entry) => {
+          concurrency.current += 1;
+          concurrency.max = Math.max(concurrency.max, concurrency.current);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          concurrency.current -= 1;
+          return { id: entry.task.id };
+        },
+        runPostCommitWrites: async () => {},
+      },
+      BULK_RESCHEDULE_CHUNK_SIZE,
+    );
+
+    expect(result.updatedCount).toBe(13);
+    expect(result.failedCount).toBe(0);
+    expect(result.failedTaskIds).toEqual([]);
+    expect(result.auditWarningCount).toBe(0);
+    expect(concurrency.max).toBeLessThanOrEqual(BULK_RESCHEDULE_CHUNK_SIZE);
+    expect(concurrency.max).toBeGreaterThan(1);
+  });
+
+  it("honors a smaller explicit chunk size", async () => {
+    const concurrency = { current: 0, max: 0 };
+    const entries = Array.from({ length: 7 }, (_, i) => makeEntry("task-" + i));
+    const result = await runBulkRescheduleBatch(
+      entries,
+      {
+        commitTask: async (entry) => {
+          concurrency.current += 1;
+          concurrency.max = Math.max(concurrency.max, concurrency.current);
+          await new Promise((resolve) => setTimeout(resolve, 3));
+          concurrency.current -= 1;
+          return { id: entry.task.id };
+        },
+        runPostCommitWrites: async () => {},
+      },
+      2,
+    );
+
+    expect(result.updatedCount).toBe(7);
+    expect(result.failedCount).toBe(0);
+    expect(concurrency.max).toBeLessThanOrEqual(2);
+  });
+
+  it("keeps later chunks running after a mid-batch failure and still caps concurrency", async () => {
+    const concurrency = { current: 0, max: 0 };
+    const entries = Array.from({ length: 12 }, (_, i) => makeEntry("task-" + i));
+    const result = await runBulkRescheduleBatch(
+      entries,
+      {
+        commitTask: async (entry) => {
+          concurrency.current += 1;
+          concurrency.max = Math.max(concurrency.max, concurrency.current);
+          await new Promise((resolve) => setTimeout(resolve, 2));
+          concurrency.current -= 1;
+          if (entry.task.id === "task-5") throw new Error("tasks.update failed");
+          return { id: entry.task.id };
+        },
+        runPostCommitWrites: async () => {},
+      },
+      BULK_RESCHEDULE_CHUNK_SIZE,
+    );
+
+    expect(result.updatedCount).toBe(11);
+    expect(result.failedCount).toBe(1);
+    expect(result.failedTaskIds).toEqual(["task-5"]);
+    expect(concurrency.max).toBeLessThanOrEqual(BULK_RESCHEDULE_CHUNK_SIZE);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* PR #164: source-level regression locks                                      */
+/* -------------------------------------------------------------------------- */
+
+describe("source-level bulk reschedule UX locks (PR #164)", () => {
+  const testFileDir = path.dirname(fileURLToPath(import.meta.url));
+  const repoRoot = path.resolve(testFileDir, "..", "..");
+  const readRepoFile = (relativePath: string) =>
+    fs.readFileSync(path.join(repoRoot, relativePath), "utf8");
+
+  it("EnhancedTaskTable never passes bare partition predicates to .filter", () => {
+    const table = readRepoFile("src/components/tasks/EnhancedTaskTable.tsx");
+
+    expect(table).not.toContain(".filter(isActiveBoardTask)");
+    expect(table).not.toContain(".filter(isLostLeadTask)");
+    expect(table).toContain("isActiveBoardTask(task, now)");
+    expect(table).toContain("isLostLeadTask(task, now)");
+    expect(table).toContain("isRecycleBinTask(task)");
+  });
+
+  it("EnhancedTaskTable disables the confirm and cancel buttons while submitting and guards dialog close", () => {
+    const table = readRepoFile("src/components/tasks/EnhancedTaskTable.tsx");
+
+    expect(table).toContain("const [bulkActionSubmitting, setBulkActionSubmitting] = useState(false);");
+    expect(table).toContain("if (bulkActionSubmitting) return;");
+    expect(table).toContain("disabled={bulkActionSubmitting}");
+    expect(table).toMatch(/disabled=\{\s*bulkActionSubmitting \|\|/);
+    expect(table).toContain("setBulkActionSubmitting(true);");
+    expect(table).toContain("setBulkActionSubmitting(false);");
+  });
+
+  it("EnhancedTaskTable clears selectedTasks on boardMode change and narrows to failedTaskIds on partial failure", () => {
+    const table = readRepoFile("src/components/tasks/EnhancedTaskTable.tsx");
+
+    expect(table).toMatch(
+      /useEffect\(\(\) => \{\s*setSelectedTasks\(\[\]\);\s*\}, \[boardMode\]\);/,
+    );
+    expect(table).toContain("setSelectedTasks(result.failedTaskIds)");
+    expect(table).toContain("result.auditWarningCount > 0");
+  });
+
+  it("useTasks bulkRescheduleTasks uses the canonical customer matcher and the staff audit log", () => {
+    const useTasks = readRepoFile("src/hooks/useTasks.ts");
+    const bulkStart = useTasks.indexOf("const bulkRescheduleTasks = async (");
+    const bulkEnd = useTasks.indexOf("const completeRecurringTask");
+    expect(bulkStart).toBeGreaterThan(-1);
+    expect(bulkEnd).toBeGreaterThan(bulkStart);
+    const bulkBlock = useTasks.slice(bulkStart, bulkEnd);
+
+    expect(bulkBlock).toContain("runBulkRescheduleBatch");
+    expect(bulkBlock).toContain('isEntityTypeMatch(task.related_entity_type, "customer")');
+    expect(bulkBlock).not.toContain('=== "customer"');
+    expect(bulkBlock).toMatch(/logToStaffActivity\(\s*"task_rescheduled"/);
+    expect(bulkBlock).toContain('throw new Error("A bulk reschedule is already in progress.")');
+    expect(bulkBlock).toContain("missedRealtimeDuringBatchRef");
+    expect(bulkBlock).toContain("scheduled_time: plan.newDueTime");
+    expect(bulkBlock).toContain("syncLeadFollowUpDates");
+    expect(bulkBlock).toContain("syncCustomerFollowUpDates");
+  });
+});
