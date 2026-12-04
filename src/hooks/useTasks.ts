@@ -889,16 +889,45 @@ function useTasksStore() {
     const skippedUnchangedCount = planEntries.filter(({ plan }) => plan.unchanged).length;
     const changedEntries = planEntries.filter(({ plan }) => !plan.unchanged);
     let updatedCount = 0;
+    let taskWriteCount = 0;
 
     bulkRescheduleInProgressRef.current = true;
     try {
       const results = await Promise.all(changedEntries.map(async ({ task, plan }) => {
         try {
-          const { error: taskError } = await supabase
+          const { data: updatedTaskRow, error: taskError } = await supabase
             .from("tasks")
             .update(plan.updatePayload as Database["public"]["Tables"]["tasks"]["Update"])
-            .eq("id", task.id);
+            .eq("id", task.id)
+            .select("*")
+            .single();
           if (taskError) throw taskError;
+          if (!updatedTaskRow) throw new Error("Task update returned no row.");
+          taskWriteCount += 1;
+
+          // Keep the linked KIT touch in step with the task even if an audit
+          // insert later fails. This mirrors updateTask's non-blocking side effect.
+          try {
+            const { data: linkedTouch } = await supabase
+              .from("kit_touches")
+              .select("id, reschedule_count")
+              .eq("linked_task_id", task.id)
+              .maybeSingle();
+
+            if (linkedTouch) {
+              await supabase
+                .from("kit_touches")
+                .update({
+                  scheduled_date: plan.newDueDate,
+                  status: "pending",
+                  snoozed_until: null,
+                  reschedule_count: (linkedTouch.reschedule_count || 0) + 1,
+                })
+                .eq("id", linkedTouch.id);
+            }
+          } catch (_kitErr) {
+            // KIT sync is non-critical, matching updateTask.
+          }
 
           const oldValue = {
             due_date: plan.oldDueDate,
@@ -958,30 +987,6 @@ function useTasksStore() {
           if (taskActivityResult.error) throw taskActivityResult.error;
           if (activityResult.error) throw activityResult.error;
 
-          // Keep the linked KIT touch in step with the task, matching updateTask's
-          // existing non-blocking KIT reschedule side effect.
-          try {
-            const { data: linkedTouch } = await supabase
-              .from("kit_touches")
-              .select("id, reschedule_count")
-              .eq("linked_task_id", task.id)
-              .maybeSingle();
-
-            if (linkedTouch) {
-              await supabase
-                .from("kit_touches")
-                .update({
-                  scheduled_date: plan.newDueDate,
-                  status: "pending",
-                  snoozed_until: null,
-                  reschedule_count: (linkedTouch.reschedule_count || 0) + 1,
-                })
-                .eq("id", linkedTouch.id);
-            }
-          } catch (_kitErr) {
-            // KIT sync is non-critical, matching updateTask.
-          }
-
           return true;
         } catch (error) {
           console.error("Failed to bulk reschedule task " + task.id, error);
@@ -994,7 +999,7 @@ function useTasksStore() {
 
       // Realtime events from this batch are suppressed until this single refresh
       // completes, avoiding one full-table fetch per updated task.
-      if (updatedCount > 0) await fetchTasks();
+      if (taskWriteCount > 0) await fetchTasks();
 
       return {
         updatedCount,
