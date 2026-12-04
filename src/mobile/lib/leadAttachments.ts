@@ -68,6 +68,7 @@ export function buildAttachmentPath(
 export async function uploadLeadAttachmentFiles(
   leadId: string,
   files: File[],
+  uploadedBy?: string,
 ): Promise<LeadAttachmentUploadResult> {
   const result: LeadAttachmentUploadResult = { uploaded: 0, failed: 0 };
   if (!leadId || !Array.isArray(files) || files.length === 0) return result;
@@ -87,6 +88,7 @@ export async function uploadLeadAttachmentFiles(
         file_path: filePath,
         mime_type: file.type || null,
         file_size: file.size,
+        ...(uploadedBy ? { uploaded_by: uploadedBy } : {}),
       });
       if (insertError) {
         // The row failed — the orphaned object is removed again.
