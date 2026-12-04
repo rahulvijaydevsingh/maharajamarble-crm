@@ -801,7 +801,12 @@ export function TaskDetailView({
                         <CardTitle>Follow-up Tasks</CardTitle>
                       </CardHeader>
                       <CardContent className="space-y-2">
-                        {followUpTasks.map((ft) => (
+                        {followUpTasks.map((ft) => {
+                          // Show the live computed status (e.g. Overdue once
+                          // the due date passes) while every action guard
+                          // keeps using the stored status.
+                          const ftDisplayStatus = ft.status && ft.due_date ? calculateTaskStatus(ft) : null;
+                          return (
                           <div key={ft.id} className="flex items-center justify-between text-sm">
                             <Button
                               variant="link"
@@ -811,15 +816,19 @@ export function TaskDetailView({
                               {ft.title}
                             </Button>
                             <div className="flex items-center gap-2">
-                              <Badge variant={ft.status === "Completed" ? "secondary" : "outline"} className="text-xs">
-                                {ft.status}
+                              <Badge
+                                variant={ft.status === "Completed" ? "secondary" : "outline"}
+                                className={ftDisplayStatus === "Overdue" ? "border-red-200 bg-red-100 text-red-800 text-xs" : "text-xs"}
+                              >
+                                {ftDisplayStatus ?? ft.status}
                               </Badge>
                               <span className="text-xs text-muted-foreground">
                                 {format(new Date(ft.due_date), "dd MMM")}
                               </span>
                             </div>
                           </div>
-                        ))}
+                          );
+                        })}
                       </CardContent>
                     </Card>
                   )}
