@@ -20,11 +20,11 @@ export interface TaskOwnershipLike {
  * = "lead", or a legacy task with no related_entity_type and a non-null lead_id).
  * Professional and Customer tasks may retain lead_id for historical lineage.
  */
-export function isLeadOwnedTask(task: TaskOwnershipLike): boolean {
+export function isLeadOwnedTask(task: TaskOwnershipLike & { lead?: unknown | null }): boolean {
   if (task.related_entity_type && task.related_entity_type.trim() !== "") {
     return isEntityTypeMatch(task.related_entity_type, "lead");
   }
-  return task.lead_id != null;
+  return task.lead_id != null || task.lead != null;
 }
 
 /** Matches revisit task types regardless of hyphenation, spacing, or casing. */
@@ -43,6 +43,7 @@ export interface PartitionableTask extends TaskOwnershipLike {
   completed_at?: string | null;
   due_date?: string | null;
   due_time?: string | null;
+  suspended_at?: string | null;
 }
 
 export interface DesktopTaskPartition<T extends PartitionableTask> {
@@ -56,9 +57,16 @@ export function isOrphanLeadTask(task: PartitionableTask): boolean {
   return isLeadOwnedTask(task) && task.lead_id != null && task.lead == null;
 }
 
+/** A suspended task is frozen: it is never an open revisit. */
+function isSuspendedTask(task: { suspended_at?: string | null; status?: string | null }): boolean {
+  return Boolean(task.suspended_at) ||
+    (task.status ?? "").trim().toLowerCase() === "suspended";
+}
+
 /** Open revisit tasks are exempt from the Lost Lead bucket. */
 function isOpenRevisitTask(task: PartitionableTask, now: Date): boolean {
   return isRevisitTaskType(task.type) &&
+    !isSuspendedTask(task) &&
     !isTerminalTaskStatus(calculateTaskStatus(task, now));
 }
 
@@ -66,7 +74,8 @@ function isOpenRevisitTask(task: PartitionableTask, now: Date): boolean {
 export function isRecycleBinTask(task: PartitionableTask): boolean {
   return Boolean(task.is_deleted) ||
     isOrphanLeadTask(task) ||
-    (isLeadOwnedTask(task) && task.lead?.status === "deleted") ||
+    (isLeadOwnedTask(task) &&
+      (Boolean(task.lead?.deleted_at) || task.lead?.status === "deleted")) ||
     task.status === "Cancelled";
 }
 
@@ -114,6 +123,7 @@ export interface CountableTaskLike extends TaskOwnershipLike {
   due_date?: string | null;
   due_time?: string | null;
   is_deleted?: boolean | null;
+  suspended_at?: string | null;
   lead?: { status?: string | null; deleted_at?: string | null } | null;
 }
 
@@ -139,6 +149,7 @@ export function isCountableActiveTask(
   if (task.lead?.deleted_at || leadStatus === "deleted") return false;
 
   const isOpenRevisit = isRevisitTaskType(task.type) &&
+    !isSuspendedTask(task) &&
     !isTerminalTaskStatus(computedStatus);
   if ((leadStatus === "lost" || leadStatus === "pending_lost") && !isOpenRevisit) {
     return false;

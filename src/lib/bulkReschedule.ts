@@ -188,3 +188,113 @@ export function buildBulkReschedulePlanItem(
     updatePayload,
   };
 }
+
+/* -------------------------------------------------------------------------- */
+/* Bounded-concurrency batch runner with commit-vs-audit accounting            */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Upper bound for how many task rows a bulk reschedule may write to at the
+ * same time. Production `public.tasks` carries duplicate automation triggers
+ * (automation_trigger + automation_trigger_tasks) plus the reminder/follow-up
+ * sync triggers, so unbounded Promise.all storms across a large selection can
+ * pile duplicate trigger work onto Postgres. Five is the shipped ceiling.
+ */
+export const BULK_RESCHEDULE_CHUNK_SIZE = 5;
+
+/** One planned row update: the task plus its {@link BulkReschedulePlanItem}. */
+export interface BulkRescheduleBatchEntry<TTask> {
+  task: TTask;
+  plan: BulkReschedulePlanItem;
+}
+
+/** Accounting result for a bulk reschedule batch. */
+export interface BulkRescheduleBatchResult {
+  /** Rows whose `tasks.update` committed successfully. */
+  updatedCount: number;
+  /** Rows whose commit failed (or returned no row), plus missing-from-cache rows counted by the caller. */
+  failedCount: number;
+  /** Committed rows whose audit-log writes failed afterwards — a warning, never a failure. */
+  auditWarningCount: number;
+  /** IDs of the rows that failed to commit. */
+  failedTaskIds: string[];
+}
+
+export interface BulkRescheduleBatchHooks<TTask> {
+  /**
+   * Commits the reschedule for one task. Must throw (or resolve to
+   * null/undefined) when the `tasks.update` failed or returned no row — the
+   * task is then recorded as failed and ALL post-commit work is skipped.
+   */
+  commitTask: (entry: BulkRescheduleBatchEntry<TTask>) => Promise<unknown>;
+  /**
+   * Runs every post-commit side effect (kit-touch sync, audit log inserts,
+   * staff activity log, lead advance). Must throw only when one of the audit
+   * log writes fails — that outcome is counted as a warning because the
+   * reschedule itself is already committed and must NEVER be misreported as
+   * failed. Any other post-commit failure has to be swallowed inside.
+   */
+  runPostCommitWrites: (
+    entry: BulkRescheduleBatchEntry<TTask>,
+    committedRow: unknown,
+  ) => Promise<void>;
+  /** Optional observer for audit-log write failures (used for console.warn). */
+  onAuditWarning?: (taskId: string, error: unknown) => void;
+}
+
+/**
+ * Runs a bulk reschedule in sequential chunks of at most
+ * {@link BULK_RESCHEDULE_CHUNK_SIZE} concurrent commits.
+ *
+ * Accounting rules (unit-tested in bulkReschedule.test.ts):
+ *  - `tasks.update` fails / returns no row  -> failedCount + failedTaskIds, no post-commit work;
+ *  - `tasks.update` commits                 -> updatedCount increments immediately, before audit work;
+ *  - audit log insert fails afterwards      -> auditWarningCount only (non-fatal).
+ */
+export async function runBulkRescheduleBatch<TTask extends { id: string }>(
+  entries: readonly BulkRescheduleBatchEntry<TTask>[],
+  hooks: BulkRescheduleBatchHooks<TTask>,
+  chunkSize: number = BULK_RESCHEDULE_CHUNK_SIZE,
+): Promise<BulkRescheduleBatchResult> {
+  const size = Math.max(1, Math.min(Math.floor(chunkSize), BULK_RESCHEDULE_CHUNK_SIZE));
+  const result: BulkRescheduleBatchResult = {
+    updatedCount: 0,
+    failedCount: 0,
+    auditWarningCount: 0,
+    failedTaskIds: [],
+  };
+
+  for (let start = 0; start < entries.length; start += size) {
+    const chunk = entries.slice(start, start + size);
+    await Promise.all(chunk.map(async (entry) => {
+      let committedRow: unknown;
+      try {
+        committedRow = await hooks.commitTask(entry);
+      } catch (_commitError) {
+        result.failedCount += 1;
+        result.failedTaskIds.push(entry.task.id);
+        return;
+      }
+      if (committedRow == null) {
+        // "Updated zero rows" is a failure, not a success.
+        result.failedCount += 1;
+        result.failedTaskIds.push(entry.task.id);
+        return;
+      }
+
+      // The DB reschedule is committed — account for it before any audit work.
+      result.updatedCount += 1;
+
+      try {
+        await hooks.runPostCommitWrites(entry, committedRow);
+      } catch (auditError) {
+        // Audit-only failure: the reschedule is committed; never report the
+        // task itself as failed.
+        result.auditWarningCount += 1;
+        hooks.onAuditWarning?.(entry.task.id, auditError);
+      }
+    }));
+  }
+
+  return result;
+}
