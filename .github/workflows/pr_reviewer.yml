@@ -2,13 +2,9 @@ name: AI PR Reviewer (Gemini 4 Hydrogen / 3.8 Flash)
 
 on:
   pull_request:
-    types: [opened, reopened, ready_for_review, synchronize]
+    types: [opened, reopened, ready_for_review]
   issue_comment:
-    types: [created, edited]
-
-concurrency:
-  group: pr-reviewer-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: true
+    types: [created]
 
 permissions:
   contents: read
@@ -17,8 +13,19 @@ permissions:
 
 jobs:
   pr_agent_job:
-    # Always allow PR events (including bot-authored PRs); skip bot-authored comments.
-    if: github.event_name == 'pull_request' || (github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.type != 'Bot')
+    # Allow PR lifecycle events (including bot-authored PRs);
+    # for PR comments, only run on non-bot slash commands (/review, /improve, /describe, /ask).
+    if: >-
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        github.event.comment.user.type != 'Bot' &&
+        startsWith(github.event.comment.body, '/'))
+    # Job-level concurrency is evaluated after `if:`, so skipped comments never cancel active runs.
+    # Splitting by event_name prevents slash commands and PR lifecycle runs from cancelling each other.
+    concurrency:
+      group: pr-reviewer-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     steps:
       - name: PR Agent Action
@@ -32,4 +39,4 @@ jobs:
           github_action_config.auto_review: "true"
           github_action_config.auto_describe: "true"
           github_action_config.auto_improve: "false"
-          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review", "synchronize"]'
+          github_action_config.pr_actions: '["opened", "reopened", "ready_for_review"]'
