@@ -204,7 +204,7 @@ describe('reminder target resolution', () => {
     for (const item of cases) {
       expect(
         resolveReminderTarget(reminder({
-          entity_type: item.plural,
+          entity_type: item.plural as Reminder['entity_type'],
           entity_id: item.entityId,
         }), lookups),
       ).toEqual(
