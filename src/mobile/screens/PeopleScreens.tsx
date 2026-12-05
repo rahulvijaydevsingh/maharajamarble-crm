@@ -78,6 +78,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 
 import { SecureAttachmentUploader } from '@/components/customers/SecureAttachmentUploader';
 import { EntityProfileTaskCard } from '@/mobile/components/EntityProfileTaskCard';
+import { MobileLeadAttachmentUploader } from '@/mobile/components/MobileLeadAttachmentUploader';
 import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
 import { resolveEntityProfileTab } from '@/mobile/lib/entityProfileTaskRouting';
 
@@ -686,6 +687,7 @@ export const EntityProfilePage: React.FC<{
     attachments: entityFiles,
     loading: filesLoading,
     getSignedUrl,
+    refetch: refetchEntityFiles,
   } = useEntityAttachments(entityType, entityId, entityFileOptions);
 
   const vaultOptions = useMemo(
@@ -1738,6 +1740,14 @@ export const EntityProfilePage: React.FC<{
                     </h2>
                     <FolderOpen className="w-4 h-4 text-[#47464C]" />
                   </div>
+                  {lead && hasPermission('leads.edit') ? (
+                    <MobileLeadAttachmentUploader
+                      leadId={lead.id}
+                      onUploaded={() => {
+                        void refetchEntityFiles();
+                      }}
+                    />
+                  ) : null}
                   {filesLoading ? (
                     <div className="py-3 text-center">
                       <Loader2 className="w-4 h-4 mx-auto text-[#47464C] animate-spin" />
