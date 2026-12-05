@@ -49,6 +49,12 @@ describe('isSupportedMobileLeadAttachment', () => {
     expect(isSupportedMobileLeadAttachment({ name: 'invoice.pdf', type: 'application/pdf' })).toBe(true);
   });
 
+  it('uses the extension fallback only when MIME metadata is missing or generic', () => {
+    expect(isSupportedMobileLeadAttachment({ name: 'photo.jpg', type: '' })).toBe(true);
+    expect(isSupportedMobileLeadAttachment({ name: 'statement.pdf', type: 'application/octet-stream' })).toBe(true);
+    expect(isSupportedMobileLeadAttachment({ name: 'mislabelled.jpg', type: 'image/svg+xml' })).toBe(false);
+  });
+
   it('rejects Word, Excel and CSV extensions', () => {
     expect(isSupportedMobileLeadAttachment({ name: 'brief.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })).toBe(false);
     expect(isSupportedMobileLeadAttachment({ name: 'sheet.xlsx', type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })).toBe(false);
