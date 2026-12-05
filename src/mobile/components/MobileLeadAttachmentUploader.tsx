@@ -4,21 +4,15 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { compressImageFile } from '@/lib/imageCompression';
 import { uploadLeadAttachmentFiles } from '@/mobile/lib/leadAttachments';
+import { isSupportedMobileLeadAttachment } from '@/mobile/lib/mobileAttachmentActions';
 import { resolveSafeStaffName } from '@/mobile/lib/staffAttribution';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const DOCUMENT_EXTENSIONS = new Set(['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv']);
-const FILE_ACCEPT = 'image/*,application/pdf,.doc,.docx,.xls,.xlsx,.csv';
+const FILE_ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf';
 
 interface MobileLeadAttachmentUploaderProps {
   leadId: string;
   onUploaded: () => void;
-}
-
-function isSupportedFile(file: File): boolean {
-  if (file.type.startsWith('image/') || file.type === 'application/pdf') return true;
-  const extension = file.name.split('.').pop()?.toLowerCase() ?? '';
-  return DOCUMENT_EXTENSIONS.has(extension);
 }
 
 function describeFileCount(count: number): string {
@@ -57,11 +51,11 @@ export function MobileLeadAttachmentUploader({
         return;
       }
 
-      const unsupported = selectedFiles.find((file) => !isSupportedFile(file));
+      const unsupported = selectedFiles.find((file) => !isSupportedMobileLeadAttachment(file));
       if (unsupported) {
         toast({
           title: 'Unsupported file',
-          description: 'Choose an image, PDF, Word document, Excel file, or CSV.',
+          description: 'Choose a JPEG, PNG, WebP image, or PDF.',
           variant: 'destructive',
         });
         return;
@@ -156,7 +150,7 @@ export function MobileLeadAttachmentUploader({
         </button>
       </div>
       <p className="text-xs text-[#47464C]">
-        {uploading ? progressLabel : 'Photos, PDFs, Word documents, Excel files, or CSV up to 10 MB.'}
+        {uploading ? progressLabel : 'Photos (JPG, PNG, WebP) and PDFs up to 10 MB — automatically encrypted if converted to a customer.'}
       </p>
     </section>
   );

@@ -49,6 +49,7 @@ import {
   Search,
   Shield,
   StickyNote,
+  Trash2,
   UserPlus,
   X,
   XCircle,
@@ -62,6 +63,7 @@ import { useReminders } from '@/hooks/useReminders';
 import { useActivityLog } from '@/hooks/useActivityLog';
 import { useMobileControlPanel } from '@/mobile/lib/controlPanelContext';
 import { useEntityAttachments } from '@/hooks/useEntityAttachments';
+import type { EntityAttachmentRow } from '@/hooks/useEntityAttachments';
 import { useCustomerSecureAttachments } from '@/hooks/useCustomerSecureAttachments';
 import { useCanManageCustomerAttachments } from '@/hooks/useCanManageCustomerAttachments';
 import {
@@ -79,6 +81,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { SecureAttachmentUploader } from '@/components/customers/SecureAttachmentUploader';
 import { EntityProfileTaskCard } from '@/mobile/components/EntityProfileTaskCard';
 import { MobileLeadAttachmentUploader } from '@/mobile/components/MobileLeadAttachmentUploader';
+import { MobileAttachmentPreviewModal } from '@/mobile/components/MobileAttachmentPreviewModal';
 import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
 import { resolveEntityProfileTab } from '@/mobile/lib/entityProfileTaskRouting';
 
@@ -88,6 +91,7 @@ import { isEntityTypeMatch } from '@/lib/entityType';
 import { getLeadConversionAction, isLeadConverted } from '@/lib/leadConversionEligibility';
 import type { LeadConversionState } from '@/lib/leadConversionEligibility';
 import { getProfessionalLeadRoleBadges } from '@/lib/professionalLeadAssociations';
+import { canMarkLeadLost } from '@/mobile/lib/mobileAttachmentActions';
 import { fetchAndResolveProfessionalForLead, isProfessionalDesignation, resolveProfessionalForProfessionalLead } from '@/lib/professionalResolver';
 import { extractReferredBy } from '@/lib/referredBy';
 
@@ -161,6 +165,16 @@ interface FormErrors {
   phone?: string;
   address?: string;
   professionalType?: string;
+}
+
+interface ActiveAttachmentPreview {
+  fileName: string;
+  mimeType: string | null;
+  blobUrl: string | null;
+  blob: Blob | null;
+  loading: boolean;
+  error: string | null;
+  requestId: number;
 }
 
 /** `site_supervisor` → `Site Supervisor`. */
@@ -623,6 +637,7 @@ export const EntityProfilePage: React.FC<{
   });
 
   const { hasPermission } = usePermissions();
+  const { isAdmin: checkIsAdmin } = useAuth();
   const { isOnline, enqueue } = useWeakSignalOutbox();
   const { toast } = useToast();
   const [activeTab, setActiveTab] = useState<EntityProfileTab>(initialTab);
@@ -630,6 +645,11 @@ export const EntityProfilePage: React.FC<{
   const [noteError, setNoteError] = useState<string | null>(null);
   const [savingNote, setSavingNote] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [attachmentPreview, setAttachmentPreview] = useState<ActiveAttachmentPreview | null>(null);
+  const [downloadingEntityFileId, setDownloadingEntityFileId] = useState<string | null>(null);
+  const [deletingEntityFileId, setDeletingEntityFileId] = useState<string | null>(null);
+  const previewRequestIdRef = useRef(0);
+  const previewBlobUrlRef = useRef<string | null>(null);
   /** The lead lifecycle sheets — both are mounted for a lead profile. */
   const [markLostOpen, setMarkLostOpen] = useState(false);
   const [convertOpen, setConvertOpen] = useState(false);
@@ -686,8 +706,9 @@ export const EntityProfilePage: React.FC<{
   const {
     attachments: entityFiles,
     loading: filesLoading,
-    getSignedUrl,
+    downloadFileBlob,
     refetch: refetchEntityFiles,
+    removeAttachment,
   } = useEntityAttachments(entityType, entityId, entityFileOptions);
 
   const vaultOptions = useMemo(
@@ -716,6 +737,14 @@ export const EntityProfilePage: React.FC<{
       urls.length = 0;
     };
   }, []);
+
+  useEffect(() => {
+    const activeUrl = attachmentPreview?.blobUrl ?? null;
+    return () => {
+      if (activeUrl) URL.revokeObjectURL(activeUrl);
+      if (previewBlobUrlRef.current === activeUrl) previewBlobUrlRef.current = null;
+    };
+  }, [attachmentPreview?.blobUrl]);
 
   /* --- the record ------------------------------------------------------ */
 
@@ -1003,31 +1032,152 @@ export const EntityProfilePage: React.FC<{
     });
   };
 
-  const handleOpenEntityFile = useCallback(
-    async (filePath: string | null | undefined) => {
-      if (!filePath) {
-        setFileError('This file is unavailable because it is not stored in the CRM.');
-        return;
+  const triggerBlobDownload = useCallback((blob: Blob, fileName: string) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+  }, []);
+
+  const handleCloseAttachmentPreview = useCallback(() => {
+    previewRequestIdRef.current += 1;
+    setAttachmentPreview(null);
+  }, []);
+
+  const showAttachmentPreview = useCallback((
+    fileName: string,
+    mimeType: string | null,
+    blob: Blob,
+    requestId: number,
+  ) => {
+    if (previewRequestIdRef.current !== requestId) return;
+    const declaredMimeType = mimeType?.trim() || null;
+    const resolvedMimeType =
+      declaredMimeType && declaredMimeType !== 'application/octet-stream'
+        ? declaredMimeType
+        : blob.type && blob.type !== 'application/octet-stream'
+          ? blob.type
+          : declaredMimeType ?? blob.type ?? null;
+    const previewBlob =
+      resolvedMimeType && blob.type !== resolvedMimeType
+        ? new Blob([blob], { type: resolvedMimeType })
+        : blob;
+    const blobUrl = URL.createObjectURL(previewBlob);
+    previewBlobUrlRef.current = blobUrl;
+    setAttachmentPreview({
+      fileName,
+      mimeType: resolvedMimeType,
+      blobUrl,
+      blob: previewBlob,
+      loading: false,
+      error: null,
+      requestId,
+    });
+  }, []);
+
+  const handleOpenEntityFile = useCallback(async (file: EntityAttachmentRow) => {
+    const requestId = ++previewRequestIdRef.current;
+    setFileError(null);
+    setAttachmentPreview({
+      fileName: file.file_name,
+      mimeType: file.mime_type,
+      blobUrl: null,
+      blob: null,
+      loading: Boolean(file.file_path),
+      error: file.file_path ? null : 'This file is unavailable because it is not stored in the CRM.',
+      requestId,
+    });
+    if (!file.file_path) return;
+
+    try {
+      const blob = await downloadFileBlob(file.file_path);
+      showAttachmentPreview(file.file_name, file.mime_type, blob, requestId);
+    } catch {
+      if (previewRequestIdRef.current !== requestId) return;
+      setAttachmentPreview((current) => current?.requestId === requestId
+        ? { ...current, loading: false, error: 'This file could not be opened. It may have been removed from storage.' }
+        : current);
+    }
+  }, [downloadFileBlob, showAttachmentPreview]);
+
+  const handleDownloadEntityFile = useCallback(async (file: EntityAttachmentRow) => {
+    if (!file.file_path || downloadingEntityFileId) {
+      if (!file.file_path) {
+        toast({
+          title: 'Download failed',
+          description: 'This file is not stored in the CRM.',
+          variant: 'destructive',
+        });
       }
-      setFileError(null);
-      // iOS Safari blocks a `window.open` that happens after an await — the
-      // popup is no longer "in the user gesture". The blank window is opened
-      // synchronously and the signed URL is written into it afterwards.
-      const popup = window.open('', '_blank', 'noopener,noreferrer');
-      try {
-        const url = await getSignedUrl(filePath);
-        if (popup) {
-          popup.location.href = url;
-        } else {
-          window.location.assign(url);
-        }
-      } catch {
-        if (popup) popup.close();
-        setFileError('This file could not be opened. It may have been removed from storage.');
-      }
-    },
-    [getSignedUrl],
-  );
+      return;
+    }
+    setDownloadingEntityFileId(file.id);
+    try {
+      const blob = await downloadFileBlob(file.file_path);
+      triggerBlobDownload(blob, file.file_name);
+      toast({ title: 'Download started', description: file.file_name });
+    } catch {
+      toast({
+        title: 'Download failed',
+        description: 'This file could not be downloaded. Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setDownloadingEntityFileId(null);
+    }
+  }, [downloadFileBlob, downloadingEntityFileId, toast, triggerBlobDownload]);
+
+  const canDeleteEntityFiles = checkIsAdmin();
+
+  const handleDeleteEntityFile = useCallback(async (file: EntityAttachmentRow) => {
+    if (!canDeleteEntityFiles || deletingEntityFileId) return;
+    const confirmed = window.confirm(
+      `Delete "${file.file_name}" permanently? This cannot be undone.`,
+    );
+    if (!confirmed) return;
+
+    setDeletingEntityFileId(file.id);
+    try {
+      await removeAttachment(file.id);
+      await refetchEntityFiles();
+    } catch {
+      toast({
+        title: 'Delete failed',
+        description: 'This attachment could not be deleted. Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setDeletingEntityFileId(null);
+    }
+  }, [canDeleteEntityFiles, deletingEntityFileId, refetchEntityFiles, removeAttachment, toast]);
+
+  const handleOpenVaultFile = useCallback(async (attachmentId: string, fileName: string) => {
+    const requestId = ++previewRequestIdRef.current;
+    setFileError(null);
+    setAttachmentPreview({
+      fileName,
+      mimeType: null,
+      blobUrl: null,
+      blob: null,
+      loading: true,
+      error: null,
+      requestId,
+    });
+    try {
+      const blob = await downloadVaultFile(attachmentId);
+      showAttachmentPreview(fileName, blob.type || null, blob, requestId);
+    } catch {
+      if (previewRequestIdRef.current !== requestId) return;
+      setAttachmentPreview((current) => current?.requestId === requestId
+        ? { ...current, loading: false, error: 'This encrypted file could not be opened. Please try again.' }
+        : current);
+    }
+  }, [downloadVaultFile, showAttachmentPreview]);
+
 
   const handleVaultDownload = useCallback(
     async (attachmentId: string, fileName: string) => {
@@ -1114,11 +1264,7 @@ export const EntityProfilePage: React.FC<{
   const conversionAction = leadConversionState
     ? getLeadConversionAction(leadConversionState, hasPermission('leads.convert'), true)
     : 'hidden';
-  const canMarkLost =
-    Boolean(lead) &&
-    lead?.status !== 'lost' &&
-    lead?.status !== 'pending_lost' &&
-    conversionAction !== 'converted';
+  const canMarkLost = canMarkLeadLost(leadConversionState, conversionAction);
 
   const tabs: { id: EntityProfileTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
@@ -1772,16 +1918,46 @@ export const EntityProfilePage: React.FC<{
                               {formatShortDateTime(file.created_at)}
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void handleOpenEntityFile(file.file_path);
-                            }}
-                            aria-label={`Open ${file.file_name}`}
-                            className="min-h-[44px] min-w-[44px] rounded-[10px] bg-[#EEF2F6] text-[#1A1A2E] flex items-center justify-center shrink-0"
-                          >
-                            <Eye className="w-4 h-4" />
-                          </button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void handleOpenEntityFile(file);
+                              }}
+                              aria-label={'View ' + file.file_name}
+                              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[10px] bg-[#EEF2F6] text-[#1A1A2E]"
+                            >
+                              <Eye className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void handleDownloadEntityFile(file);
+                              }}
+                              disabled={downloadingEntityFileId === file.id}
+                              aria-label={'Download ' + file.file_name}
+                              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[10px] bg-[#EEF2F6] text-[#1A1A2E] disabled:opacity-40"
+                            >
+                              {downloadingEntityFileId === file.id
+                                ? <Loader2 className="h-4 w-4 animate-spin" />
+                                : <Download className="h-4 w-4" />}
+                            </button>
+                            {canDeleteEntityFiles ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void handleDeleteEntityFile(file);
+                                }}
+                                disabled={deletingEntityFileId === file.id}
+                                aria-label={'Delete ' + file.file_name}
+                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[10px] bg-red-50 text-red-700 disabled:opacity-40"
+                              >
+                                {deletingEntityFileId === file.id
+                                  ? <Loader2 className="h-4 w-4 animate-spin" />
+                                  : <Trash2 className="h-4 w-4" />}
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -1844,16 +2020,28 @@ export const EntityProfilePage: React.FC<{
                                 </div>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void handleVaultDownload(file.id, file.file_name);
-                              }}
-                              aria-label={`Download ${file.file_name}`}
-                              className="min-h-[44px] min-w-[44px] rounded-[10px] bg-[#EEF2F6] text-[#1A1A2E] flex items-center justify-center shrink-0"
-                            >
-                              <Download className="w-4 h-4" />
-                            </button>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void handleOpenVaultFile(file.id, file.file_name);
+                                }}
+                                aria-label={'View ' + file.file_name}
+                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[10px] bg-[#EEF2F6] text-[#1A1A2E]"
+                              >
+                                <Eye className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void handleVaultDownload(file.id, file.file_name);
+                                }}
+                                aria-label={'Download ' + file.file_name}
+                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[10px] bg-[#EEF2F6] text-[#1A1A2E]"
+                              >
+                                <Download className="w-4 h-4" />
+                              </button>
+                            </div>
                           </div>
                         ))
                       )}
@@ -1865,6 +2053,21 @@ export const EntityProfilePage: React.FC<{
           </div>
         ) : null}
       </div>
+
+      <MobileAttachmentPreviewModal
+        open={Boolean(attachmentPreview)}
+        fileName={attachmentPreview?.fileName ?? ''}
+        mimeType={attachmentPreview?.mimeType ?? null}
+        blobUrl={attachmentPreview?.blobUrl ?? null}
+        loading={attachmentPreview?.loading ?? false}
+        error={attachmentPreview?.error ?? null}
+        onDownload={() => {
+          if (attachmentPreview?.blob) {
+            triggerBlobDownload(attachmentPreview.blob, attachmentPreview.fileName);
+          }
+        }}
+        onClose={handleCloseAttachmentPreview}
+      />
 
       {/* The lead lifecycle sheets — both are mounted for a lead profile so
           the actions above are never a dead end. */}

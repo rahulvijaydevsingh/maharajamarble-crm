@@ -194,6 +194,28 @@ describe('reminder target resolution', () => {
     });
   });
 
+  it('resolves legacy plural direct reminder types identically to singular types', () => {
+    const cases = [
+      { plural: 'leads', singular: 'lead', entityId: 'l1' },
+      { plural: 'customers', singular: 'customer', entityId: 'c1' },
+      { plural: 'professionals', singular: 'professional', entityId: 'p1' },
+    ] as const;
+
+    for (const item of cases) {
+      expect(
+        resolveReminderTarget(reminder({
+          entity_type: item.plural,
+          entity_id: item.entityId,
+        }), lookups),
+      ).toEqual(
+        resolveReminderTarget(reminder({
+          entity_type: item.singular,
+          entity_id: item.entityId,
+        }), lookups),
+      );
+    }
+  });
+
   it('falls back to the Work list when the linked task is unavailable', () => {
     expect(
       resolveReminderTarget(reminder({ entity_type: 'task', entity_id: 'missing-task' }), lookups)

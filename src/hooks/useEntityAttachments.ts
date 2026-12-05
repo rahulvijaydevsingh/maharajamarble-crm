@@ -87,6 +87,16 @@ export function useEntityAttachments(
     return data.signedUrl;
   }, []);
 
+  const downloadFileBlob = useCallback(async (filePath: string): Promise<Blob> => {
+    const { data, error } = await supabase.storage
+      .from(BUCKET)
+      .download(filePath);
+    if (error || !data) {
+      throw error ?? new Error("Could not download attachment.");
+    }
+    return data;
+  }, []);
+
   const attachments = useMemo(() => {
     return rows.map((r) => ({ ...r }));
   }, [rows]);
@@ -165,5 +175,6 @@ export function useEntityAttachments(
     uploadFiles,
     removeAttachment,
     getSignedUrl,
+    downloadFileBlob,
   };
 }

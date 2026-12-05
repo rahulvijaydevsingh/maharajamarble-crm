@@ -21,6 +21,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Bell,
+  Briefcase,
   Calendar,
   Check,
   CheckCircle2,
@@ -2272,6 +2273,20 @@ export const TaskDetailSheet: React.FC<{
                           {person.name}
                         </span>
                         <EntityBadge kind={person.badgeKind} subLabel={person.role} />
+                        {person.profileTarget.entityType === 'lead' ? (
+                          <span className="rounded-full bg-amber-50 px-2 py-1 text-[10px] font-bold text-amber-800">
+                            {person.isPrimary ? 'Primary Lead' : 'Lead'}
+                          </span>
+                        ) : person.profileTarget.entityType === 'customer' ? (
+                          <span className="rounded-full bg-emerald-50 px-2 py-1 text-[10px] font-bold text-emerald-800">
+                            Customer
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-1 text-[10px] font-bold text-violet-800">
+                            <Briefcase className="h-3 w-3" />
+                            Linked Pro
+                          </span>
+                        )}
                       </div>
                       <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
                     </button>
