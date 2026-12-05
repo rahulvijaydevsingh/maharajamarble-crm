@@ -1,0 +1,163 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  canAttemptMobileLeadAttachment,
+  canMarkLeadLost,
+  isConvertibleMobileLeadImage,
+  isSupportedMobileLeadAttachment,
+  resolveAttachmentPreviewKind,
+  resolveSafePreviewMimeType,
+  resolveVerifiedPreviewPayload,
+} from '@/mobile/lib/mobileAttachmentActions';
+
+describe('resolveAttachmentPreviewKind', () => {
+  it('classifies image MIME types and image extension fallbacks', () => {
+    expect(resolveAttachmentPreviewKind('image/jpeg', 'photo.bin')).toBe('image');
+    expect(resolveAttachmentPreviewKind(null, 'photo.JPG')).toBe('image');
+    expect(resolveAttachmentPreviewKind('application/octet-stream', 'scan.webp')).toBe('image');
+  });
+
+  it('classifies PDFs by MIME type and by filename when MIME is missing or generic', () => {
+    expect(resolveAttachmentPreviewKind('application/pdf', 'document.bin')).toBe('pdf');
+    expect(resolveAttachmentPreviewKind(null, 'statement.pdf')).toBe('pdf');
+    expect(resolveAttachmentPreviewKind('application/octet-stream', 'statement.pdf')).toBe('pdf');
+  });
+
+  it('keeps unrecognized attachment types as downloadable files', () => {
+    expect(resolveAttachmentPreviewKind('application/zip', 'archive.zip')).toBe('file');
+    expect(resolveAttachmentPreviewKind(null, 'unknown')).toBe('file');
+  });
+});
+
+describe('stored XSS and MIME confusion guards', () => {
+  it('never previews an active-content MIME type, whatever the filename says', () => {
+    expect(resolveAttachmentPreviewKind('text/html', 'quote.pdf')).toBe('file');
+    expect(resolveAttachmentPreviewKind('text/html; charset=utf-8', 'quote.pdf')).toBe('file');
+    expect(resolveAttachmentPreviewKind('application/xhtml+xml', 'plan.jpg')).toBe('file');
+    expect(resolveAttachmentPreviewKind('image/svg+xml', 'diagram.svg')).toBe('file');
+    expect(resolveAttachmentPreviewKind('image/svg+xml', 'photo.jpg')).toBe('file');
+    expect(resolveAttachmentPreviewKind('text/javascript', 'doc.pdf')).toBe('file');
+  });
+
+  it('downgrades when the downloaded bytes carry an active-content MIME type', () => {
+    expect(resolveSafePreviewMimeType('application/pdf', 'quote.pdf', 'text/html')).toBe(
+      'application/octet-stream',
+    );
+  });
+});
+
+describe('verified preview payload', () => {
+  it('previews a real PDF whose stored MIME type is generic', async () => {
+    const blob = new Blob(['%PDF-1.7\n%stub'], { type: 'application/octet-stream' });
+    const verified = await resolveVerifiedPreviewPayload('vault-invoice.pdf', 'application/pdf', blob);
+
+    expect(verified.kind).toBe('pdf');
+    expect(verified.mimeType).toBe('application/pdf');
+    expect(verified.blob.type).toBe('application/pdf');
+  });
+
+  it('previews a real PDF when no MIME type is stored', async () => {
+    const blob = new Blob(['%PDF-1.4\n%stub'], { type: 'application/octet-stream' });
+    const verified = await resolveVerifiedPreviewPayload('vault-invoice.pdf', null, blob);
+
+    expect(verified.kind).toBe('pdf');
+    expect(verified.mimeType).toBe('application/pdf');
+  });
+
+  it('refuses to render an HTML file disguised as a PDF', async () => {
+    const blob = new Blob(['<html><script>alert(1)</script></html>'], {
+      type: 'application/octet-stream',
+    });
+    const verified = await resolveVerifiedPreviewPayload('quote.pdf', 'application/pdf', blob);
+
+    expect(verified.kind).toBe('file');
+    expect(verified.mimeType).toBe('application/octet-stream');
+    expect(verified.blob.type).toBe('application/octet-stream');
+  });
+
+  it('normalizes the Android image/jpg MIME type', async () => {
+    const blob = new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])], {
+      type: 'image/jpeg',
+    });
+    const verified = await resolveVerifiedPreviewPayload('photo.jpg', 'image/jpg', blob);
+
+    expect(verified.kind).toBe('image');
+    expect(verified.mimeType).toBe('image/jpeg');
+  });
+});
+
+describe('canMarkLeadLost', () => {
+  it('does not offer Mark Lost for a converted lead when conversion is hidden by permissions', () => {
+    expect(
+      canMarkLeadLost({
+        status: 'won',
+        is_converted: true,
+        converted_to_customer_id: 'customer-1',
+      }, 'hidden'),
+    ).toBe(false);
+  });
+
+  it('preserves existing Mark Lost eligibility for an unconverted lead with a hidden conversion action', () => {
+    expect(canMarkLeadLost({ status: 'new', is_converted: false }, 'hidden')).toBe(true);
+  });
+
+  it('never offers Mark Lost for a deleted lead', () => {
+    expect(canMarkLeadLost({ status: 'deleted', is_converted: false }, 'hidden')).toBe(false);
+  });
+
+  it('never offers Mark Lost for a converted lead whose conversion action is hidden', () => {
+    expect(
+      canMarkLeadLost(
+        { status: 'won', is_converted: false, converted_to_customer_id: 'cust-1' },
+        'hidden',
+      ),
+    ).toBe(false);
+  });
+});
+
+describe('isSupportedMobileLeadAttachment', () => {
+  it('accepts only the encrypted-import image and PDF formats', () => {
+    expect(isSupportedMobileLeadAttachment({ name: 'photo.jpg', type: 'image/jpeg' })).toBe(true);
+    expect(isSupportedMobileLeadAttachment({ name: 'photo.png', type: 'image/png' })).toBe(true);
+    expect(isSupportedMobileLeadAttachment({ name: 'photo.webp', type: 'image/webp' })).toBe(true);
+    expect(isSupportedMobileLeadAttachment({ name: 'invoice.pdf', type: 'application/pdf' })).toBe(true);
+  });
+
+  it('uses the extension fallback only when MIME metadata is missing or generic', () => {
+    expect(isSupportedMobileLeadAttachment({ name: 'photo.jpg', type: '' })).toBe(true);
+    expect(isSupportedMobileLeadAttachment({ name: 'statement.pdf', type: 'application/octet-stream' })).toBe(true);
+    expect(isSupportedMobileLeadAttachment({ name: 'mislabelled.jpg', type: 'image/svg+xml' })).toBe(false);
+  });
+
+  it('rejects Word, Excel and CSV extensions', () => {
+    expect(isSupportedMobileLeadAttachment({ name: 'brief.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })).toBe(false);
+    expect(isSupportedMobileLeadAttachment({ name: 'sheet.xlsx', type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })).toBe(false);
+    expect(isSupportedMobileLeadAttachment({ name: 'data.csv', type: 'text/csv' })).toBe(false);
+  });
+});
+
+describe('mobile upload MIME normalization', () => {
+  it('accepts the Android image/jpg MIME type', () => {
+    expect(isSupportedMobileLeadAttachment({ name: 'IMG_001.jpg', type: 'image/jpg' })).toBe(true);
+  });
+
+  it('allows an iOS HEIC photo to be attempted but never uploaded unconverted', () => {
+    expect(canAttemptMobileLeadAttachment({ name: 'IMG_002.HEIC', type: 'image/heic' })).toBe(true);
+    expect(isSupportedMobileLeadAttachment({ name: 'IMG_002.HEIC', type: 'image/heic' })).toBe(false);
+    expect(isConvertibleMobileLeadImage({ name: 'IMG_002.HEIC', type: 'image/heic' })).toBe(true);
+  });
+
+  it('allows a HEIF photo with a missing MIME type but never uploads it raw', () => {
+    expect(canAttemptMobileLeadAttachment({ name: 'IMG_003.heif', type: '' })).toBe(true);
+    expect(isSupportedMobileLeadAttachment({ name: 'IMG_003.heif', type: '' })).toBe(false);
+  });
+
+  it('rejects a Word document at the picker gate', () => {
+    expect(
+      canAttemptMobileLeadAttachment({
+        name: 'brief.docx',
+        type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      }),
+    ).toBe(false);
+  });
+});

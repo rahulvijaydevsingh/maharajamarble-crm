@@ -7,6 +7,7 @@ import type { Reminder } from '@/hooks/useReminders';
 import type { Task } from '@/hooks/useTasks';
 import type { Customer as LiveCustomer } from '@/hooks/useCustomers';
 import type { Professional as LiveProfessional } from '@/hooks/useProfessionals';
+import { normalizeEntityType } from '@/lib/entityType';
 import type { Customer, EntityKind, Lead, MobileRoute, NotificationItem, Professional } from '@/mobile/types/crmTypes';
 import { formatShortDateTime } from '@/mobile/lib/format';
 import { getEffectiveReminderTriggerMs } from '@/lib/reminderBellState';
@@ -137,7 +138,8 @@ function findDirectEntity(
   lookups: MobileNotificationLookups,
   index: ResolutionIndex,
 ): Omit<ResolvedReminderTarget, 'route'> & { route: MobileRoute } | null {
-  if (entityType === 'lead') {
+  const normalizedType = normalizeEntityType(entityType);
+  if (normalizedType === 'lead') {
     const lead = index.leadsById.get(entityId);
     const designation = lead?.designation ?? '';
     const phone = lead?.phone ?? '';
@@ -150,7 +152,7 @@ function findDirectEntity(
     };
   }
 
-  if (entityType === 'customer') {
+  if (normalizedType === 'customer') {
     const customer = index.customersById.get(entityId);
     const liveCustomer = index.liveCustomersById.get(entityId);
     // The specific customer role badge (profession / customer_type) survives
@@ -169,7 +171,7 @@ function findDirectEntity(
     };
   }
 
-  if (entityType === 'professional') {
+  if (normalizedType === 'professional') {
     const professional = index.professionalsById.get(entityId);
     const type = professional?.professional_type?.trim() ?? '';
     return {
@@ -194,7 +196,10 @@ export function resolveReminderTarget(
   const direct = findDirectEntity(reminder.entity_type, reminder.entity_id, lookups, index);
   if (direct) return direct;
 
-  if (reminder.entity_type !== 'task') {
+  // Legacy rows store the plural entity type, and some rows store the type
+  // with a different case — both must route to the task exactly like 'task'.
+  const normalizedEntityType = reminder.entity_type?.trim().toLowerCase() ?? '';
+  if (normalizedEntityType !== 'task' && normalizedEntityType !== 'tasks') {
     return {
       entityName: reminder.description?.trim() || reminder.title,
       entityRole: 'Follow-up',
