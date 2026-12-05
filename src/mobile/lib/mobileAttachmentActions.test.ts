@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  canAttemptMobileEntityAttachment,
   canAttemptMobileLeadAttachment,
   canMarkLeadLost,
+  hasPdfMagicBytes,
   isConvertibleMobileLeadImage,
   isSupportedMobileLeadAttachment,
   resolveAttachmentPreviewKind,
@@ -133,6 +135,24 @@ describe('isSupportedMobileLeadAttachment', () => {
     expect(isSupportedMobileLeadAttachment({ name: 'brief.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })).toBe(false);
     expect(isSupportedMobileLeadAttachment({ name: 'sheet.xlsx', type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })).toBe(false);
     expect(isSupportedMobileLeadAttachment({ name: 'data.csv', type: 'text/csv' })).toBe(false);
+  });
+});
+
+describe('upload-time PDF signature verification', () => {
+  it('rejects HTML or text content disguised as a PDF', async () => {
+    expect(await hasPdfMagicBytes(new Blob(['<html>fake</html>']))).toBe(false);
+    expect(await hasPdfMagicBytes(new Blob(['plain text']))).toBe(false);
+  });
+  it('accepts a valid PDF header', async () => {
+    expect(await hasPdfMagicBytes(new Blob(['%PDF-1.7\\nbody']))).toBe(true);
+  });
+});
+
+describe('shared mobile entity picker gate', () => {
+  it('retains the lead helper as a backwards-compatible alias', () => {
+    const pdf = { name:'document.pdf',type:'application/pdf' };
+    expect(canAttemptMobileEntityAttachment(pdf)).toBe(true);
+    expect(canAttemptMobileLeadAttachment(pdf)).toBe(true);
   });
 });
 
