@@ -3,7 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
-import { Json } from "@/integrations/supabase/types";
+import { Json, type Database } from "@/integrations/supabase/types";
 
 export interface Customer {
   id: string;
@@ -46,40 +46,15 @@ export interface Customer {
   updated_by?: string | null;
 }
 
-export interface CustomerInsert {
-  name: string;
-  phone: string;
-  alternate_phone?: string | null;
-  email?: string | null;
-  company_name?: string | null;
-  address?: string | null;
-  city?: string | null;
-  customer_type?: string;
-  industry?: string | null;
-  status?: string;
-  priority?: number;
-  total_orders?: number;
-  total_spent?: number;
-  notes?: string | null;
-  source?: string | null;
-  lead_id?: string | null;
-  assigned_to: string;
-  created_by?: string;
-  last_purchase?: string | null;
-  last_follow_up?: string | null;
-  next_follow_up?: string | null;
-  site_plus_code?: string | null;
-  additional_contacts?: Json;
-  referred_by?: string | null;
-  referred_by_professional_id?: string | null;
-  profession?: string | null;
-  materials_purchased?: string[];
-  quantity_purchased?: number | null;
-  quantity_unit?: string;
-  bill_number?: string | null;
-  pending_followups?: string[];
-  updated_by?: string | null;
-}
+/**
+ * DB-verified customer insert row, derived from the generated Supabase types so every
+ * optional column emitted by buildUnifiedCustomerPayload() (updated_by,
+ * materials_purchased, referred_by_professional_id, site_plus_code, additional_contacts,
+ * company_name, city, alternate_phone, customer_type, status, priority,
+ * created_from_lead_id) is included by construction. buildUnifiedCustomerPayload() and
+ * addCustomer(payload) therefore compile with zero casts.
+ */
+export type CustomerInsert = Database['public']['Tables']['customers']['Insert'];
 
 interface CustomersContextType {
   customers: Customer[];

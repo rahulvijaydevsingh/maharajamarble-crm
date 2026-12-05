@@ -52,7 +52,6 @@ import { supabase } from '@/integrations/supabase/client';
 import { useLeads } from '@/hooks/useLeads';
 import type { Lead as LiveLead, LeadInsert } from '@/hooks/useLeads';
 import { useCustomers } from '@/hooks/useCustomers';
-import type { CustomerInsert } from '@/hooks/useCustomers';
 import { useProfessionals } from '@/hooks/useProfessionals';
 import { useTasks } from '@/hooks/useTasks';
 import { useReminders } from '@/hooks/useReminders';
@@ -63,6 +62,15 @@ import { useActiveStaff, useActiveStaffOptions } from '@/hooks/useActiveStaff';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
+import { useLeadConversion } from '@/hooks/useLeadConversion';
+import {
+  formatConversionToastSummary,
+  type ConversionOption,
+  type DuplicateCustomerMatch,
+  type LeadConversionSource,
+  getIstDateString,
+  getIstOffsetDateString,
+} from '@/lib/leadConversionPipeline';
 
 import { normalizePhone10 } from '@/lib/phone';
 import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
@@ -83,7 +91,6 @@ import {
   findDuplicateLead as findDuplicateLeadCandidate,
   shouldBlockOnDuplicate,
 } from '@/mobile/lib/leadDuplicates';
-import { importLeadFiles } from '@/lib/customerAttachmentsApi';
 import { uploadLeadAttachmentFiles } from '@/mobile/lib/leadAttachments';
 
 import { SubHeader } from '@/mobile/shell/MobileShell';
@@ -98,13 +105,11 @@ import {
   parseAdditionalContacts,
   parseReferredBy,
   toAlternatePhoneValue,
-  toCustomerInsert,
   toLeadInsert,
   toLeadUpdate,
   toMobileLead,
 } from '@/mobile/lib/mappers';
 import {
-  LEAD_CREATE_STEPS,
   retryLeadCreateEffects,
   runLeadCreateEffects,
   type LeadCreateEffectsDeps,
@@ -3113,293 +3118,249 @@ export const ConvertToCustomerSheet: React.FC<{
   onClose: () => void;
   onSaved: () => void;
 }> = ({ open, lead, excludeTaskId, onClose, onSaved }) => {
-  const { customers, addCustomer } = useCustomers();
-  const { updateLead } = useLeads();
-  const { tasks, updateTask } = useTasks();
-  const { logActivity } = useLogActivity();
-  const { options: staffOptions } = useActiveStaffOptions();
-  const { profile } = useAuth();
   const { isOnline } = useWeakSignalOutbox();
   const { toast } = useToast();
+  const {
+    checkDuplicate,
+    convertLead,
+    isConverting,
+    defaultRemindersEnabled,
+    activeStaffOptions,
+    actorName,
+    isActorReady,
+  } = useLeadConversion();
 
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
   const [assignedStaffId, setAssignedStaffId] = useState('');
-  const [importFiles, setImportFiles] = useState(true);
-  const [submitting, setSubmitting] = useState(false);
+  const [copyLeadFiles, setCopyLeadFiles] = useState(true);
+  const [conversionOption, setConversionOption] = useState<ConversionOption>('convert_and_remove');
+  const [existingCustomer, setExistingCustomer] = useState<DuplicateCustomerMatch | null>(null);
+  const [duplicateChoice, setDuplicateChoice] = useState<'link_existing' | 'create_new' | null>(null);
+  const [duplicateCheckDone, setDuplicateCheckDone] = useState(false);
+  const [duplicateCheckFailed, setDuplicateCheckFailed] = useState(false);
+  const [duplicateCheckRetryCount, setDuplicateCheckRetryCount] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  /** True once the user picked an assignee by hand. */
   const assignedStaffTouchedRef = useRef(false);
-  /**
-   * The lead is read through a ref so the form can be seeded ONCE per lead.
-   *
-   * The effect below is keyed on the lead id: a refreshed lead object (the
-   * realtime channel pushes a new object on every edit) must not wipe what the
-   * user already typed into the sheet.
-   */
-  const leadRef = useRef(lead);
-  leadRef.current = lead;
+  const followUpAssigneeTouchedRef = useRef(false);
+  const followUpReminderTouchedRef = useRef(false);
 
-  useEffect(() => {
-    const current = leadRef.current;
-    if (!open || !current) return;
-    setFullName(current.full_name ?? '');
-    setPhone(extractEditablePhone10(current.phone ?? ''));
-    setAddress(current.address || current.site_location || '');
-    setImportFiles(true);
-    setSubmitting(false);
-    setErrorMsg(null);
-    assignedStaffTouchedRef.current = false;
-    // Keyed on the lead id only — a refreshed lead object must not wipe what
-    // the user already typed into the sheet.
-  }, [open, lead?.id]);
+  const [followUpExpanded, setFollowUpExpanded] = useState(false);
+  const [followUpEnabled, setFollowUpEnabled] = useState(false);
+  const [followUpTitle, setFollowUpTitle] = useState('');
+  const [followUpType, setFollowUpType] = useState('Feedback Collection');
+  const [followUpPriority, setFollowUpPriority] = useState('Medium');
+  const [followUpDate, setFollowUpDate] = useState(() => getIstOffsetDateString(7));
+  const [followUpTime, setFollowUpTime] = useState('');
+  const [followUpAssignedTo, setFollowUpAssignedTo] = useState(actorName);
+  const [followUpDescription, setFollowUpDescription] = useState('');
+  const [followUpReminder, setFollowUpReminder] = useState(defaultRemindersEnabled);
 
-  // The staff list arrives asynchronously — keep the lead's assignee selected
-  // without ever overwriting a choice the user already made.
   useEffect(() => {
     if (!open || !lead) return;
-    if (assignedStaffTouchedRef.current) return;
-    const match = staffOptions.find((o) => o.name === lead.assigned_to);
-    const nextId = match?.id ?? '';
-    setAssignedStaffId((prev) => (prev === nextId ? prev : nextId));
-  }, [open, lead, staffOptions]);
-
-  /** INVARIANT-04 — the staff picker is never written verbatim. */
-  const assignedName = useMemo(() => {
-    const label = staffOptions.find((o) => o.id === assignedStaffId)?.label ?? null;
-    return resolveAttributionName(staffNameFromOptionLabel(label, null), profile?.full_name);
-  }, [staffOptions, assignedStaffId, profile?.full_name]);
-
-  /**
-   * INVARIANT-04 — the signed-in actor.
-   *
-   * The customer record is *assigned* to `assignedName`, but it was *created*
-   * by whoever performed the conversion, so `created_by` / `updated_by` record
-   * the actor and never the assignee.
-   */
-  const actorName = useMemo(
-    () => resolveSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null) ?? 'System',
-    [profile?.full_name],
-  );
-
-  const openLeadTasks = useMemo(() => {
-    if (!lead) return [];
-    return tasks.filter(
-      (task) =>
-        !task.is_deleted &&
-        task.id !== excludeTaskId &&
-        task.status !== 'Completed' &&
-        task.status !== 'Cancelled' &&
-        (task.lead_id === lead.id ||
-          (task.related_entity_type === 'lead' && task.related_entity_id === lead.id)),
-    );
-  }, [tasks, lead, excludeTaskId]);
-
-  /**
-   * The customer that already owns this phone number.
-   *
-   * The desktop conversion dialog offers to link an existing customer instead
-   * of creating a duplicate. The mobile sheet does the same.
-   */
-  const existingCustomer = useMemo(() => {
-    const phone10 = normalizePhone10(phone);
-    if (!phone10) return null;
-    return customers.find((customer) => normalizePhone10(customer.phone) === phone10) ?? null;
-  }, [customers, phone]);
-
-  /**
-   * Links the lead to the customer that already owns the phone number.
-   *
-   * The open tasks are relinked to that customer — their `lead_id` stays
-   * INTACT (the desktop never nulls it), so the history of the lead is kept.
-   */
-  const handleLinkExistingCustomer = async () => {
-    if (!isOnline) {
-      setErrorMsg('Internet required — Retry');
-      return;
-    }
-    if (!existingCustomer) {
-      setErrorMsg('This customer could not be found any more. Please try again.');
-      return;
-    }
-    if (!lead) {
-      setErrorMsg('This lead could not be found any more. Please try again.');
-      return;
-    }
-
-    setSubmitting(true);
+    setFullName(lead.full_name ?? '');
+    setPhone(extractEditablePhone10(lead.phone ?? ''));
+    setAddress(lead.address || lead.site_location || '');
+    setAssignedStaffId('');
+    setCopyLeadFiles(true);
+    setConversionOption('convert_and_remove');
+    setExistingCustomer(null);
+    setDuplicateChoice(null);
+    setDuplicateCheckDone(false);
+    setDuplicateCheckFailed(false);
     setErrorMsg(null);
-    try {
-      await updateLead(lead.id, {
-        status: 'won',
-        is_converted: true,
-        converted_to_customer_id: existingCustomer.id,
-        converted_at: new Date().toISOString(),
-        updated_by: actorName,
-      } as unknown as Partial<LeadInsert>);
+    assignedStaffTouchedRef.current = false;
+    followUpAssigneeTouchedRef.current = false;
+    followUpReminderTouchedRef.current = false;
+    setFollowUpExpanded(false);
+    setFollowUpEnabled(false);
+    setFollowUpTitle('Collect feedback from ' + lead.full_name);
+    setFollowUpType('Feedback Collection');
+    setFollowUpPriority('Medium');
+    setFollowUpDate(getIstOffsetDateString(7));
+    setFollowUpTime('');
+    setFollowUpDescription('');
+    setFollowUpReminder(defaultRemindersEnabled);
+    setFollowUpAssignedTo(actorName);
+  }, [open, lead?.id]);
 
-      // The open lead tasks move to the existing customer. Their `lead_id`
-      // stays intact — only the customer link changes.
-      for (const task of openLeadTasks) {
-        try {
-          await updateTask(task.id, {
-            related_entity_type: 'customer',
-            related_entity_id: existingCustomer.id,
-          });
-        } catch (error) {
-          console.warn('[mobile convert] Unable to relink a task.', error);
-        }
-      }
+  useEffect(() => {
+    if (!open || !lead || assignedStaffTouchedRef.current) return;
+    const matched = activeStaffOptions.find(
+      (option) =>
+        option.id === lead.assigned_to ||
+        option.name === lead.assigned_to ||
+        option.email === lead.assigned_to,
+    );
+    setAssignedStaffId(matched?.id ?? '');
+  }, [open, lead?.id, lead?.assigned_to, activeStaffOptions]);
 
-      await logActivity({
-        lead_id: lead.id,
-        customer_id: existingCustomer.id,
-        activity_type: 'lead_converted',
-        activity_category: 'conversion',
-        title: 'Lead Linked to Existing Customer',
-        description: `${lead.full_name} was linked to the existing customer ${existingCustomer.name}.`,
-        metadata: {
-          customer_id: existingCustomer.id,
-          conversion_type: 'link_existing_customer',
-        },
-      });
+  useEffect(() => {
+    if (!open || followUpReminderTouchedRef.current) return;
+    setFollowUpReminder(defaultRemindersEnabled);
+  }, [open, defaultRemindersEnabled]);
 
-      toast({
-        title: 'Lead linked',
-        description: `${lead.full_name} is now linked to ${existingCustomer.name}.`,
-      });
-      onSaved();
-    } catch (error) {
-      setErrorMsg(
-        error instanceof Error ? error.message : 'The lead could not be linked to the customer.',
-      );
-    } finally {
-      setSubmitting(false);
+  useEffect(() => {
+    if (!open || !lead || followUpAssigneeTouchedRef.current) return;
+    const matched = activeStaffOptions.find(
+      (option) =>
+        option.id === lead.assigned_to ||
+        option.name === lead.assigned_to ||
+        option.email === lead.assigned_to,
+    );
+    setFollowUpAssignedTo(matched?.name || actorName);
+  }, [open, lead?.id, lead?.assigned_to, activeStaffOptions, actorName]);
+
+  useEffect(() => {
+    if (!open || !lead) return;
+    let active = true;
+    const phone10 = normalizePhone10(phone);
+    setExistingCustomer(null);
+    setDuplicateChoice(null);
+    setDuplicateCheckFailed(false);
+
+    if (!phone10) {
+      setDuplicateCheckDone(true);
+      return () => {
+        active = false;
+      };
     }
-  };
+
+    setDuplicateCheckDone(false);
+    const timeout = window.setTimeout(() => {
+      void checkDuplicate(phone10)
+        .then((match) => {
+          if (active) setExistingCustomer(match);
+        })
+        .catch((error) => {
+          if (active) {
+            setDuplicateCheckFailed(true);
+            setErrorMsg(
+              error instanceof Error
+                ? 'Duplicate check failed: ' + error.message
+                : 'The live duplicate check failed.',
+            );
+          }
+        })
+        .finally(() => {
+          if (active) setDuplicateCheckDone(true);
+        });
+    }, 250);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+    };
+  }, [open, lead?.id, phone, checkDuplicate, duplicateCheckRetryCount]);
 
   if (!open || !lead) return null;
 
   const fileCount = Array.isArray(lead.attachments) ? lead.attachments.length : 0;
+  const assignedName = assignedStaffId === ''
+    ? actorName
+    : (activeStaffOptions.find((option) => option.id === assignedStaffId)?.name || actorName);
+  const companyPreview = lead.firm_name?.trim() || '';
+  const materialPreview = Array.isArray(lead.material_interests)
+    ? lead.material_interests.filter(Boolean)
+    : [];
 
   const handleConvert = async () => {
     if (!isOnline) {
       setErrorMsg('Internet required — Retry');
       return;
     }
+    if (!isActorReady) {
+      setErrorMsg('Your staff profile is still loading or missing a full name. Please wait and try again.');
+      return;
+    }
+    if (followUpEnabled && !followUpDate.trim()) {
+      setErrorMsg('Please select a due date for the follow-up task.');
+      return;
+    }
     const phone10 = normalizePhone10(phone);
-    if (!fullName.trim() || !phone10 || !address.trim()) {
-      setErrorMsg('Please verify the customer name, 10-digit phone and address.');
+    if (!fullName.trim() || !phone10) {
+      setErrorMsg('Please enter a customer name and a valid 10-digit Indian mobile number.');
+      return;
+    }
+    if (!duplicateCheckDone) {
+      setErrorMsg('The live customer duplicate check is still running. Please try again.');
+      return;
+    }
+    if (existingCustomer && !duplicateChoice) {
+      setErrorMsg('Choose Link to Existing Customer or Create New Anyway.');
       return;
     }
 
-    setSubmitting(true);
     setErrorMsg(null);
     try {
-      const base = toCustomerInsert(
-        {
-          full_name: fullName.trim(),
-          phone: phone10,
-          alternate_phone: lead.alternate_phone ?? null,
-          email: lead.email ?? null,
-          firm_name: lead.firm_name ?? null,
-          address: address.trim(),
-          city: null,
-          plus_code: lead.plus_code ?? null,
-          notes: lead.notes ?? null,
-          additional_contacts: lead.additional_contacts ?? [],
-        },
-        assignedName,
-        actorName,
-      );
-
-      const payload = {
-        ...base,
-        created_from_lead_id: lead.id,
-        source: lead.lead_source || 'lead_conversion',
-        customer_type: 'individual',
-        status: 'active',
-        priority: 3,
-        materials_purchased: lead.material_interests ?? [],
+      const conversionLead: LeadConversionSource = {
+        id: lead.id,
+        name: lead.full_name,
+        phone: lead.phone,
+        alternate_phone: lead.alternate_phone ?? null,
+        email: lead.email ?? null,
+        address: lead.address ?? null,
+        site_location: lead.site_location ?? null,
+        firm_name: lead.firm_name ?? null,
+        company_name: null,
+        site_plus_code: lead.plus_code ?? null,
+        notes: lead.notes ?? null,
+        additional_contacts: lead.additional_contacts ?? [],
+        material_interests: lead.material_interests ?? [],
         referred_by: lead.referred_by ?? null,
+        source: lead.lead_source || null,
+        assigned_to: lead.assigned_to || null,
+        status: lead.status,
       };
 
-      const created = await addCustomer(payload as unknown as CustomerInsert);
-      const customerId = created?.id;
-      if (!customerId) throw new Error('The customer record could not be created.');
-
-      // The `import_lead_files` toggle is wired to the live conversion flow.
-      if (importFiles) {
-        try {
-          const summary = await importLeadFiles(lead.id, customerId);
-          if (summary.failed) {
-            toast({
-              title: 'Lead files not copied',
-              description:
-                'The customer was saved, but the lead files could not be copied to the secure vault.',
-              variant: 'destructive',
-            });
-          } else if (summary.imported > 0) {
-            toast({
-              title: 'Files Copied',
-              description: `${summary.imported} file(s) from the lead were added to the customer.`,
-            });
-          }
-        } catch (error) {
-          console.warn('[mobile convert] Unable to copy the lead files.', error);
-        }
-      }
-
-      // Desktop parity: the conversion writes `status: 'won'` — never
-      // `'converted'` — plus the conversion columns.
-      await updateLead(lead.id, {
-        status: 'won',
-        is_converted: true,
-        converted_to_customer_id: customerId,
-        converted_at: new Date().toISOString(),
-        updated_by: actorName,
-      } as unknown as Partial<LeadInsert>);
-
-      // Open lead tasks move to the new customer.
-      for (const task of openLeadTasks) {
-        try {
-          await updateTask(task.id, {
-            related_entity_type: 'customer',
-            related_entity_id: customerId,
-          });
-        } catch (error) {
-          console.warn('[mobile convert] Unable to relink a task.', error);
-        }
-      }
-
-      await logActivity({
-        lead_id: lead.id,
-        customer_id: customerId,
-        activity_type: 'lead_converted',
-        activity_category: 'conversion',
-        title: 'Lead Converted to Customer',
-        description: `${lead.full_name} was converted to a customer record.`,
-        metadata: {
-          customer_id: customerId,
-          conversion_type: 'convert_and_remove',
-          import_lead_files: importFiles,
+      const result = await convertLead({
+        lead: conversionLead,
+        conversionOption,
+        duplicateResolution: duplicateChoice || 'create_new',
+        existingCustomerId:
+          duplicateChoice === 'link_existing' ? existingCustomer?.id ?? null : null,
+        existingCustomerName:
+          duplicateChoice === 'link_existing' ? existingCustomer?.name ?? null : null,
+        customerOverrides: {
+          name: fullName.trim(),
+          phone: phone10,
+          address: address.trim() || null,
+          assigned_to: assignedName,
+        },
+        copyLeadFiles,
+        excludeTaskIds: excludeTaskId ? [excludeTaskId] : undefined,
+        followUp: {
+          enabled: followUpEnabled,
+          title: followUpTitle,
+          type: followUpType,
+          priority: followUpPriority,
+          dueDate: followUpDate,
+          dueTime: followUpTime || null,
+          assignedTo: followUpAssignedTo,
+          description: followUpDescription,
+          reminderEnabled: followUpReminder,
         },
       });
 
+      const completionMessages = [
+        ...result.warnings,
+        ...result.extensionErrors.map((failure) => `Extension ${failure.name} failed: ${failure.message}`),
+      ];
+      const warnings = completionMessages.length > 0 ? ' ' + completionMessages.join(' ') : '';
       toast({
-        title: 'Conversion successful',
-        description: `${lead.full_name} is now a customer.`,
+        title: result.wasLinkedExisting ? 'Lead linked' : 'Conversion successful',
+        description: formatConversionToastSummary(result) + warnings,
       });
       onSaved();
     } catch (error) {
       setErrorMsg(
-        error instanceof Error ? error.message : 'The lead could not be converted.',
+        error instanceof Error ? error.message : 'The lead could not be converted. Please try again.',
       );
-    } finally {
-      setSubmitting(false);
     }
   };
+
+  const duplicateRequiresChoice = Boolean(existingCustomer && !duplicateChoice);
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50">
@@ -3407,12 +3368,12 @@ export const ConvertToCustomerSheet: React.FC<{
         role="dialog"
         aria-modal="true"
         aria-label="Convert Lead to Customer"
-        className="w-full bg-white rounded-t-[20px] max-h-[90dvh] flex flex-col"
+        className="flex max-h-[92dvh] w-full flex-col rounded-t-[20px] bg-white"
       >
-        <div className="p-4 border-b border-[#E2E8F0] flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2 border-b border-[#E2E8F0] p-4">
           <div className="min-w-0">
             <h2 className="text-lg font-bold text-[#1A1A2E]">Convert to Customer</h2>
-            <p className="text-xs text-[#47464C] truncate">
+            <p className="truncate text-xs text-[#47464C]">
               Promote {leadReference(lead)} · {lead.designation}
             </p>
           </div>
@@ -3420,146 +3381,374 @@ export const ConvertToCustomerSheet: React.FC<{
             type="button"
             onClick={onClose}
             aria-label="Close Convert Sheet"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[10px] text-[#47464C]"
+            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[10px] text-[#47464C]"
           >
-            <X className="w-5 h-5" />
+            <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+        <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
           {(!isOnline || errorMsg) && (
-            <div className="p-3 rounded-[12px] bg-[#FEF2F2] border border-[#FECACA] text-[#DC2626] text-xs font-semibold flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
+            <div className="flex items-center gap-2 rounded-[12px] border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs font-semibold text-[#DC2626]">
+              <AlertCircle className="h-4 w-4 shrink-0" />
               <span>{errorMsg || 'Internet required — Retry'}</span>
             </div>
           )}
 
-          <div>
-            <label htmlFor="conv-name" className="block text-xs font-semibold text-[#1A1A2E] mb-1">
-              Customer Name *
-            </label>
-            <input
-              id="conv-name"
-              type="text"
-              value={fullName}
-              onChange={(e) => setFullName(e.target.value)}
-              className="w-full min-h-[48px] px-3.5 rounded-[12px] border border-[#E2E8F0] bg-white text-base text-[#191C1D]"
-            />
-          </div>
+          <section className="space-y-3 rounded-[14px] border border-[#E2E8F0] p-3.5">
+            <h3 className="text-sm font-bold text-[#1A1A2E]">Customer Details</h3>
+            <div>
+              <label htmlFor="conv-name" className="mb-1 block text-xs font-semibold text-[#1A1A2E]">
+                Customer Name *
+              </label>
+              <input
+                id="conv-name"
+                type="text"
+                value={fullName}
+                onChange={(event) => setFullName(event.target.value)}
+                className="min-h-[48px] w-full rounded-[12px] border border-[#E2E8F0] bg-white px-3.5 text-base text-[#191C1D]"
+              />
+            </div>
 
-          <div>
-            <label htmlFor="conv-phone" className="block text-xs font-semibold text-[#1A1A2E] mb-1">
-              Primary Phone *
-            </label>
-            <input
-              id="conv-phone"
-              type="tel"
-              inputMode="numeric"
-              value={phone}
-              onChange={(e) => setPhone(extractEditablePhone10(e.target.value))}
-              className="w-full min-h-[48px] px-3.5 rounded-[12px] border border-[#E2E8F0] bg-white text-base font-utility text-[#191C1D]"
-            />
-          </div>
+            <div>
+              <label htmlFor="conv-phone" className="mb-1 block text-xs font-semibold text-[#1A1A2E]">
+                Primary Phone *
+              </label>
+              <input
+                id="conv-phone"
+                type="tel"
+                inputMode="numeric"
+                value={phone}
+                onChange={(event) => setPhone(extractEditablePhone10(event.target.value))}
+                className="min-h-[48px] w-full rounded-[12px] border border-[#E2E8F0] bg-white px-3.5 font-utility text-base text-[#191C1D]"
+              />
+            </div>
 
-          {/* An existing customer owns this phone number — offer to link it
-              instead of creating a duplicate (desktop parity). */}
-          {existingCustomer && (
-            <div className="p-3.5 rounded-[12px] bg-[#EFF6FF] border border-[#BFDBFE] text-[#1E40AF] space-y-2.5">
-              <p className="text-xs font-bold">This phone number already belongs to a customer</p>
-              <p className="text-xs text-[#1E3A8A]">
-                {existingCustomer.name}
-                {existingCustomer.company_name ? ` · ${existingCustomer.company_name}` : ''}
-              </p>
+            <div>
+              <label htmlFor="conv-address" className="mb-1 block text-xs font-semibold text-[#1A1A2E]">
+                Site / Billing Address <span className="font-normal text-[#64748B]">(Optional)</span>
+              </label>
+              <input
+                id="conv-address"
+                type="text"
+                value={address}
+                onChange={(event) => setAddress(event.target.value)}
+                className="min-h-[48px] w-full rounded-[12px] border border-[#E2E8F0] bg-white px-3.5 text-base text-[#191C1D]"
+              />
+            </div>
+
+            {(companyPreview || materialPreview.length > 0) && (
+              <div className="flex flex-wrap gap-2">
+                {companyPreview && (
+                  <span className="rounded-full bg-[#F1F5F9] px-3 py-1.5 text-[11px] font-medium text-[#334155]">
+                    Company: {companyPreview}
+                  </span>
+                )}
+                {materialPreview.slice(0, 3).map((material) => (
+                  <span key={material} className="rounded-full bg-[#F1F5F9] px-3 py-1.5 text-[11px] font-medium text-[#334155]">
+                    {material}
+                  </span>
+                ))}
+                {materialPreview.length > 3 && (
+                  <span className="rounded-full bg-[#F1F5F9] px-3 py-1.5 text-[11px] text-[#64748B]">
+                    +{materialPreview.length - 3} more materials
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="conv-staff" className="mb-1 block text-xs font-semibold text-[#1A1A2E]">
+                Assigned Staff
+              </label>
+              <select
+                id="conv-staff"
+                value={assignedStaffId}
+                onChange={(event) => {
+                  assignedStaffTouchedRef.current = true;
+                  setAssignedStaffId(event.target.value);
+                }}
+                className="min-h-[48px] w-full rounded-[12px] border border-[#E2E8F0] bg-white px-3 text-base text-[#191C1D]"
+              >
+                <option value="">{actorName ? `${actorName} (current user)` : 'Current user'}</option>
+                {activeStaffOptions.map((option) => (
+                  <option key={option.id} value={option.id}>{option.label}</option>
+                ))}
+              </select>
+            </div>
+          </section>
+
+          <section className="space-y-3 rounded-[14px] border border-[#E2E8F0] p-3.5">
+            <div>
+              <h3 className="text-sm font-bold text-[#1A1A2E]">Conversion Mode</h3>
+              <p className="mt-1 text-xs text-[#64748B]">Choose whether the lead stays in the active Leads list.</p>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <button
                 type="button"
-                onClick={() => void handleLinkExistingCustomer()}
-                disabled={submitting}
-                className="w-full min-h-[44px] px-3 rounded-[10px] bg-[#1D4ED8] text-white font-semibold text-sm disabled:opacity-60"
+                aria-pressed={conversionOption === 'convert_and_remove'}
+                onClick={() => setConversionOption('convert_and_remove')}
+                className={conversionOption === 'convert_and_remove'
+                  ? 'min-h-[52px] rounded-[12px] border border-[#C9A84C] bg-[#FFFBEB] px-3 text-left text-sm font-semibold text-[#1A1A2E]'
+                  : 'min-h-[52px] rounded-[12px] border border-[#E2E8F0] px-3 text-left text-sm font-semibold text-[#475569]'}
               >
-                Link to existing customer
+                Convert & Remove from Leads
               </button>
-              <p className="text-[11px] text-[#1E3A8A]">
-                The open tasks are relinked to that customer — the lead link on them stays intact.
-              </p>
+              <button
+                type="button"
+                aria-pressed={conversionOption === 'convert_and_keep'}
+                onClick={() => setConversionOption('convert_and_keep')}
+                className={conversionOption === 'convert_and_keep'
+                  ? 'min-h-[52px] rounded-[12px] border border-[#C9A84C] bg-[#FFFBEB] px-3 text-left text-sm font-semibold text-[#1A1A2E]'
+                  : 'min-h-[52px] rounded-[12px] border border-[#E2E8F0] px-3 text-left text-sm font-semibold text-[#475569]'}
+              >
+                Convert & Keep in Leads
+              </button>
             </div>
-          )}
+          </section>
 
-          <div>
-            <label htmlFor="conv-address" className="block text-xs font-semibold text-[#1A1A2E] mb-1">
-              Site / Billing Address *
-            </label>
-            <input
-              id="conv-address"
-              type="text"
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              className="w-full min-h-[48px] px-3.5 rounded-[12px] border border-[#E2E8F0] bg-white text-base text-[#191C1D]"
-            />
-          </div>
+          <section className="space-y-2 rounded-[14px] border border-[#BFDBFE] bg-[#EFF6FF] p-3.5">
+            <div className="flex items-center gap-2">
+              <Search className="h-4 w-4 shrink-0 text-[#1D4ED8]" />
+              <p className="text-xs font-bold text-[#1E3A8A]">Live customer phone check</p>
+              {!duplicateCheckDone && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1D4ED8]" />}
+            </div>
+            {!duplicateCheckDone && (
+              <p className="text-xs text-[#1E40AF]">Checking the customer database for this phone number…</p>
+            )}
+            {duplicateCheckDone && existingCustomer && (
+              <div className="space-y-2">
+                <p className="text-xs text-[#1E3A8A]">
+                  {existingCustomer.name} ({existingCustomer.phone}) already has this phone number.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setDuplicateChoice('link_existing')}
+                  aria-pressed={duplicateChoice === 'link_existing'}
+                  className={duplicateChoice === 'link_existing'
+                    ? 'min-h-[44px] w-full rounded-[10px] bg-[#1D4ED8] px-3 text-sm font-semibold text-white'
+                    : 'min-h-[44px] w-full rounded-[10px] border border-[#1D4ED8] bg-white px-3 text-sm font-semibold text-[#1D4ED8]'}
+                >
+                  Link to Existing Customer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDuplicateChoice('create_new')}
+                  aria-pressed={duplicateChoice === 'create_new'}
+                  className={duplicateChoice === 'create_new'
+                    ? 'min-h-[44px] w-full rounded-[10px] bg-[#1A1A2E] px-3 text-sm font-semibold text-white'
+                    : 'min-h-[44px] w-full rounded-[10px] border border-[#CBD5E1] bg-white px-3 text-sm font-semibold text-[#1A1A2E]'}
+                >
+                  Create New Anyway
+                </button>
+              </div>
+            )}
+            {duplicateCheckDone && duplicateCheckFailed && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-amber-800">Couldn't check for duplicates.</p>
+                <p className="text-xs text-amber-800">
+                  Conversion stays blocked until the check succeeds.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setDuplicateCheckFailed(false);
+                    setDuplicateCheckDone(false);
+                    setDuplicateCheckRetryCount((count) => count + 1);
+                  }}
+                  className="min-h-[44px] w-full rounded-[10px] border border-amber-500 bg-white px-3 text-sm font-semibold text-amber-900"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+            {duplicateCheckDone && !duplicateCheckFailed && !existingCustomer && (
+              <p className="text-xs text-[#1E40AF]">No matching customer was found for this phone number.</p>
+            )}
+          </section>
 
-          <div>
-            <label htmlFor="conv-staff" className="block text-xs font-semibold text-[#1A1A2E] mb-1">
-              Assigned Staff
-            </label>
-            <select
-              id="conv-staff"
-              value={assignedStaffId}
-              onChange={(e) => {
-                assignedStaffTouchedRef.current = true;
-                setAssignedStaffId(e.target.value);
-              }}
-              className="w-full min-h-[48px] px-3 rounded-[12px] border border-[#E2E8F0] bg-white text-base text-[#191C1D]"
-            >
-              <option value="">{assignedName}</option>
-              {staffOptions.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <label className="p-3.5 rounded-[12px] bg-[#EEF2F6] border border-[#E2E8F0] flex items-center justify-between gap-3 cursor-pointer">
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-[12px] border border-[#E2E8F0] bg-[#EEF2F6] p-3.5">
             <div className="flex items-start gap-2.5">
-              <Lock className="w-4 h-4 text-[#1A1A2E] shrink-0 mt-0.5" />
+              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#1A1A2E]" />
               <div>
                 <div className="text-sm font-semibold text-[#1A1A2E]">
-                  Copy {fileCount} lead {fileCount === 1 ? 'file' : 'files'} to Encrypted Vault
+                  Copy & encrypt {fileCount} lead {fileCount === 1 ? 'file' : 'files'} to customer
                 </div>
                 <div className="text-xs text-[#47464C]">
-                  AES-256 protected customer attachment vault
+                  Files are copied into Customer Secure Attachments; the lead originals remain available.
                 </div>
               </div>
             </div>
             <input
               type="checkbox"
-              checked={importFiles}
-              onChange={(e) => setImportFiles(e.target.checked)}
-              className="w-5 h-5 accent-[#1A1A2E] shrink-0"
+              checked={copyLeadFiles}
+              onChange={(event) => setCopyLeadFiles(event.target.checked)}
+              className="h-5 w-5 shrink-0 accent-[#1A1A2E]"
             />
           </label>
 
-          <div className="p-3 rounded-[12px] bg-[#F8F9FA] border border-[#E2E8F0] text-xs text-[#47464C] flex items-center gap-2">
-            <UserCheck className="w-4 h-4 text-[#1A1A2E] shrink-0" />
+          <section className="overflow-hidden rounded-[14px] border border-[#E2E8F0]">
+            <button
+              type="button"
+              onClick={() => setFollowUpExpanded((value) => !value)}
+              aria-expanded={followUpExpanded}
+              className="flex min-h-[56px] w-full items-center justify-between gap-3 p-3.5 text-left"
+            >
+              <span>
+                <span className="block text-sm font-bold text-[#1A1A2E]">Create Follow-up Task</span>
+                <span className="mt-1 block text-xs text-[#64748B]">Optionally schedule the next customer action.</span>
+              </span>
+              {followUpExpanded ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+            </button>
+            {followUpExpanded && (
+              <div className="space-y-3 border-t border-[#E2E8F0] p-3.5">
+                <label className="flex min-h-[44px] items-center gap-2 text-sm font-semibold text-[#1A1A2E]">
+                  <input
+                    type="checkbox"
+                    checked={followUpEnabled}
+                    onChange={(event) => setFollowUpEnabled(event.target.checked)}
+                    className="h-5 w-5 accent-[#1A1A2E]"
+                  />
+                  Create this follow-up task
+                </label>
+                {followUpEnabled && (
+                  <>
+                    <div>
+                      <label htmlFor="conv-follow-title" className="mb-1 block text-xs font-semibold text-[#1A1A2E]">Task Title</label>
+                      <input
+                        id="conv-follow-title"
+                        value={followUpTitle}
+                        onChange={(event) => setFollowUpTitle(event.target.value)}
+                        className="min-h-[46px] w-full rounded-[10px] border border-[#E2E8F0] px-3 text-sm"
+                      />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="conv-follow-type" className="mb-1 block text-xs font-semibold text-[#1A1A2E]">Task Type</label>
+                        <select
+                          id="conv-follow-type"
+                          value={followUpType}
+                          onChange={(event) => setFollowUpType(event.target.value)}
+                          className="min-h-[46px] w-full rounded-[10px] border border-[#E2E8F0] bg-white px-2 text-sm"
+                        >
+                          <option>Feedback Collection</option>
+                          <option>Follow-up Call</option>
+                          <option>Follow-up Meeting</option>
+                          <option>Site Visit</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label htmlFor="conv-follow-priority" className="mb-1 block text-xs font-semibold text-[#1A1A2E]">Priority</label>
+                        <select
+                          id="conv-follow-priority"
+                          value={followUpPriority}
+                          onChange={(event) => setFollowUpPriority(event.target.value)}
+                          className="min-h-[46px] w-full rounded-[10px] border border-[#E2E8F0] bg-white px-2 text-sm"
+                        >
+                          <option>Low</option>
+                          <option>Medium</option>
+                          <option>High</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label htmlFor="conv-follow-date" className="mb-1 block text-xs font-semibold text-[#1A1A2E]">Due Date</label>
+                        <input
+                          id="conv-follow-date"
+                          type="date"
+                          min={getIstDateString()}
+                          value={followUpDate}
+                          onChange={(event) => setFollowUpDate(event.target.value)}
+                          className="min-h-[46px] w-full rounded-[10px] border border-[#E2E8F0] px-2 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="conv-follow-time" className="mb-1 block text-xs font-semibold text-[#1A1A2E]">Due Time</label>
+                        <input
+                          id="conv-follow-time"
+                          type="time"
+                          value={followUpTime}
+                          onChange={(event) => setFollowUpTime(event.target.value)}
+                          className="min-h-[46px] w-full rounded-[10px] border border-[#E2E8F0] px-2 text-sm"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label htmlFor="conv-follow-assignee" className="mb-1 block text-xs font-semibold text-[#1A1A2E]">Assigned To</label>
+                      <select
+                        id="conv-follow-assignee"
+                        value={followUpAssignedTo}
+                        onChange={(event) => {
+                          followUpAssigneeTouchedRef.current = true;
+                          setFollowUpAssignedTo(event.target.value);
+                        }}
+                        className="min-h-[46px] w-full rounded-[10px] border border-[#E2E8F0] bg-white px-3 text-sm"
+                      >
+                        {actorName && !activeStaffOptions.some((option) => option.name === actorName) && (
+                          <option value={actorName}>{actorName}</option>
+                        )}
+                        {activeStaffOptions.map((option) => (
+                          <option key={option.id} value={option.name}>{option.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="conv-follow-description" className="mb-1 block text-xs font-semibold text-[#1A1A2E]">Description (Optional)</label>
+                      <textarea
+                        id="conv-follow-description"
+                        value={followUpDescription}
+                        onChange={(event) => setFollowUpDescription(event.target.value)}
+                        rows={2}
+                        className="w-full rounded-[10px] border border-[#E2E8F0] px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <label className="flex min-h-[44px] items-center gap-2 rounded-[10px] bg-[#F8F9FA] p-3 text-sm text-[#1A1A2E]">
+                      <input
+                        type="checkbox"
+                        checked={followUpReminder}
+                        onChange={(event) => {
+                          followUpReminderTouchedRef.current = true;
+                          setFollowUpReminder(event.target.checked);
+                        }}
+                        className="h-5 w-5 accent-[#1A1A2E]"
+                      />
+                      CRM Reminder
+                      <span className="ml-auto text-[11px] text-[#64748B]">
+                        Default: {defaultRemindersEnabled ? 'On' : 'Off'}
+                      </span>
+                    </label>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+
+          <div className="flex items-start gap-2 rounded-[12px] border border-[#E2E8F0] bg-[#F8F9FA] p-3 text-xs text-[#47464C]">
+            <UserCheck className="h-4 w-4 shrink-0 text-[#1A1A2E]" />
             <span>
               Live internet connection required.{' '}
-              {openLeadTasks.length > 0
-                ? `${openLeadTasks.length} open task(s) will transfer to this customer.`
-                : 'Open lead tasks will transfer to this customer.'}
+              {conversionOption === 'convert_and_keep'
+                ? 'Existing lead tasks remain active on this lead.'
+                : 'Existing lead tasks will be relinked to the customer and open sales tasks routed automatically.'}
             </span>
           </div>
         </div>
 
-        <div className="p-4 border-t border-[#E2E8F0] bg-white pb-[calc(1rem+env(safe-area-inset-bottom))]">
+        <div className="border-t border-[#E2E8F0] bg-white p-4 pb-[calc(1rem+env(safe-area-inset-bottom))]">
+          {!isActorReady && (
+            <p className="mb-2 text-xs text-amber-700">Loading your staff profile. Conversion will be available when your full name is ready.</p>
+          )}
           <button
             type="button"
             onClick={() => void handleConvert()}
-            disabled={submitting || !isOnline}
-            className="w-full min-h-[48px] rounded-[12px] bg-[#C9A84C] text-[#1A1A2E] font-semibold text-base shadow-[0_10px_20px_-3px_rgba(201,168,76,0.35)] disabled:opacity-60 flex items-center justify-center gap-2"
+            disabled={isConverting || !isOnline || !isActorReady || !duplicateCheckDone || duplicateCheckFailed || duplicateRequiresChoice}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[12px] bg-[#C9A84C] text-base font-semibold text-[#1A1A2E] shadow-[0_10px_20px_-3px_rgba(201,168,76,0.35)] disabled:opacity-60"
           >
-            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+            {isConverting && <Loader2 className="h-4 w-4 animate-spin" />}
             <span>
-              {!isOnline ? 'Internet required — Retry' : submitting ? 'Converting…' : 'Convert to Customer'}
+              {!isOnline ? 'Internet required — Retry' : isConverting ? 'Converting…' : 'Convert to Customer'}
             </span>
           </button>
         </div>

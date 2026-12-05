@@ -43,6 +43,10 @@ export interface CreateActivityParams {
   activity_timestamp?: string;
   related_entity_type?: string;
   related_entity_id?: string;
+  /** Optional canonical staff name override used by shared domain workflows. */
+  user_name?: string;
+  /** When true, propagate an insert failure to the calling workflow. */
+  throwOnError?: boolean;
 }
 
 export function mergeActivityById(
@@ -129,7 +133,7 @@ export function useActivityLog(leadId?: string, customerId?: string, professiona
 
   const createActivity = useCallback(async (params: CreateActivityParams) => {
     try {
-      const userName = user?.email?.split('@')[0] || 'System';
+      const userName = params.user_name?.trim() || user?.email?.split('@')[0] || 'System';
       
       const { data, error } = await supabase
         .from('activity_log')
@@ -162,7 +166,8 @@ export function useActivityLog(leadId?: string, customerId?: string, professiona
       return transformedData;
     } catch (error) {
       console.error('Error creating activity:', error);
-      throw error;
+      if (params.throwOnError ?? true) throw error;
+      return null;
     }
   }, [leadId, customerId, user]);
 
@@ -298,7 +303,7 @@ export function useLogActivity() {
 
   const logActivity = useCallback(async (params: CreateActivityParams) => {
     try {
-      const userName = user?.email?.split('@')[0] || 'System';
+      const userName = params.user_name?.trim() || user?.email?.split('@')[0] || 'System';
       
       const { error } = await supabase
         .from('activity_log')
@@ -320,11 +325,10 @@ export function useLogActivity() {
           related_entity_id: params.related_entity_id,
         });
 
-      if (error) {
-        console.error('Error logging activity:', error);
-      }
+      if (error) throw error;
     } catch (error) {
       console.error('Error logging activity:', error);
+      if (params.throwOnError) throw error;
     }
   }, [user]);
 
