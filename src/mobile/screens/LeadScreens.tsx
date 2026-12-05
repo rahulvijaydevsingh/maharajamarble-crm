@@ -3140,6 +3140,7 @@ export const ConvertToCustomerSheet: React.FC<{
   const [duplicateChoice, setDuplicateChoice] = useState<'link_existing' | 'create_new' | null>(null);
   const [duplicateCheckDone, setDuplicateCheckDone] = useState(false);
   const [duplicateCheckFailed, setDuplicateCheckFailed] = useState(false);
+  const [duplicateCheckRetryCount, setDuplicateCheckRetryCount] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const assignedStaffTouchedRef = useRef(false);
   const followUpAssigneeTouchedRef = useRef(false);
@@ -3238,7 +3239,7 @@ export const ConvertToCustomerSheet: React.FC<{
             setErrorMsg(
               error instanceof Error
                 ? 'Duplicate check failed: ' + error.message
-                : 'The live duplicate check failed. You can still choose Create New Anyway.',
+                : 'The live duplicate check failed.',
             );
           }
         })
@@ -3251,7 +3252,7 @@ export const ConvertToCustomerSheet: React.FC<{
       active = false;
       window.clearTimeout(timeout);
     };
-  }, [open, lead?.id, phone, checkDuplicate]);
+  }, [open, lead?.id, phone, checkDuplicate, duplicateCheckRetryCount]);
 
   if (!open || !lead) return null;
 
@@ -3469,7 +3470,7 @@ export const ConvertToCustomerSheet: React.FC<{
                 }}
                 className="min-h-[48px] w-full rounded-[12px] border border-[#E2E8F0] bg-white px-3 text-base text-[#191C1D]"
               >
-                <option value="">{actorName} (current user)</option>
+                <option value="">{actorName ? `${actorName} (current user)` : 'Current user'}</option>
                 {activeStaffOptions.map((option) => (
                   <option key={option.id} value={option.id}>{option.label}</option>
                 ))}
@@ -3543,7 +3544,24 @@ export const ConvertToCustomerSheet: React.FC<{
               </div>
             )}
             {duplicateCheckDone && duplicateCheckFailed && (
-              <p className="text-xs font-semibold text-amber-800">Could not verify duplicates right now. Continuing will create a new customer record.</p>
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-amber-800">Couldn't check for duplicates.</p>
+                <p className="text-xs text-amber-800">
+                  Conversion stays blocked until the check succeeds.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setErrorMsg(null);
+                    setDuplicateCheckFailed(false);
+                    setDuplicateCheckDone(false);
+                    setDuplicateCheckRetryCount((count) => count + 1);
+                  }}
+                  className="min-h-[44px] w-full rounded-[10px] border border-amber-500 bg-white px-3 text-sm font-semibold text-amber-900"
+                >
+                  Retry
+                </button>
+              </div>
             )}
             {duplicateCheckDone && !duplicateCheckFailed && !existingCustomer && (
               <p className="text-xs text-[#1E40AF]">No matching customer was found for this phone number.</p>
@@ -3709,7 +3727,12 @@ export const ConvertToCustomerSheet: React.FC<{
 
           <div className="flex items-start gap-2 rounded-[12px] border border-[#E2E8F0] bg-[#F8F9FA] p-3 text-xs text-[#47464C]">
             <UserCheck className="h-4 w-4 shrink-0 text-[#1A1A2E]" />
-            <span>Live internet connection required. Existing task history is relinked to the customer using the same Desktop routing rules.</span>
+            <span>
+              Live internet connection required.{' '}
+              {conversionOption === 'convert_and_keep'
+                ? 'Existing lead tasks remain active on this lead.'
+                : 'Existing lead tasks will be relinked to the customer and open sales tasks routed automatically.'}
+            </span>
           </div>
         </div>
 
@@ -3720,7 +3743,7 @@ export const ConvertToCustomerSheet: React.FC<{
           <button
             type="button"
             onClick={() => void handleConvert()}
-            disabled={isConverting || !isOnline || !isActorReady || !duplicateCheckDone || duplicateRequiresChoice}
+            disabled={isConverting || !isOnline || !isActorReady || !duplicateCheckDone || duplicateCheckFailed || duplicateRequiresChoice}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[12px] bg-[#C9A84C] text-base font-semibold text-[#1A1A2E] shadow-[0_10px_20px_-3px_rgba(201,168,76,0.35)] disabled:opacity-60"
           >
             {isConverting && <Loader2 className="h-4 w-4 animate-spin" />}

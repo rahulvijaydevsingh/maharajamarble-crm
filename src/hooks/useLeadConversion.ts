@@ -3,8 +3,10 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
 import { useCustomers } from '@/hooks/useCustomers';
+import { useLeads } from '@/hooks/useLeads';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { useSystemSettings } from '@/hooks/useSystemSettings';
+import { useTasks } from '@/hooks/useTasks';
 import { supabase } from '@/integrations/supabase/client';
 import { importLeadFiles } from '@/lib/customerAttachmentsApi';
 import { logToStaffActivity } from '@/lib/staffActivityLogger';
@@ -37,6 +39,8 @@ export function useLeadConversion() {
   const { getFieldOptions } = useControlPanelSettings();
   const { defaultRemindersEnabled } = useSystemSettings();
   const { addCustomer } = useCustomers();
+  const { refetch: refetchLeads } = useLeads();
+  const { refetch: refetchTasks } = useTasks();
   const { logActivity } = useLogActivity();
   const [isConverting, setIsConverting] = useState(false);
   const convertingRef = useRef(false);
@@ -105,7 +109,7 @@ export function useLeadConversion() {
           sourceOptions,
         };
 
-        return await executeLeadConversion(request, {
+        const result = await executeLeadConversion(request, {
           supabase,
           createCustomer: async (payload) => {
             const created = await addCustomer(payload);
@@ -142,6 +146,12 @@ export function useLeadConversion() {
             );
           },
         });
+
+        // Refresh the shared lead and task caches so Desktop and Mobile lists, badges and
+        // counters reflect the conversion immediately instead of waiting for the Realtime echo.
+        void Promise.allSettled([refetchLeads(), refetchTasks()]);
+
+        return result;
       } finally {
         convertingRef.current = false;
         setIsConverting(false);
@@ -152,6 +162,8 @@ export function useLeadConversion() {
       addCustomer,
       getFieldOptions,
       logActivity,
+      refetchLeads,
+      refetchTasks,
       staffIdentityRecords,
       user,
     ],

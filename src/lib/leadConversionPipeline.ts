@@ -294,7 +294,7 @@ export function buildLeadConversionPatch(params: {
   customerId: string;
   actorName: string;
   nowIso: string;
-}): Record<string, unknown> {
+}): Database['public']['Tables']['leads']['Update'] {
   const { option, customerId, actorName, nowIso } = params;
   if (option === 'convert_and_keep') {
     return {
@@ -428,7 +428,15 @@ export async function executeLeadConversion(
   if (!wasLinkedExisting && leadRow.converted_to_customer_id) {
     throw new Error('This lead is already linked to a customer record. Link to the existing customer instead of creating a duplicate.');
   }
-  effectiveLead = { ...request.lead, ...leadRow } as LeadConversionSource;
+  // A blank DB column must never overwrite a non-blank caller-derived lead value.
+  effectiveLead = {
+    ...request.lead,
+    ...leadRow,
+    address: firstNonEmptyString(leadRow.address, request.lead.address),
+    site_location: firstNonEmptyString(leadRow.site_location, request.lead.site_location),
+    firm_name: firstNonEmptyString(leadRow.firm_name, request.lead.firm_name),
+    source: firstNonEmptyString(leadRow.source, request.lead.source),
+  } as LeadConversionSource;
 
   if (wasLinkedExisting) {
     if (!request.existingCustomerId) {
@@ -482,24 +490,36 @@ export async function executeLeadConversion(
     .select('id')
     .maybeSingle();
   if (leadUpdateError || !updatedLead) {
+    let rolledBack = false;
     let compensationNote = '';
     if (!wasLinkedExisting && customerId) {
       try {
-        const { error: cleanupError } = await deps.supabase
+        // RLS can delete zero rows without raising an error for non-admin users, so the delete
+        // result is verified before the newly created customer is reported as rolled back.
+        const { data: deletedCustomer, error: cleanupError } = await deps.supabase
           .from('customers')
           .delete()
-          .eq('id', customerId);
-        compensationNote = cleanupError
-          ? ` Automatic cleanup of newly created customer ${customerId} failed; please check Customers before retrying.`
-          : ' The newly created customer was rolled back automatically.';
+          .eq('id', customerId)
+          .select('id')
+          .maybeSingle();
+        if (!cleanupError && deletedCustomer?.id) {
+          rolledBack = true;
+          compensationNote = ' The newly created customer was rolled back automatically.';
+        } else {
+          compensationNote = ` Automatic cleanup of newly created customer ${customerId} did not complete; please link to that existing customer instead of creating a duplicate.`;
+        }
       } catch {
-        compensationNote = ` Automatic cleanup of newly created customer ${customerId} failed; please check Customers before retrying.`;
+        compensationNote = ` Automatic cleanup of newly created customer ${customerId} did not complete; please link to that existing customer instead of creating a duplicate.`;
       }
     }
     const reason = leadUpdateError
       ? leadUpdateError.message
       : 'no matching lead row was updated (permission denied or lead deleted)';
-    throw new Error(`Could not save the lead-to-customer link: ${reason}.${compensationNote}`);
+    const linkError = new Error(`Could not save the lead-to-customer link: ${reason}.${compensationNote}`);
+    if (!wasLinkedExisting && customerId && !rolledBack) {
+      Object.assign(linkError, { customerId });
+    }
+    throw linkError;
   }
   steps.push({
     stage: 'persist_lead_link',
@@ -540,128 +560,138 @@ export async function executeLeadConversion(
   }
 
   // Stage 4 — exact Desktop two-sweep relink and intent-based task routing.
-  try {
-    const salesTaskTypes = [
-      'Follow-up Call',
-      'Follow-up Meeting',
-      'Site Visit',
-      'Quotation Preparation',
-      'Sample Delivery',
-      'KIT Call',
-      'KIT WhatsApp',
-      'KIT Visit',
-      'KIT Email',
-      'KIT Meeting',
-    ];
-    const feedbackTaskTypes = ['Feedback Collection'];
+  // Option A (convert_and_keep): the lead stays active, so its open tasks stay untouched on the lead.
+  if (request.conversionOption === 'convert_and_keep') {
+    steps.push({
+      stage: 'relink_and_route_tasks',
+      status: 'skipped',
+      message: 'Lead remains active (convert_and_keep); existing lead tasks were left on the lead.',
+    });
+  } else {
+    try {
+      const salesTaskTypes = [
+        'Follow-up Call',
+        'Follow-up Meeting',
+        'Site Visit',
+        'Quotation Preparation',
+        'Sample Delivery',
+        'KIT Call',
+        'KIT WhatsApp',
+        'KIT Visit',
+        'KIT Email',
+        'KIT Meeting',
+      ];
+      const feedbackTaskTypes = ['Feedback Collection'];
 
-    let sweep1Query = deps.supabase
-      .from('tasks')
-      .update({
-        related_entity_type: 'customer',
-        related_entity_id: customerId,
-        updated_by: safeActor,
-      })
-      .eq('lead_id', request.lead.id)
-      .is('related_entity_id', null)
-      .eq('is_deleted', false);
-    for (const excludedTaskId of excludedTaskIds) {
-      sweep1Query = sweep1Query.neq('id', excludedTaskId);
-    }
-    const { data: sweep1, error: sweep1Error } = await sweep1Query.select('id, type, status');
-    if (sweep1Error) throw sweep1Error;
+      let sweep1Query = deps.supabase
+        .from('tasks')
+        .update({
+          related_entity_type: 'customer',
+          related_entity_id: customerId,
+          updated_by: safeActor,
+        })
+        .eq('lead_id', request.lead.id)
+        .is('related_entity_id', null)
+        .eq('is_deleted', false);
+      for (const excludedTaskId of excludedTaskIds) {
+        sweep1Query = sweep1Query.neq('id', excludedTaskId);
+      }
+      const { data: sweep1, error: sweep1Error } = await sweep1Query.select('id, type, status');
+      if (sweep1Error) throw sweep1Error;
 
-    let sweep2Query = deps.supabase
-      .from('tasks')
-      .update({
-        related_entity_type: 'customer',
-        related_entity_id: customerId,
-        updated_by: safeActor,
-      })
-      .in('related_entity_type', getEntityTypeVariants('lead'))
-      .eq('related_entity_id', request.lead.id)
-      .eq('is_deleted', false);
-    for (const excludedTaskId of excludedTaskIds) {
-      sweep2Query = sweep2Query.neq('id', excludedTaskId);
-    }
-    const { data: sweep2, error: sweep2Error } = await sweep2Query.select('id, type, status');
-    if (sweep2Error) throw sweep2Error;
+      let sweep2Query = deps.supabase
+        .from('tasks')
+        .update({
+          related_entity_type: 'customer',
+          related_entity_id: customerId,
+          updated_by: safeActor,
+        })
+        .in('related_entity_type', getEntityTypeVariants('lead'))
+        .eq('related_entity_id', request.lead.id)
+        .eq('is_deleted', false);
+      for (const excludedTaskId of excludedTaskIds) {
+        sweep2Query = sweep2Query.neq('id', excludedTaskId);
+      }
+      const { data: sweep2, error: sweep2Error } = await sweep2Query.select('id, type, status');
+      if (sweep2Error) throw sweep2Error;
 
-    const seenIds = new Set<string>();
-    const relinkedTasks = [...(sweep1 || []), ...(sweep2 || [])].filter((task) => {
-      if (excludedTaskSet.has(task.id) || seenIds.has(task.id)) return false;
-      seenIds.add(task.id);
-      return true;
-    }) as RoutedTask[];
-    taskSummary.relinkedCount = relinkedTasks.length;
+      const seenIds = new Set<string>();
+      const relinkedTasks = [...(sweep1 || []), ...(sweep2 || [])].filter((task) => {
+        if (excludedTaskSet.has(task.id) || seenIds.has(task.id)) return false;
+        seenIds.add(task.id);
+        return true;
+      }) as RoutedTask[];
+      taskSummary.relinkedCount = relinkedTasks.length;
 
-    if (relinkedTasks.length > 0) {
-      pendingActivityLogs.push({
-        lead_id: request.lead.id,
-        customer_id: customerId,
-        activity_type: 'task_updated',
-        activity_category: 'task',
-        title: 'Tasks Linked to Customer',
-        description: `Linked ${relinkedTasks.length} task(s) from lead to customer on conversion.`,
-        metadata: { task_ids: relinkedTasks.map((task) => task.id) },
+      if (relinkedTasks.length > 0) {
+        pendingActivityLogs.push({
+          lead_id: request.lead.id,
+          customer_id: customerId,
+          activity_type: 'task_updated',
+          activity_category: 'task',
+          title: 'Tasks Linked to Customer',
+          description: `Linked ${relinkedTasks.length} task(s) from lead to customer on conversion.`,
+          metadata: { task_ids: relinkedTasks.map((task) => task.id) },
+        });
+      }
+
+      for (const task of relinkedTasks) {
+        if (excludedTaskSet.has(task.id)) continue;
+        const isOpen = !['Completed', 'Cancelled'].includes(task.status || '');
+        if (!isOpen) continue;
+
+        if (feedbackTaskTypes.includes(task.type || '')) {
+          taskSummary.preservedFeedbackCount += 1;
+          continue;
+        }
+
+        if (salesTaskTypes.includes(task.type || '')) {
+          const newStatus = task.status === 'Overdue' ? 'Cancelled' : 'Completed';
+          const note = task.status === 'Overdue'
+            ? 'Auto-cancelled: sales task superseded by lead conversion'
+            : 'Auto-completed: lead converted to customer';
+          const statusPatch: Database['public']['Tables']['tasks']['Update'] = {
+            status: newStatus,
+            updated_by: safeActor,
+          };
+          if (newStatus === 'Completed') statusPatch.completed_at = nowIso;
+
+          const { error } = await deps.supabase
+            .from('tasks')
+            .update(statusPatch)
+            .eq('id', task.id);
+          if (error) throw error;
+
+          if (newStatus === 'Completed') taskSummary.autoCompletedCount += 1;
+          else taskSummary.autoCancelledCount += 1;
+
+          pendingActivityLogs.push({
+            activity_type: 'task_updated',
+            activity_category: 'automation',
+            title: note,
+            related_entity_type: 'task',
+            related_entity_id: task.id,
+            lead_id: request.lead.id,
+            customer_id: customerId,
+          });
+        }
+        // "Other" and unknown types intentionally retain their current status.
+      }
+
+      steps.push({
+        stage: 'relink_and_route_tasks',
+        status: 'completed',
+        message: `Relinked ${taskSummary.relinkedCount} tasks; completed ${taskSummary.autoCompletedCount}, cancelled ${taskSummary.autoCancelledCount}, preserved ${taskSummary.preservedFeedbackCount} feedback tasks.`,
+      });
+    } catch (error) {
+      warnings.push(`Customer conversion succeeded, but task relinking or follow-up date synchronization was incomplete: ${errorMessage(error)}`);
+      steps.push({
+        stage: 'relink_and_route_tasks',
+        status: 'warning',
+        message: 'Task relinking/routing did not fully complete; see warnings.',
       });
     }
 
-    for (const task of relinkedTasks) {
-      if (excludedTaskSet.has(task.id)) continue;
-      const isOpen = !['Completed', 'Cancelled'].includes(task.status || '');
-      if (!isOpen) continue;
-
-      if (feedbackTaskTypes.includes(task.type || '')) {
-        taskSummary.preservedFeedbackCount += 1;
-        continue;
-      }
-
-      if (salesTaskTypes.includes(task.type || '')) {
-        const newStatus = task.status === 'Overdue' ? 'Cancelled' : 'Completed';
-        const note = task.status === 'Overdue'
-          ? 'Auto-cancelled: sales task superseded by lead conversion'
-          : 'Auto-completed: lead converted to customer';
-        const statusPatch: Record<string, unknown> = {
-          status: newStatus,
-          updated_by: safeActor,
-        };
-        if (newStatus === 'Completed') statusPatch.completed_at = nowIso;
-
-        const { error } = await deps.supabase
-          .from('tasks')
-          .update(statusPatch)
-          .eq('id', task.id);
-        if (error) throw error;
-
-        if (newStatus === 'Completed') taskSummary.autoCompletedCount += 1;
-        else taskSummary.autoCancelledCount += 1;
-
-        pendingActivityLogs.push({
-          activity_type: 'task_updated',
-          activity_category: 'automation',
-          title: note,
-          related_entity_type: 'task',
-          related_entity_id: task.id,
-          lead_id: request.lead.id,
-          customer_id: customerId,
-        });
-      }
-      // "Other" and unknown types intentionally retain their current status.
-    }
-
-    steps.push({
-      stage: 'relink_and_route_tasks',
-      status: 'completed',
-      message: `Relinked ${taskSummary.relinkedCount} tasks; completed ${taskSummary.autoCompletedCount}, cancelled ${taskSummary.autoCancelledCount}, preserved ${taskSummary.preservedFeedbackCount} feedback tasks.`,
-    });
-  } catch (error) {
-    warnings.push(`Customer conversion succeeded, but task relinking or follow-up date synchronization was incomplete: ${errorMessage(error)}`);
-    steps.push({
-      stage: 'relink_and_route_tasks',
-      status: 'warning',
-      message: 'Task relinking/routing did not fully complete; see warnings.',
-    });
   }
 
   // Stage 5 — the optional follow-up task is the sole writer; the database trigger owns reminders.
@@ -749,6 +779,8 @@ export async function executeLeadConversion(
     if (openTasksError) throw openTasksError;
     taskSummary.nextFollowUpDate = openTasks?.[0]?.due_date ?? null;
 
+    // Production (jmohlloabmddaiyjvahp) has no trg_sync_followup_dates_on_task_change trigger
+    // (that trigger exists on Preview only), so this single conditional write is the only next_follow_up sync.
     if (taskSummary.nextFollowUpDate !== currentCustomerNextFollowUp) {
       const { error: customerFollowUpError } = await deps.supabase
         .from('customers')

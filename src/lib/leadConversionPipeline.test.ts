@@ -13,6 +13,8 @@ import {
 interface MockQueryOptions {
   leadUpdateError?: boolean;
   leadUpdateNoRows?: boolean;
+  customerDeleteNoRows?: boolean;
+  duplicateLookupError?: boolean;
   leadRow?: Record<string, unknown> | null;
   existingCustomer?: { id: string; name: string; phone?: string; next_follow_up?: string | null } | null;
   sweep1?: Array<{ id: string; type: string; status: string }>;
@@ -63,6 +65,9 @@ function createSupabaseMock(options: MockQueryOptions = {}) {
     }
 
     if (query.table === 'customers' && query.operation === 'select') {
+      if (query.select === 'id, name, phone' && options.duplicateLookupError) {
+        return { data: null, error: { message: 'phone lookup rejected' } };
+      }
       return { data: options.existingCustomer ?? {
         id: 'customer-existing',
         name: 'Existing Customer',
@@ -83,7 +88,9 @@ function createSupabaseMock(options: MockQueryOptions = {}) {
       const idFilter = query.filters.find((filter) => filter.method === 'eq' && filter.column === 'id');
       if (idFilter?.value) customerDeletes.push(String(idFilter.value));
       events.push('customers.delete');
-      return { data: null, error: null };
+      // A non-admin RLS delete can succeed without removing a row, so the mock can simulate it.
+      if (options.customerDeleteNoRows) return { data: null, error: null };
+      return { data: { id: String(idFilter?.value ?? '') }, error: null };
     }
 
     if (query.table === 'tasks' && query.operation === 'update') {
@@ -506,7 +513,7 @@ describe('unified Lead → Customer conversion pipeline', () => {
     );
     expect(sweeps).toHaveLength(2);
     for (const sweep of sweeps) {
-      expect(sweep.filters).toContain(expect.objectContaining({
+      expect(sweep.filters).toContainEqual(expect.objectContaining({
         method: 'neq',
         column: 'id',
         value: 'handoff-task-1',
@@ -613,19 +620,19 @@ describe('unified Lead → Customer conversion pipeline', () => {
     const openTaskQuery = database.queries.find((query) =>
       query.table === 'tasks' && query.operation === 'select' && query.select === 'due_date',
     );
-    expect(sweep1?.filters).toContain(expect.objectContaining({
+    expect(sweep1?.filters).toContainEqual(expect.objectContaining({
       method: 'eq', column: 'is_deleted', value: false,
     }));
-    expect(sweep2?.filters).toContain(expect.objectContaining({
+    expect(sweep2?.filters).toContainEqual(expect.objectContaining({
       method: 'in', column: 'related_entity_type', value: ['lead', 'leads'],
     }));
-    expect(sweep2?.filters).toContain(expect.objectContaining({
+    expect(sweep2?.filters).toContainEqual(expect.objectContaining({
       method: 'eq', column: 'is_deleted', value: false,
     }));
-    expect(openTaskQuery?.filters).toContain(expect.objectContaining({
+    expect(openTaskQuery?.filters).toContainEqual(expect.objectContaining({
       method: 'in', column: 'related_entity_type', value: ['customer', 'customers'],
     }));
-    expect(openTaskQuery?.filters).toContain(expect.objectContaining({
+    expect(openTaskQuery?.filters).toContainEqual(expect.objectContaining({
       method: 'eq', column: 'is_deleted', value: false,
     }));
   });
@@ -698,7 +705,7 @@ describe('unified Lead → Customer conversion pipeline', () => {
   });
 
   it('orders duplicate phone matches by newest customer first', async () => {
-    const { database } = createSupabaseMock({
+    const mock = createSupabaseMock({
       existingCustomer: {
         id: 'customer-newest',
         name: 'Newest Customer',
@@ -706,11 +713,11 @@ describe('unified Lead → Customer conversion pipeline', () => {
         next_follow_up: null,
       },
     });
-    await findDuplicateCustomerByPhone(database.supabase, '9876543210');
-    const duplicateQuery = database.queries.find((query) =>
+    await findDuplicateCustomerByPhone(mock.supabase, '9876543210');
+    const duplicateQuery = mock.queries.find((query) =>
       query.table === 'customers' && query.operation === 'select' && query.select === 'id, name, phone',
     );
-    expect(duplicateQuery?.filters).toContain(expect.objectContaining({
+    expect(duplicateQuery?.filters).toContainEqual(expect.objectContaining({
       method: 'order',
       column: 'created_at',
       value: { ascending: false },
@@ -739,5 +746,152 @@ describe('unified Lead → Customer conversion pipeline', () => {
       { name: 'erp-webhook', message: 'extension unavailable' },
     ]);
     expect(result.customerId).toBe('customer-1');
+  });
+
+  it('skips task relinking and routing entirely for convert_and_keep (Option A)', async () => {
+    const { deps, database } = makeDeps({
+      sweep1: [{ id: 'keep-task', type: 'Follow-up Call', status: 'Pending' }],
+      sweep2: [{ id: 'keep-task', type: 'Follow-up Call', status: 'Pending' }],
+      openTasks: [{ due_date: '2026-12-10' }],
+    });
+
+    const result = await executeLeadConversion(
+      makeRequest({ conversionOption: 'convert_and_keep' }),
+      deps,
+    );
+
+    expect(
+      database.queries.filter((query) => query.table === 'tasks' && query.operation === 'update'),
+    ).toHaveLength(0);
+    expect(database.taskStatusUpdates).toHaveLength(0);
+    expect(result.taskSummary.relinkedCount).toBe(0);
+    expect(result.taskSummary.autoCompletedCount).toBe(0);
+    expect(result.taskSummary.autoCancelledCount).toBe(0);
+    expect(result.taskSummary.preservedFeedbackCount).toBe(0);
+    expect(result.steps.find((step) => step.stage === 'relink_and_route_tasks')).toMatchObject({
+      status: 'skipped',
+      message: 'Lead remains active (convert_and_keep); existing lead tasks were left on the lead.',
+    });
+    expect(database.events.indexOf('importLeadFiles')).toBeGreaterThan(
+      database.events.indexOf('leads.update'),
+    );
+  });
+
+  it('attaches the orphan customer id when the compensating delete is silently blocked by RLS', async () => {
+    const { deps, database } = makeDeps({
+      leadUpdateNoRows: true,
+      customerDeleteNoRows: true,
+    });
+
+    const error = await executeLeadConversion(makeRequest(), deps).catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain('no matching lead row was updated');
+    expect(message).toContain('did not complete');
+    expect(message).not.toContain('rolled back automatically');
+    expect((error as Error & { customerId?: string }).customerId).toBe('customer-1');
+    expect(database.customerDeletes).toEqual(['customer-1']);
+  });
+
+  it('confirms the rollback when the compensating delete removes the new customer', async () => {
+    const { deps, database } = makeDeps({ leadUpdateNoRows: true });
+
+    const error = await executeLeadConversion(makeRequest(), deps).catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message).toContain('rolled back automatically');
+    expect((error as Error & { customerId?: string }).customerId).toBeUndefined();
+    expect(database.customerDeletes).toEqual(['customer-1']);
+  });
+
+  it('keeps caller-derived lead fields when the database columns are blank', async () => {
+    const { deps } = makeDeps({
+      leadRow: {
+        id: 'lead-1',
+        name: 'Lead Name',
+        phone: '9876543210',
+        address: '',
+        site_location: null,
+        firm_name: '   ',
+        source: '',
+        assigned_to: 'alice@example.com',
+        is_converted: false,
+        converted_to_customer_id: null,
+      },
+    });
+
+    await executeLeadConversion(
+      makeRequest({
+        lead: {
+          id: 'lead-1',
+          name: 'Lead Name',
+          phone: '9876543210',
+          address: 'Plot 5, Sector 82',
+          site_location: 'Sector 82 Mohali',
+          firm_name: 'Maharaja Projects',
+          source: 'Field Visit',
+          assigned_to: 'alice@example.com',
+        },
+      }),
+      deps,
+    );
+
+    const payload = vi.mocked(deps.createCustomer).mock.calls[0][0];
+    expect(payload.address).toBe('Plot 5, Sector 82');
+    expect(payload.company_name).toBe('Maharaja Projects');
+    expect(payload.source).toBe('field_visit');
+  });
+
+  it('carries additional contacts over to the created customer', async () => {
+    const { deps } = makeDeps();
+    const additionalContacts = [{ name: 'Site Contact', phone: '9876543211' }];
+
+    await executeLeadConversion(
+      makeRequest({
+        lead: {
+          id: 'lead-1',
+          name: 'Lead Name',
+          phone: '9876543210',
+          additional_contacts: additionalContacts,
+          assigned_to: 'alice@example.com',
+        },
+      }),
+      deps,
+    );
+
+    const payload = vi.mocked(deps.createCustomer).mock.calls[0][0];
+    expect(payload.additional_contacts).toEqual(additionalContacts);
+  });
+
+  it('normalizes a +91 formatted phone for the live duplicate lookup', async () => {
+    const mock = createSupabaseMock();
+
+    await findDuplicateCustomerByPhone(mock.supabase, '+91 98765 43210');
+
+    const duplicateQuery = mock.queries.find((query) =>
+      query.table === 'customers' && query.operation === 'select' && query.select === 'id, name, phone',
+    );
+    expect(duplicateQuery?.filters).toContainEqual(expect.objectContaining({
+      method: 'ilike', column: 'phone', value: '%9876543210',
+    }));
+  });
+
+  it('skips the duplicate lookup entirely for an invalid short phone', async () => {
+    const mock = createSupabaseMock();
+
+    const match = await findDuplicateCustomerByPhone(mock.supabase, '12345');
+
+    expect(match).toBeNull();
+    expect(mock.queries).toHaveLength(0);
+  });
+
+  it('rethrows a duplicate lookup database error', async () => {
+    const mock = createSupabaseMock({ duplicateLookupError: true });
+
+    await expect(
+      findDuplicateCustomerByPhone(mock.supabase, '9876543210'),
+    ).rejects.toThrow('phone lookup rejected');
   });
 });

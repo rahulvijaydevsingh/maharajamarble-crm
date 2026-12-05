@@ -92,6 +92,7 @@ export function AddToCustomerDialog({
   const [dupChoice, setDupChoice] = useState<DuplicateChoice | null>(null);
   const [dupCheckDone, setDupCheckDone] = useState(false);
   const [dupCheckFailed, setDupCheckFailed] = useState(false);
+  const [dupCheckRetryCount, setDupCheckRetryCount] = useState(0);
   const assigneeTouchedRef = useRef(false);
   const reminderTouchedRef = useRef(false);
   const [copyLeadFiles, setCopyLeadFiles] = useState(true);
@@ -156,7 +157,7 @@ export function AddToCustomerDialog({
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, leadData.id, leadData.phone, checkDuplicate]);
+  }, [open, leadData.id, leadData.phone, checkDuplicate, dupCheckRetryCount]);
 
   useEffect(() => {
     if (!open || assigneeTouchedRef.current) return;
@@ -167,12 +168,12 @@ export function AddToCustomerDialog({
         member.email === leadData.assigned_to,
     );
     setFollowUpAssignedTo(matchedStaff?.name || actorName);
-  }, [open, leadData.assigned_to, activeStaffOptions, actorName]);
+  }, [open, leadData.id, leadData.assigned_to, activeStaffOptions, actorName]);
 
   useEffect(() => {
     if (!open || reminderTouchedRef.current) return;
     setReminderEnabled(defaultRemindersEnabled);
-  }, [open, defaultRemindersEnabled]);
+  }, [open, leadData.id, defaultRemindersEnabled]);
 
   const handleConvert = async () => {
     if (!isActorReady) {
@@ -317,7 +318,30 @@ export function AddToCustomerDialog({
             <p className="text-sm text-muted-foreground">Checking the live customer database for a matching phone number…</p>
           )}
           {dupCheckFailed && (
-            <p className="text-sm text-amber-700">Could not verify duplicates right now. Continuing will create a new customer record.</p>
+            <div className="rounded-lg border border-amber-300 bg-amber-50 p-4">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-amber-900">Couldn't check for duplicates.</p>
+                  <p className="mt-1 text-sm text-amber-800">
+                    Conversion stays blocked until the duplicate check succeeds, so a duplicate customer record cannot be created by accident.
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="mt-3"
+                    onClick={() => {
+                      setDupCheckFailed(false);
+                      setDupCheckDone(false);
+                      setDupCheckRetryCount((count) => count + 1);
+                    }}
+                  >
+                    Retry
+                  </Button>
+                </div>
+              </div>
+            </div>
           )}
           {!isActorReady && (
             <p className="text-sm text-muted-foreground">Loading your staff profile. Conversion will be available when your full name is ready.</p>
@@ -535,7 +559,11 @@ export function AddToCustomerDialog({
 
           <div className="flex items-start gap-2 rounded-lg bg-muted/40 p-3 text-xs text-muted-foreground">
             <CheckCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>Task history is retained and relinked to the customer. Sales tasks are routed using the established Desktop rules; feedback and unknown task types are preserved.</span>
+            <span>
+              {conversionOption === 'convert_and_keep'
+                ? 'Existing lead tasks remain active on this lead.'
+                : 'Existing lead tasks will be relinked to the customer and open sales tasks routed automatically.'}
+            </span>
           </div>
         </div>
 
@@ -546,7 +574,7 @@ export function AddToCustomerDialog({
           <Button
             type="button"
             onClick={() => void handleConvert()}
-            disabled={isConverting || !isActorReady || !dupCheckDone || duplicateNeedsChoice}
+            disabled={isConverting || !isActorReady || !dupCheckDone || dupCheckFailed || duplicateNeedsChoice}
           >
             {isConverting ? 'Converting…' : existingCustomer && dupChoice === 'link_existing' ? 'Link & Convert' : 'Convert to Customer'}
           </Button>
