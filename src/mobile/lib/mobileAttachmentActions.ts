@@ -42,9 +42,9 @@ export function canMarkLeadLost(
   lead: LeadConversionState | null | undefined,
   conversionAction: 'parent' | 'fallback' | 'converted' | 'hidden',
 ): boolean {
-  return Boolean(lead) &&
-    lead?.status !== 'lost' &&
-    lead?.status !== 'pending_lost' &&
+  if (!lead) return false;
+  return lead.status !== 'lost' &&
+    lead.status !== 'pending_lost' &&
     !isLeadConverted(lead) &&
     conversionAction !== 'converted';
 }
