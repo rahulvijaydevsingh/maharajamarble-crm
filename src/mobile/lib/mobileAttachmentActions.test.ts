@@ -144,7 +144,7 @@ describe('upload-time PDF signature verification', () => {
     expect(await hasPdfMagicBytes(new Blob(['plain text']))).toBe(false);
   });
   it('accepts a valid PDF header', async () => {
-    expect(await hasPdfMagicBytes(new Blob(['%PDF-1.7\\nbody']))).toBe(true);
+    expect(await hasPdfMagicBytes(new Blob(['%PDF-1.7\nbody']))).toBe(true);
   });
 });
 

@@ -25,7 +25,7 @@ const MAX_FILE_BYTES = 10 * 1024 * 1024;
 const FILE_ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,.pdf';
 
 function describeFileCount(count: number): string {
-  return count === 1 ? '1 file' : \`\${count} files\`;
+  return count === 1 ? '1 file' : `${count} files`;
 }
 function isPdfFile(file: Pick<File, 'name' | 'type'>): boolean {
   const mime = file.type.trim().toLowerCase().split(';')[0]?.trim() ?? '';
@@ -62,7 +62,7 @@ export function MobileEntityAttachmentUploader({
     }
 
     setUploading(true);
-    setProgressLabel(\`Preparing \${describeFileCount(selectedFiles.length)}…\`);
+    setProgressLabel(`Preparing ${describeFileCount(selectedFiles.length)}…`);
     try {
       const validFiles: File[] = [];
       let skippedCount = 0;
@@ -71,7 +71,7 @@ export function MobileEntityAttachmentUploader({
           skippedCount += 1;
           toast({
             title:'Unsupported file',
-            description:\`\${file.name} is not a supported JPEG, PNG, WebP image, or PDF.\`,
+            description:`${file.name} is not a supported JPEG, PNG, WebP image, or PDF.`,
             variant:'destructive',
           });
           continue;
@@ -105,7 +105,7 @@ export function MobileEntityAttachmentUploader({
           skippedCount += 1;
           toast({
             title:'File too large',
-            description:\`\${file.name} is larger than 10 MB.\`,
+            description:`${file.name} is larger than 10 MB.`,
             variant:'destructive',
           });
           continue;
@@ -127,23 +127,23 @@ export function MobileEntityAttachmentUploader({
       }
 
       if (validFiles.length === 0) return;
-      setProgressLabel(\`Uploading \${describeFileCount(validFiles.length)}…\`);
+      setProgressLabel(`Uploading ${describeFileCount(validFiles.length)}…`);
       const result = await uploadMobileEntityAttachmentFiles({
         entityType, entityId, files:validFiles, uploadedBy,
       });
       if (result.uploaded > 0) {
         onUploaded();
         const detail = [
-          \`\${result.uploaded} uploaded\`,
-          result.failed > 0 ? \`\${result.failed} upload failed\` : '',
-          skippedCount > 0 ? \`\${skippedCount} skipped\` : '',
+          `${result.uploaded} uploaded`,
+          result.failed > 0 ? `${result.failed} upload failed` : '',
+          skippedCount > 0 ? `${skippedCount} skipped` : '',
         ].filter(Boolean);
         toast({title:'Files uploaded',description:detail.join('; ')+'.'});
       } else {
         toast({
           title:'Upload failed',
           description:skippedCount > 0
-            ? \`No files were uploaded; \${skippedCount} file(s) were skipped and the remaining uploads failed.\`
+            ? `No files were uploaded; ${skippedCount} file(s) were skipped and the remaining uploads failed.`
             : 'The files could not be added. Please try again.',
           variant:'destructive',
         });

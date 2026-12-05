@@ -13,7 +13,7 @@ export function sanitizeAttachmentFileName(name: string): string {
 function createUniqueId(): string {
   return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
-    : \`\${Date.now()}-\${Math.random().toString(36).slice(2, 10)}\`;
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 export function buildEntityAttachmentPath(
@@ -21,7 +21,7 @@ export function buildEntityAttachmentPath(
   entityId: string,
   file: Pick<File, 'name'>,
 ): string {
-  return \`\${entityType}/\${entityId}/\${createUniqueId()}-\${sanitizeAttachmentFileName(file.name)}\`;
+  return `${entityType}/${entityId}/${createUniqueId()}-${sanitizeAttachmentFileName(file.name)}`;
 }
 
 function isPdfAttachment(file: Pick<File, 'name' | 'type'>): boolean {
