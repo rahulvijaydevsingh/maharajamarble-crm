@@ -2284,7 +2284,7 @@ export const TaskDetailSheet: React.FC<{
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2 py-1 text-[10px] font-bold text-violet-800">
                             <Briefcase className="h-3 w-3" />
-                            Linked Pro
+                            {person.isPrimary ? 'Primary Pro' : 'Linked Pro'}
                           </span>
                         )}
                       </div>

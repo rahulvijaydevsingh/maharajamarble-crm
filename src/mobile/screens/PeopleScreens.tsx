@@ -91,7 +91,12 @@ import { isEntityTypeMatch } from '@/lib/entityType';
 import { getLeadConversionAction, isLeadConverted } from '@/lib/leadConversionEligibility';
 import type { LeadConversionState } from '@/lib/leadConversionEligibility';
 import { getProfessionalLeadRoleBadges } from '@/lib/professionalLeadAssociations';
-import { canMarkLeadLost } from '@/mobile/lib/mobileAttachmentActions';
+import {
+  canMarkLeadLost,
+  resolveAttachmentPreviewKind,
+  resolveVerifiedPreviewPayload,
+  type AttachmentPreviewKind,
+} from '@/mobile/lib/mobileAttachmentActions';
 import { fetchAndResolveProfessionalForLead, isProfessionalDesignation, resolveProfessionalForProfessionalLead } from '@/lib/professionalResolver';
 import { extractReferredBy } from '@/lib/referredBy';
 
@@ -170,6 +175,7 @@ interface FormErrors {
 interface ActiveAttachmentPreview {
   fileName: string;
   mimeType: string | null;
+  kind: AttachmentPreviewKind;
   blobUrl: string | null;
   blob: Blob | null;
   loading: boolean;
@@ -649,7 +655,21 @@ export const EntityProfilePage: React.FC<{
   const [downloadingEntityFileId, setDownloadingEntityFileId] = useState<string | null>(null);
   const [deletingEntityFileId, setDeletingEntityFileId] = useState<string | null>(null);
   const previewRequestIdRef = useRef(0);
-  const previewBlobUrlRef = useRef<string | null>(null);
+  /** The file awaiting an explicit in-app delete confirmation. */
+  const [pendingDeleteFile, setPendingDeleteFile] = useState<EntityAttachmentRow | null>(null);
+
+  const handleCloseAttachmentPreview = useCallback(() => {
+    previewRequestIdRef.current += 1;
+    setAttachmentPreview(null);
+  }, []);
+
+  // Unmounting the profile invalidates every in-flight preview request, so a
+  // late blob response never opens a sheet over an unmounted screen.
+  useEffect(() => {
+    return () => {
+      previewRequestIdRef.current += 1;
+    };
+  }, []);
   /** The lead lifecycle sheets — both are mounted for a lead profile. */
   const [markLostOpen, setMarkLostOpen] = useState(false);
   const [convertOpen, setConvertOpen] = useState(false);
@@ -666,7 +686,10 @@ export const EntityProfilePage: React.FC<{
 
   useEffect(() => {
     setActiveTab(initialTab);
-  }, [initialTab, entityType, entityId]);
+    // Switching records closes any open preview and clears a pending delete.
+    handleCloseAttachmentPreview();
+    setPendingDeleteFile(null);
+  }, [initialTab, entityType, entityId, handleCloseAttachmentPreview]);
 
   // A task deep link presents its sheet over the Tasks tab. Removing the query
   // leaves this tab selected so close and browser Back return to the same view.
@@ -742,7 +765,6 @@ export const EntityProfilePage: React.FC<{
     const activeUrl = attachmentPreview?.blobUrl ?? null;
     return () => {
       if (activeUrl) URL.revokeObjectURL(activeUrl);
-      if (previewBlobUrlRef.current === activeUrl) previewBlobUrlRef.current = null;
     };
   }, [attachmentPreview?.blobUrl]);
 
@@ -1033,46 +1055,41 @@ export const EntityProfilePage: React.FC<{
   };
 
   const triggerBlobDownload = useCallback((blob: Blob, fileName: string) => {
-    const objectUrl = URL.createObjectURL(blob);
+    // Downloaded bytes are always re-wrapped as a generic binary payload so a
+    // mobile WebView never renders a downloaded HTML file as an active page.
+    const safeBlob = new Blob([blob], { type: 'application/octet-stream' });
+    const objectUrl = URL.createObjectURL(safeBlob);
+    // The object URL is tracked so it is revoked on unmount, not 1.5s later.
+    downloadUrlsRef.current.push(objectUrl);
     const link = document.createElement('a');
     link.href = objectUrl;
     link.download = fileName;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    window.setTimeout(() => {
+      URL.revokeObjectURL(objectUrl);
+      downloadUrlsRef.current = downloadUrlsRef.current.filter((item) => item !== objectUrl);
+    }, 60_000);
   }, []);
 
-  const handleCloseAttachmentPreview = useCallback(() => {
-    previewRequestIdRef.current += 1;
-    setAttachmentPreview(null);
-  }, []);
-
-  const showAttachmentPreview = useCallback((
+  const showAttachmentPreview = useCallback(async (
     fileName: string,
     mimeType: string | null,
     blob: Blob,
     requestId: number,
   ) => {
+    // The stored bytes are verified before they are ever rendered: the MIME
+    // type must be allowlisted and a PDF must carry a strict "%PDF-" header.
+    const verified = await resolveVerifiedPreviewPayload(fileName, mimeType, blob);
     if (previewRequestIdRef.current !== requestId) return;
-    const declaredMimeType = mimeType?.trim() || null;
-    const resolvedMimeType =
-      declaredMimeType && declaredMimeType !== 'application/octet-stream'
-        ? declaredMimeType
-        : blob.type && blob.type !== 'application/octet-stream'
-          ? blob.type
-          : declaredMimeType ?? blob.type ?? null;
-    const previewBlob =
-      resolvedMimeType && blob.type !== resolvedMimeType
-        ? new Blob([blob], { type: resolvedMimeType })
-        : blob;
-    const blobUrl = URL.createObjectURL(previewBlob);
-    previewBlobUrlRef.current = blobUrl;
+    const blobUrl = URL.createObjectURL(verified.blob);
     setAttachmentPreview({
       fileName,
-      mimeType: resolvedMimeType,
+      mimeType: verified.mimeType,
+      kind: verified.kind,
       blobUrl,
-      blob: previewBlob,
+      blob: verified.blob,
       loading: false,
       error: null,
       requestId,
@@ -1085,6 +1102,7 @@ export const EntityProfilePage: React.FC<{
     setAttachmentPreview({
       fileName: file.file_name,
       mimeType: file.mime_type,
+      kind: resolveAttachmentPreviewKind(file.mime_type, file.file_name),
       blobUrl: null,
       blob: null,
       loading: Boolean(file.file_path),
@@ -1095,7 +1113,7 @@ export const EntityProfilePage: React.FC<{
 
     try {
       const blob = await downloadFileBlob(file.file_path);
-      showAttachmentPreview(file.file_name, file.mime_type, blob, requestId);
+      await showAttachmentPreview(file.file_name, file.mime_type, blob, requestId);
     } catch {
       if (previewRequestIdRef.current !== requestId) return;
       setAttachmentPreview((current) => current?.requestId === requestId
@@ -1105,14 +1123,19 @@ export const EntityProfilePage: React.FC<{
   }, [downloadFileBlob, showAttachmentPreview]);
 
   const handleDownloadEntityFile = useCallback(async (file: EntityAttachmentRow) => {
-    if (!file.file_path || downloadingEntityFileId) {
-      if (!file.file_path) {
-        toast({
-          title: 'Download failed',
-          description: 'This file is not stored in the CRM.',
-          variant: 'destructive',
-        });
-      }
+    if (!file.file_path) {
+      toast({
+        title: 'Download failed',
+        description: 'This file is not stored in the CRM.',
+        variant: 'destructive',
+      });
+      return;
+    }
+    if (downloadingEntityFileId) {
+      toast({
+        title: 'Download in progress',
+        description: 'Please wait for the current download to finish.',
+      });
       return;
     }
     setDownloadingEntityFileId(file.id);
@@ -1133,34 +1156,39 @@ export const EntityProfilePage: React.FC<{
 
   const canDeleteEntityFiles = checkIsAdmin();
 
-  const handleDeleteEntityFile = useCallback(async (file: EntityAttachmentRow) => {
+  const handleDeleteEntityFile = useCallback((file: EntityAttachmentRow) => {
     if (!canDeleteEntityFiles || deletingEntityFileId) return;
-    const confirmed = window.confirm(
-      `Delete "${file.file_name}" permanently? This cannot be undone.`,
-    );
-    if (!confirmed) return;
+    setPendingDeleteFile(file);
+  }, [canDeleteEntityFiles, deletingEntityFileId]);
 
-    setDeletingEntityFileId(file.id);
+  const confirmDeleteEntityFile = useCallback(async () => {
+    const target = pendingDeleteFile;
+    if (!target || deletingEntityFileId) return;
+
+    setDeletingEntityFileId(target.id);
     try {
-      await removeAttachment(file.id);
-      await refetchEntityFiles();
-    } catch {
-      toast({
-        title: 'Delete failed',
-        description: 'This attachment could not be deleted. Please try again.',
-        variant: 'destructive',
-      });
+      // removeAttachment already reports the success or failure to the user.
+      const deleted = await removeAttachment(target.id);
+      if (deleted) {
+        setPendingDeleteFile(null);
+        await refetchEntityFiles();
+      }
     } finally {
       setDeletingEntityFileId(null);
     }
-  }, [canDeleteEntityFiles, deletingEntityFileId, refetchEntityFiles, removeAttachment, toast]);
+  }, [deletingEntityFileId, pendingDeleteFile, refetchEntityFiles, removeAttachment]);
 
-  const handleOpenVaultFile = useCallback(async (attachmentId: string, fileName: string) => {
+  const handleOpenVaultFile = useCallback(async (
+    attachmentId: string,
+    fileName: string,
+    mimeType: string | null,
+  ) => {
     const requestId = ++previewRequestIdRef.current;
     setFileError(null);
     setAttachmentPreview({
       fileName,
-      mimeType: null,
+      mimeType,
+      kind: resolveAttachmentPreviewKind(mimeType, fileName),
       blobUrl: null,
       blob: null,
       loading: true,
@@ -1169,7 +1197,7 @@ export const EntityProfilePage: React.FC<{
     });
     try {
       const blob = await downloadVaultFile(attachmentId);
-      showAttachmentPreview(fileName, blob.type || null, blob, requestId);
+      await showAttachmentPreview(fileName, mimeType ?? blob.type ?? null, blob, requestId);
     } catch {
       if (previewRequestIdRef.current !== requestId) return;
       setAttachmentPreview((current) => current?.requestId === requestId
@@ -1946,7 +1974,7 @@ export const EntityProfilePage: React.FC<{
                               <button
                                 type="button"
                                 onClick={() => {
-                                  void handleDeleteEntityFile(file);
+                                  handleDeleteEntityFile(file);
                                 }}
                                 disabled={deletingEntityFileId === file.id}
                                 aria-label={'Delete ' + file.file_name}
@@ -2024,7 +2052,7 @@ export const EntityProfilePage: React.FC<{
                               <button
                                 type="button"
                                 onClick={() => {
-                                  void handleOpenVaultFile(file.id, file.file_name);
+                                  void handleOpenVaultFile(file.id, file.file_name, file.mime_type ?? null);
                                 }}
                                 aria-label={'View ' + file.file_name}
                                 className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[10px] bg-[#EEF2F6] text-[#1A1A2E]"
@@ -2061,6 +2089,7 @@ export const EntityProfilePage: React.FC<{
         blobUrl={attachmentPreview?.blobUrl ?? null}
         loading={attachmentPreview?.loading ?? false}
         error={attachmentPreview?.error ?? null}
+        previewKind={attachmentPreview?.kind}
         onDownload={() => {
           if (attachmentPreview?.blob) {
             triggerBlobDownload(attachmentPreview.blob, attachmentPreview.fileName);
@@ -2068,6 +2097,48 @@ export const EntityProfilePage: React.FC<{
         }}
         onClose={handleCloseAttachmentPreview}
       />
+
+      {/* The delete confirmation lives inside the app: a native confirm() can
+          neither be styled nor focused reliably on a mobile WebView. */}
+      {pendingDeleteFile ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mobile-delete-file-title"
+        >
+          <div className="w-full max-w-sm rounded-[16px] bg-[#1A1A2E] p-4 text-white">
+            <h2 id="mobile-delete-file-title" className="break-words text-sm font-bold leading-snug">
+              Delete {pendingDeleteFile.file_name} permanently?
+            </h2>
+            <p className="mt-2 text-xs text-white/70">This cannot be undone.</p>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteFile(null)}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-[12px] border border-white/25 bg-white/10 px-3 text-sm font-semibold text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void confirmDeleteEntityFile();
+                }}
+                disabled={deletingEntityFileId === pendingDeleteFile.id}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-[12px] bg-red-600 px-3 text-sm font-bold text-white disabled:opacity-60"
+              >
+                {deletingEntityFileId === pendingDeleteFile.id ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Trash2 className="h-4 w-4" />
+                )}
+                <span>Delete</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* The lead lifecycle sheets — both are mounted for a lead profile so
           the actions above are never a dead end. */}

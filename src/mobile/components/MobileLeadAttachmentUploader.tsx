@@ -4,11 +4,15 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { compressImageFile } from '@/lib/imageCompression';
 import { uploadLeadAttachmentFiles } from '@/mobile/lib/leadAttachments';
-import { isSupportedMobileLeadAttachment } from '@/mobile/lib/mobileAttachmentActions';
+import {
+  canAttemptMobileLeadAttachment,
+  isConvertibleMobileLeadImage,
+  isSupportedMobileLeadAttachment,
+} from '@/mobile/lib/mobileAttachmentActions';
 import { resolveSafeStaffName } from '@/mobile/lib/staffAttribution';
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const FILE_ACCEPT = 'image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf';
+const FILE_ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,application/pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,.pdf';
 
 interface MobileLeadAttachmentUploaderProps {
   leadId: string;
@@ -51,7 +55,7 @@ export function MobileLeadAttachmentUploader({
         return;
       }
 
-      const unsupported = selectedFiles.find((file) => !isSupportedMobileLeadAttachment(file));
+      const unsupported = selectedFiles.find((file) => !canAttemptMobileLeadAttachment(file));
       if (unsupported) {
         toast({
           title: 'Unsupported file',
@@ -66,7 +70,18 @@ export function MobileLeadAttachmentUploader({
       try {
         const filesToUpload: File[] = [];
         for (const file of selectedFiles) {
-          const prepared = file.type.startsWith('image/') ? await compressImageFile(file) : file;
+          const shouldCompress =
+            file.type.startsWith('image/') || isConvertibleMobileLeadImage(file);
+          const prepared = shouldCompress ? await compressImageFile(file) : file;
+          if (!isSupportedMobileLeadAttachment(prepared)) {
+            toast({
+              title: 'Unsupported photo format',
+              description:
+                'This HEIC photo could not be converted on your device. Please save it as JPG or PNG and try again.',
+              variant: 'destructive',
+            });
+            continue;
+          }
           if (prepared.size > MAX_FILE_BYTES) {
             toast({
               title: 'File too large',
@@ -150,7 +165,7 @@ export function MobileLeadAttachmentUploader({
         </button>
       </div>
       <p className="text-xs text-[#47464C]">
-        {uploading ? progressLabel : 'Photos (JPG, PNG, WebP) and PDFs up to 10 MB — automatically encrypted if converted to a customer.'}
+        {uploading ? progressLabel : 'Photos (JPG, PNG, WebP, HEIC) and PDFs up to 10 MB — automatically encrypted if converted to a customer.'}
       </p>
     </section>
   );

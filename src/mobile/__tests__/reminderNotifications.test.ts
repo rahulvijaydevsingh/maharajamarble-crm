@@ -216,6 +216,32 @@ describe('reminder target resolution', () => {
     }
   });
 
+  it('resolves task reminders with a plural or mixed-case entity type identically to "task"', () => {
+    const cases = [
+      { variant: 'tasks', entityId: 't1' },
+      { variant: 'Task', entityId: 't1' },
+    ];
+
+    const expected = resolveReminderTarget(
+      reminder({ entity_type: 'task', entity_id: 't1' }),
+      lookups,
+    );
+
+    for (const item of cases) {
+      const resolved = resolveReminderTarget(
+        reminder({
+          entity_type: item.variant as Reminder['entity_type'],
+          entity_id: item.entityId,
+        }),
+        lookups,
+      );
+      expect(resolved.route).toEqual({ name: 'work', taskId: 't1' });
+      expect(resolved.taskId).toBe('t1');
+      expect(resolved.route).toEqual(expected.route);
+      expect(resolved.taskId).toEqual(expected.taskId);
+    }
+  });
+
   it('falls back to the Work list when the linked task is unavailable', () => {
     expect(
       resolveReminderTarget(reminder({ entity_type: 'task', entity_id: 'missing-task' }), lookups)

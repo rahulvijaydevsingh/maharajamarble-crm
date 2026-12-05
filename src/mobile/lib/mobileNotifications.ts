@@ -196,7 +196,10 @@ export function resolveReminderTarget(
   const direct = findDirectEntity(reminder.entity_type, reminder.entity_id, lookups, index);
   if (direct) return direct;
 
-  if (reminder.entity_type !== 'task') {
+  // Legacy rows store the plural entity type, and some rows store the type
+  // with a different case — both must route to the task exactly like 'task'.
+  const normalizedEntityType = reminder.entity_type?.trim().toLowerCase() ?? '';
+  if (normalizedEntityType !== 'task' && normalizedEntityType !== 'tasks') {
     return {
       entityName: reminder.description?.trim() || reminder.title,
       entityRole: 'Follow-up',

@@ -144,10 +144,10 @@ export function useEntityAttachments(
   );
 
   const removeAttachment = useCallback(
-    async (attachmentId: string) => {
+    async (attachmentId: string): Promise<boolean> => {
       try {
         const attachment = rows.find((row) => row.id === attachmentId);
-        if (!attachment) return;
+        if (!attachment) return false;
 
         if (attachment.file_path) {
           const { error: storageError } = await supabase.storage.from(BUCKET).remove([attachment.file_path]);
@@ -158,9 +158,11 @@ export function useEntityAttachments(
         if (error) throw error;
         setRows((prev) => prev.filter((r) => r.id !== attachmentId));
         toast({ title: "Attachment deleted" });
+        return true;
       } catch (e: any) {
         console.error("Remove attachment failed:", e);
         toast({ title: "Delete failed", description: e.message, variant: "destructive" });
+        return false;
       }
     },
     [rows, toast]
