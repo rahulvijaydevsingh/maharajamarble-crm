@@ -12,8 +12,12 @@ export { ATTACHMENT_BUCKET, sanitizeAttachmentFileName };
 export const LEAD_ATTACHMENT_PREFIX = 'lead';
 export type LeadAttachmentUploadResult = MobileEntityAttachmentUploadResult;
 
-export function buildAttachmentPath(entityType:string,entityId:string,file:File):string {
-  return buildEntityAttachmentPath(entityType as MobileUploadEntityType,entityId,file);
+export function buildAttachmentPath(
+  entityType: MobileUploadEntityType,
+  entityId: string,
+  file: File,
+): string {
+  return buildEntityAttachmentPath(entityType, entityId, file);
 }
 
 /** Never throws; older callers may omit uploadedBy and the helper resolves the signed-in full name. */
