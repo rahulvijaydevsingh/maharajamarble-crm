@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 
@@ -50,12 +50,23 @@ export function useEntityAttachments(
   const [rows, setRows] = useState<EntityAttachmentRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  /**
+   * Identifies the newest attachment request.
+   *
+   * A slow response that belongs to a record the user has already left must
+   * never overwrite the files of the record that is open now, so every
+   * request carries its own id and only the newest one may write to state.
+   */
+  const requestIdRef = useRef(0);
 
   const fetchAttachments = useCallback(async () => {
     if (!entityId) {
+      requestIdRef.current += 1;
       setRows([]);
       return;
     }
+    requestIdRef.current += 1;
+    const requestId = requestIdRef.current;
     setLoading(true);
     try {
       const { data, error } = await supabase
@@ -65,19 +76,25 @@ export function useEntityAttachments(
         .eq("entity_id", entityId)
         .order("created_at", { ascending: false });
 
+      if (requestIdRef.current !== requestId) return;
       if (error) throw error;
       setRows((data || []) as unknown as EntityAttachmentRow[]);
     } catch (e: any) {
+      if (requestIdRef.current !== requestId) return;
       console.error("Failed to fetch attachments:", e);
       toast({ title: "Failed to load attachments", description: e.message, variant: "destructive" });
     } finally {
-      setLoading(false);
+      if (requestIdRef.current === requestId) setLoading(false);
     }
   }, [entityId, entityType, toast]);
 
   useEffect(() => {
+    // Switching records invalidates every in-flight request and empties the
+    // list, so the previous record's files can never bleed into the new one.
+    requestIdRef.current += 1;
+    setRows([]);
     if (options.skipFetch) return;
-    fetchAttachments();
+    void fetchAttachments();
   }, [fetchAttachments, options.skipFetch]);
 
   const getSignedUrl = useCallback(async (filePath: string | null | undefined) => {

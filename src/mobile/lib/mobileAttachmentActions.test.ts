@@ -6,8 +6,10 @@ import {
   canMarkLeadLost,
   hasPdfMagicBytes,
   isConvertibleMobileLeadImage,
+  isPdfAttachment,
   isSupportedMobileLeadAttachment,
   resolveAttachmentPreviewKind,
+  resolveCanonicalUploadMimeType,
   resolveSafePreviewMimeType,
   resolveVerifiedPreviewPayload,
 } from '@/mobile/lib/mobileAttachmentActions';
@@ -153,6 +155,39 @@ describe('shared mobile entity picker gate', () => {
     const pdf = { name:'document.pdf',type:'application/pdf' };
     expect(canAttemptMobileEntityAttachment(pdf)).toBe(true);
     expect(canAttemptMobileLeadAttachment(pdf)).toBe(true);
+  });
+});
+
+describe('resolveCanonicalUploadMimeType', () => {
+  it('normalizes the Android image/jpg MIME type', () => {
+    expect(resolveCanonicalUploadMimeType({ name: 'IMG_001.jpg', type: 'image/jpg' })).toBe('image/jpeg');
+  });
+
+  it('infers the MIME type from the extension when the browser reports none', () => {
+    expect(resolveCanonicalUploadMimeType({ name: 'statement.pdf', type: '' })).toBe('application/pdf');
+    expect(resolveCanonicalUploadMimeType({ name: 'photo.jpg', type: '' })).toBe('image/jpeg');
+  });
+
+  it('infers the MIME type from the extension for a generic binary type', () => {
+    expect(resolveCanonicalUploadMimeType({ name: 'photo.webp', type: 'application/octet-stream' })).toBe('image/webp');
+  });
+
+  it('rejects every type that is not on the upload allowlist', () => {
+    expect(resolveCanonicalUploadMimeType({ name: 'diagram.svg', type: 'image/svg+xml' })).toBeNull();
+    expect(resolveCanonicalUploadMimeType({ name: 'page.html', type: 'text/html' })).toBeNull();
+    expect(resolveCanonicalUploadMimeType({ name: 'notes.txt', type: '' })).toBeNull();
+  });
+});
+
+describe('isPdfAttachment', () => {
+  it('detects a PDF by MIME type and by extension', () => {
+    expect(isPdfAttachment({ name: 'document.bin', type: 'application/pdf' })).toBe(true);
+    expect(isPdfAttachment({ name: 'STATEMENT.PDF', type: '' })).toBe(true);
+  });
+
+  it('does not treat an image as a PDF', () => {
+    expect(isPdfAttachment({ name: 'photo.jpg', type: 'image/jpeg' })).toBe(false);
+    expect(isPdfAttachment({ name: 'photo.png', type: '' })).toBe(false);
   });
 });
 

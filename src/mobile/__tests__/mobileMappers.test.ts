@@ -362,4 +362,24 @@ describe('leads.referred_by JSONB', () => {
   it('never returns an object without an id or a name', () => {
     expect(parseReferredBy({ firmName: 'Riya & Co' })).toBeNull();
   });
+
+  it('keeps a referral that only carries a phone number', () => {
+    // The desktop writes the referring professional's number on rows where no
+    // professional record exists yet. Dropping it lost the referral source.
+    expect(parseReferredBy({ phone: '8146428915' })).toEqual({
+      id: '',
+      name: '',
+      firmName: null,
+      type: null,
+      phone: '8146428915',
+      email: null,
+    });
+  });
+
+  it('keeps a phone-only referral on the lead view model', () => {
+    const lead = toMobileLead(liveLead({ referred_by: { phone: '8146428915' } }));
+    expect(lead.referred_by).toEqual(
+      expect.objectContaining({ phone: '8146428915' }),
+    );
+  });
 });
