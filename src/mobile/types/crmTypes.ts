@@ -24,7 +24,7 @@ export type WorkFilter = 'today' | 'overdue' | 'upcoming' | 'completed' | 'cance
 
 export type PeopleFilter = 'recent' | 'leads' | 'customers' | 'professionals';
 
-export type EntityProfileTab = 'overview' | 'tasks' | 'notes' | 'files';
+export type EntityProfileTab = 'overview' | 'leads' | 'tasks' | 'notes' | 'files';
 
 /**
  * A professional captured on `leads.referred_by` (JSONB).
@@ -177,6 +177,8 @@ export interface Professional {
   plus_code?: string | null;
   preferred_materials: string[];
   professional_status: string;
+  /** Source lead when this professional was created from a lead. */
+  added_via_lead_id?: string | null;
   assigned_to: string;
   created_by: string;
   updated_by: string;

@@ -533,6 +533,8 @@ export function toMobileProfessional(professional: LiveProfessional): Profession
     plus_code: professional.site_plus_code ?? null,
     preferred_materials: [],
     professional_status: professional.status ?? 'active',
+    added_via_lead_id:
+      (professional as unknown as { added_via_lead_id?: string | null }).added_via_lead_id ?? null,
     assigned_to: professional.assigned_to ?? '',
     created_by: professional.created_by ?? '',
     updated_by: professional.updated_by ?? professional.created_by ?? '',

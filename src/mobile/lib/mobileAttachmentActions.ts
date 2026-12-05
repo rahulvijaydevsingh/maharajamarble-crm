@@ -188,11 +188,14 @@ export function isConvertibleMobileLeadImage(
 }
 
 /** Pre-compression picker gate: allows final supported formats plus convertible HEIC/HEIF photos. */
-export function canAttemptMobileLeadAttachment(
+export function canAttemptMobileEntityAttachment(
   file: Pick<File, 'name' | 'type'>,
 ): boolean {
   return isSupportedMobileLeadAttachment(file) || isConvertibleMobileLeadImage(file);
 }
+
+/** Backwards-compatible name used by older lead-only call sites. */
+export const canAttemptMobileLeadAttachment = canAttemptMobileEntityAttachment;
 
 export function canMarkLeadLost(
   lead: LeadConversionState | null | undefined,
