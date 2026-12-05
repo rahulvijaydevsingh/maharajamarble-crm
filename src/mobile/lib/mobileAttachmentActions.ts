@@ -34,7 +34,8 @@ export function isSupportedMobileLeadAttachment(
   const mimeType = file.type.trim().toLowerCase();
 
   if (BLOCKED_DOCUMENT_EXTENSIONS.has(extension)) return false;
-  return ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType) ||
+  if (ALLOWED_ATTACHMENT_MIME_TYPES.has(mimeType)) return true;
+  return (!mimeType || mimeType === 'application/octet-stream') &&
     ALLOWED_ATTACHMENT_EXTENSIONS.has(extension);
 }
 
