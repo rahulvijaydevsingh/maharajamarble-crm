@@ -1178,6 +1178,19 @@ export const EntityProfilePage: React.FC<{
     }
   }, [deletingEntityFileId, pendingDeleteFile, refetchEntityFiles, removeAttachment]);
 
+  // The delete confirmation can be dismissed with Escape, but not while a
+  // delete request is already running.
+  useEffect(() => {
+    if (!pendingDeleteFile || deletingEntityFileId) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setPendingDeleteFile(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [deletingEntityFileId, pendingDeleteFile]);
+
   const handleOpenVaultFile = useCallback(async (
     attachmentId: string,
     fileName: string,

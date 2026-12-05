@@ -169,7 +169,7 @@ export function MobileAttachmentPreviewModal({
         <main className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[#0F172A] p-3">
           <img src={blobUrl} alt={fileName} className="max-h-full max-w-full rounded-lg object-contain" />
         </main>
-      ) : activePreviewKind === 'pdf' ? (
+      ) : activePreviewKind === 'pdf' && isVerifiedPdf ? (
         <>
           <main className="flex min-h-0 flex-1 flex-col overflow-auto p-3">
             <iframe
