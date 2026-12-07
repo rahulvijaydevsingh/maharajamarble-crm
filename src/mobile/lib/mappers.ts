@@ -144,7 +144,11 @@ export function parseReferredBy(
     const record = value as Record<string, unknown>;
     const id = typeof record.id === 'string' ? record.id : '';
     const name = typeof record.name === 'string' ? record.name : '';
-    if (!id && !name) return null;
+    const phone = typeof record.phone === 'string' ? record.phone : null;
+    // A referral that only carries a phone number is still a referral: the
+    // desktop writes the referring professional's number on rows where no
+    // professional record exists yet. Dropping it lost the referral source.
+    if (!id && !name && !phone) return null;
     return {
       id,
       name,
@@ -155,7 +159,7 @@ export function parseReferredBy(
             ? record.firm_name
             : null,
       type: typeof record.type === 'string' ? record.type : null,
-      phone: typeof record.phone === 'string' ? record.phone : null,
+      phone,
       email: typeof record.email === 'string' ? record.email : null,
     };
   }
@@ -533,6 +537,7 @@ export function toMobileProfessional(professional: LiveProfessional): Profession
     plus_code: professional.site_plus_code ?? null,
     preferred_materials: [],
     professional_status: professional.status ?? 'active',
+    added_via_lead_id: professional.added_via_lead_id ?? null,
     assigned_to: professional.assigned_to ?? '',
     created_by: professional.created_by ?? '',
     updated_by: professional.updated_by ?? professional.created_by ?? '',

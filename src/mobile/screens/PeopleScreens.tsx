@@ -80,7 +80,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 
 import { SecureAttachmentUploader } from '@/components/customers/SecureAttachmentUploader';
 import { EntityProfileTaskCard } from '@/mobile/components/EntityProfileTaskCard';
-import { MobileLeadAttachmentUploader } from '@/mobile/components/MobileLeadAttachmentUploader';
+import { MobileEntityAttachmentUploader } from '@/mobile/components/MobileEntityAttachmentUploader';
 import { MobileAttachmentPreviewModal } from '@/mobile/components/MobileAttachmentPreviewModal';
 import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
 import { resolveEntityProfileTab } from '@/mobile/lib/entityProfileTaskRouting';
@@ -90,7 +90,10 @@ import { normalizePhone10 } from '@/lib/phone';
 import { isEntityTypeMatch } from '@/lib/entityType';
 import { getLeadConversionAction, isLeadConverted } from '@/lib/leadConversionEligibility';
 import type { LeadConversionState } from '@/lib/leadConversionEligibility';
-import { getProfessionalLeadRoleBadges } from '@/lib/professionalLeadAssociations';
+import {
+  mergeProfessionalLeadSources,
+  resolveProfessionalLinkedLeads,
+} from '@/mobile/lib/professionalLinkedLeads';
 import {
   canMarkLeadLost,
   resolveAttachmentPreviewKind,
@@ -98,7 +101,6 @@ import {
   type AttachmentPreviewKind,
 } from '@/mobile/lib/mobileAttachmentActions';
 import { fetchAndResolveProfessionalForLead, isProfessionalDesignation, resolveProfessionalForProfessionalLead } from '@/lib/professionalResolver';
-import { extractReferredBy } from '@/lib/referredBy';
 
 import { EntityBadge, StatusBadge, SubHeader } from '@/mobile/shell/MobileShell';
 import { ConvertToCustomerSheet, MarkLostSheet } from '@/mobile/screens/LeadScreens';
@@ -129,6 +131,7 @@ import type {
   CrmTask,
   EntityKind,
   EntityProfileTab,
+  Lead,
   MobileCallTarget,
   MobileRoute,
   PeopleFilter,
@@ -646,7 +649,17 @@ export const EntityProfilePage: React.FC<{
   const { isAdmin: checkIsAdmin } = useAuth();
   const { isOnline, enqueue } = useWeakSignalOutbox();
   const { toast } = useToast();
-  const [activeTab, setActiveTab] = useState<EntityProfileTab>(initialTab);
+  /**
+   * The Leads tab only exists on a professional profile.
+   *
+   * A deep link that asks for it on a lead or a customer is clamped to the
+   * overview, so the profile never opens on a tab the record does not have.
+   */
+  const safeInitialTab: EntityProfileTab =
+    initialTab === 'leads' && entityType !== 'professional' ? 'overview' : initialTab;
+  const [activeTab, setActiveTab] = useState<EntityProfileTab>(safeInitialTab);
+  /** The scrollable tab row, used to keep the active tab in view. */
+  const tabListRef = useRef<HTMLDivElement>(null);
   const [noteText, setNoteText] = useState('');
   const [noteError, setNoteError] = useState<string | null>(null);
   const [savingNote, setSavingNote] = useState(false);
@@ -683,13 +696,38 @@ export const EntityProfilePage: React.FC<{
     }>
   >([]);
   const [primaryProfessionalId, setPrimaryProfessionalId] = useState<string | null>(null);
+  /**
+   * The leads of this professional that the mobile lead list never loads.
+   *
+   * `useLeads()` only returns the active leads, so a converted or a lost
+   * lead disappeared from the professional's project history. The desktop
+   * keeps those rows, so they are read directly here.
+   */
+  const [supplementaryLinkedLeads, setSupplementaryLinkedLeads] = useState<Lead[]>([]);
+  /** Set when the junction rows could not be read, so the screen can say so. */
+  const [professionalLeadLinksError, setProfessionalLeadLinksError] = useState<string | null>(null);
 
   useEffect(() => {
-    setActiveTab(initialTab);
+    setActiveTab(safeInitialTab);
     // Switching records closes any open preview and clears a pending delete.
     handleCloseAttachmentPreview();
     setPendingDeleteFile(null);
-  }, [initialTab, entityType, entityId, handleCloseAttachmentPreview]);
+  }, [safeInitialTab, entityType, entityId, handleCloseAttachmentPreview]);
+
+  // The five tab row scrolls horizontally, so the active tab is scrolled back
+  // into view. Only the horizontal offset is touched: the page never jumps.
+  useEffect(() => {
+    const container = tabListRef.current;
+    const button = document.getElementById(`entity-profile-tab-${activeTab}`);
+    if (!container || !button) return;
+    const containerRect = container.getBoundingClientRect();
+    const buttonRect = button.getBoundingClientRect();
+    if (buttonRect.left < containerRect.left) {
+      container.scrollLeft -= containerRect.left - buttonRect.left;
+    } else if (buttonRect.right > containerRect.right) {
+      container.scrollLeft += buttonRect.right - containerRect.right;
+    }
+  }, [activeTab]);
 
   // A task deep link presents its sheet over the Tasks tab. Removing the query
   // leaves this tab selected so close and browser Back return to the same view.
@@ -770,11 +808,87 @@ export const EntityProfilePage: React.FC<{
 
   /* --- the record ------------------------------------------------------ */
 
+  /**
+   * A lost or a converted lead is filtered out of `useLeads()`, so opening it
+   * straight from a professional's Leads tab used to end on "Record Not Found".
+   * The row is read directly instead, and only when the list does not hold it.
+   */
+  const [directLead, setDirectLead] = useState<Lead | null>(null);
+  const [directLeadLoading, setDirectLeadLoading] = useState(false);
+  /** The lead id that was already read directly, so it is never read twice. */
+  const directLeadRequestRef = useRef<string | null>(null);
+  const hasActiveLead = entityType === 'lead' && leads.some((item) => item.id === entityId);
+
+  // Switching record clears the row that belongs to the previous one and
+  // releases its loading state, so a cancelled read never leaves the profile
+  // stuck on "Loading record…".
+  useEffect(() => {
+    setDirectLead(null);
+    setDirectLeadLoading(false);
+  }, [entityType, entityId]);
+
+  useEffect(() => {
+    if (entityType !== 'lead' || !entityId) {
+      directLeadRequestRef.current = null;
+      setDirectLead(null);
+      setDirectLeadLoading(false);
+      return undefined;
+    }
+    // The main list decides whether a direct read is needed at all, so the
+    // read waits for it instead of racing it.
+    if (leadsLoading) return undefined;
+    if (hasActiveLead) {
+      directLeadRequestRef.current = null;
+      setDirectLead(null);
+      setDirectLeadLoading(false);
+      return undefined;
+    }
+    if (directLeadRequestRef.current === entityId) return undefined;
+    directLeadRequestRef.current = entityId;
+
+    let cancelled = false;
+    let settled = false;
+    setDirectLeadLoading(true);
+    void (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('leads')
+          .select('*')
+          .eq('id', entityId)
+          .is('deleted_at', null)
+          .neq('status', 'deleted')
+          .maybeSingle();
+        if (cancelled) return;
+        if (error) {
+          console.error('[mobile lead profile] failed to load the lead', error);
+          return;
+        }
+        setDirectLead(data ? toMobileLead(data) : null);
+      } catch (error) {
+        console.error('[mobile lead profile] failed to load the lead', error);
+      } finally {
+        settled = true;
+        if (!cancelled) setDirectLeadLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      if (!settled) {
+        if (directLeadRequestRef.current === entityId) {
+          directLeadRequestRef.current = null;
+        }
+        setDirectLeadLoading(false);
+      }
+    };
+  }, [entityType, entityId, hasActiveLead, leadsLoading]);
+
   const lead = useMemo(() => {
     if (entityType !== 'lead') return null;
     const row = leads.find((item) => item.id === entityId);
-    return row ? toMobileLead(row) : null;
-  }, [entityType, entityId, leads]);
+    if (row) return toMobileLead(row);
+    return directLead;
+  }, [entityType, entityId, leads, directLead]);
 
   const customer = useMemo(() => {
     if (entityType !== 'customer') return null;
@@ -791,7 +905,7 @@ export const EntityProfilePage: React.FC<{
   const entity = lead || customer || professional;
   const isLoading =
     entityType === 'lead'
-      ? leadsLoading
+      ? leadsLoading || directLeadLoading
       : entityType === 'customer'
         ? customersLoading
         : professionalsLoading;
@@ -799,7 +913,9 @@ export const EntityProfilePage: React.FC<{
   const entityName = entity?.full_name || 'Profile';
   const entityPhone = entity?.phone || '';
 
-  const hasMatchingLead = entityType === 'lead' && Boolean(lead);
+  // The lifecycle deep links stay bound to the active lead list: a lost or
+  // a converted lead is never offered "Mark Lost" or "Convert to Customer".
+  const hasMatchingLead = hasActiveLead;
   useEffect(() => {
     if (!hasMatchingLead || !initialLeadAction) return;
     if (initialLeadAction === 'convert') setConvertOpen(true);
@@ -858,19 +974,30 @@ export const EntityProfilePage: React.FC<{
   /* --- the lead <-> professional junction ------------------------------- */
 
   useEffect(() => {
-    if (entityType !== 'professional') {
-      setProfessionalLeadLinks([]);
-      return;
-    }
     let cancelled = false;
+    // Switching professional must never leave the previous professional's
+    // links or supplementary leads on screen.
+    setProfessionalLeadLinks([]);
+    setSupplementaryLinkedLeads([]);
+    setProfessionalLeadLinksError(null);
+
+    if (entityType !== 'professional') return undefined;
+
     void supabase
       .from('lead_professionals')
       .select('lead_id, professional_id, is_primary_contact, contact_designation')
       .eq('professional_id', entityId)
       .then(({ data, error }) => {
-        if (cancelled || error || !data) return;
+        if (cancelled) return;
+        if (error) {
+          console.error('[mobile professional leads] failed to load lead associations', error);
+          setProfessionalLeadLinksError(
+            'Some lead associations could not be loaded. Please try again.',
+          );
+          return;
+        }
         setProfessionalLeadLinks(
-          data as Array<{
+          (data ?? []) as Array<{
             lead_id: string;
             professional_id: string;
             is_primary_contact: boolean;
@@ -878,10 +1005,56 @@ export const EntityProfilePage: React.FC<{
           }>,
         );
       });
+
     return () => {
       cancelled = true;
     };
   }, [entityType, entityId]);
+
+  /**
+   * The linked leads the mobile lead list does not carry.
+   *
+   * Every candidate id comes from the junction rows or from the lead the
+   * professional was created from. The ids the active list already holds are
+   * skipped, so only the missing rows are read.
+   */
+  useEffect(() => {
+    if (entityType !== 'professional') return undefined;
+
+    const candidateIds = new Set<string>();
+    professionalLeadLinks.forEach((link) => {
+      if (link.lead_id) candidateIds.add(link.lead_id);
+    });
+    if (professional?.added_via_lead_id) candidateIds.add(professional.added_via_lead_id);
+
+    const knownLeadIds = new Set(leads.map((row) => row.id));
+    const missingIds = Array.from(candidateIds).filter((id) => !knownLeadIds.has(id));
+
+    if (missingIds.length === 0) {
+      setSupplementaryLinkedLeads([]);
+      return undefined;
+    }
+
+    let cancelled = false;
+    void supabase
+      .from('leads')
+      .select('*')
+      .in('id', missingIds)
+      .is('deleted_at', null)
+      .neq('status', 'deleted')
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) {
+          console.error('[mobile professional leads] failed to load the linked leads', error);
+          return;
+        }
+        setSupplementaryLinkedLeads((data ?? []).map((row) => toMobileLead(row)));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [entityType, professional?.added_via_lead_id, professionalLeadLinks, leads]);
 
   /* --- linked records --------------------------------------------------- */
 
@@ -914,62 +1087,22 @@ export const EntityProfilePage: React.FC<{
 
   const linkedLeadsForProfessional = useMemo(() => {
     if (!professional) return [];
-    const professionalName = (professional.full_name || '').trim().toLowerCase();
-    const siteRole =
-      (professional.professional_type || '').toLowerCase() === 'contractor'
-        ? 'Site Contractor'
-        : 'Site Architect';
-
-    const rows: { lead: ReturnType<typeof toMobileLead>; roles: string[] }[] = [];
-
-    leads.forEach((row) => {
-      const candidate = toMobileLead(row);
-      if (candidate.is_deleted) return;
-
-      // Desktop parity: the shared helper resolves every relationship label
-      // for one lead (referrer + site contact) from the junction rows.
-      const roles: string[] = getProfessionalLeadRoleBadges(
-        professional.id,
-        professional.phone,
-        {
-          id: row.id,
-          designation: candidate.designation,
-          phone: candidate.phone,
-          professional_id: candidate.professional_id ?? null,
-          referred_by: row.referred_by,
-          additional_contacts: row.additional_contacts,
-        },
-        professionalLeadLinks,
-      );
-
-      // (1) The professional referred this lead.
-      const referred = extractReferredBy(row.referred_by);
-      const referredName = (referred.name || '').trim().toLowerCase();
-      const isReferrer =
-        (!!referred.id && referred.id === professional.id) ||
-        (!!professionalName && !!referredName && referredName === professionalName);
-      if (isReferrer && !roles.includes('Referrer')) roles.push('Referrer');
-
-      // (2) The professional is the site contact for this lead.
-      const contactProfessionalId = candidate.additional_contacts.find(
-        (contact) => contact.professional_id,
-      )?.professional_id;
-      const resolved =
-        contactProfessionalId ||
-        resolveProfessionalForProfessionalLead(
-          candidate.designation,
-          candidate.phone,
-          professionalCandidates,
-        );
-      if (resolved && resolved === professional.id && !roles.some((role) => role.startsWith('Site '))) {
-        roles.push(siteRole);
-      }
-
-      if (roles.length > 0) rows.push({ lead: candidate, roles });
-    });
-
-    return rows;
-  }, [professional, leads, professionalCandidates, professionalLeadLinks]);
+    return resolveProfessionalLinkedLeads(
+      professional,
+      mergeProfessionalLeadSources(
+        leads.map((row) => toMobileLead(row)),
+        supplementaryLinkedLeads,
+      ),
+      professionalCandidates,
+      professionalLeadLinks,
+    );
+  }, [
+    professional,
+    leads,
+    supplementaryLinkedLeads,
+    professionalCandidates,
+    professionalLeadLinks,
+  ]);
 
   const additionalContacts = lead?.additional_contacts ?? customer?.additional_contacts ?? [];
 
@@ -1309,6 +1442,9 @@ export const EntityProfilePage: React.FC<{
 
   const tabs: { id: EntityProfileTab; label: string }[] = [
     { id: 'overview', label: 'Overview' },
+    ...(professional
+      ? [{ id: 'leads' as const, label: `Leads (${linkedLeadsForProfessional.length})` }]
+      : []),
     { id: 'tasks', label: `Tasks (${entityTasks.length})` },
     // The tab lists every logged activity, not only notes.
     { id: 'notes', label: `Activity (${activities.length})` },
@@ -1466,22 +1602,55 @@ export const EntityProfilePage: React.FC<{
           </section>
         ) : null}
 
-        {/* Tabs */}
+        {/* Tabs — a professional profile has five of them, which never fit a
+            four column grid on a phone, so that row scrolls horizontally
+            instead of wrapping the last tab onto an orphaned second line. */}
         <div
+          ref={tabListRef}
           role="tablist"
           aria-label="Profile sections"
-          className="grid grid-cols-4 gap-1 p-1 rounded-[12px] bg-[#EEF2F6]"
+          className={
+            tabs.length > 4
+              ? 'flex items-center gap-1 p-1 rounded-[12px] bg-[#EEF2F6] overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+              : 'grid grid-cols-4 gap-1 p-1 rounded-[12px] bg-[#EEF2F6]'
+          }
+          onKeyDown={(event) => {
+            const currentIndex = tabs.findIndex((tab) => tab.id === activeTab);
+            if (currentIndex < 0) return;
+            let nextIndex: number | null = null;
+            if (event.key === 'ArrowRight') {
+              nextIndex = (currentIndex + 1) % tabs.length;
+            } else if (event.key === 'ArrowLeft') {
+              nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+            } else if (event.key === 'Home') {
+              nextIndex = 0;
+            } else if (event.key === 'End') {
+              nextIndex = tabs.length - 1;
+            }
+            if (nextIndex === null) return;
+            event.preventDefault();
+            const nextTab = tabs[nextIndex];
+            setActiveTab(nextTab.id);
+            // The focus follows the selection, so the next arrow press
+            // continues from the tab that was just activated.
+            document.getElementById(`entity-profile-tab-${nextTab.id}`)?.focus();
+          }}
         >
           {tabs.map((tab) => {
             const active = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
+                id={`entity-profile-tab-${tab.id}`}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                aria-controls={`entity-profile-panel-${tab.id}`}
+                tabIndex={active ? 0 : -1}
                 onClick={() => setActiveTab(tab.id)}
-                className={`min-h-[44px] px-1 rounded-[10px] font-utility text-xs font-bold whitespace-nowrap transition-colors ${
+                className={`min-h-[44px] rounded-[10px] font-utility text-xs font-bold whitespace-nowrap transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1A1A2E] ${
+                  tabs.length > 4 ? 'shrink-0 px-2.5' : 'flex-1 px-1'
+                } ${
                   active ? 'bg-white text-[#1A1A2E] shadow-sm' : 'text-[#47464C]'
                 }`}
               >
@@ -1493,7 +1662,12 @@ export const EntityProfilePage: React.FC<{
 
         {/* ---------------------------------------------------------- Overview */}
         {activeTab === 'overview' ? (
-          <div className="space-y-3">
+          <div
+            id="entity-profile-panel-overview"
+            role="tabpanel"
+            aria-labelledby="entity-profile-tab-overview"
+            className="space-y-3"
+          >
             <section className="bg-white border border-[#E2E8F0] rounded-[12px] p-4">
               <h2 className="font-utility text-xs font-bold uppercase tracking-wider text-[#47464C] mb-1">
                 Details
@@ -1723,61 +1897,62 @@ export const EntityProfilePage: React.FC<{
               </section>
             ) : null}
 
-            {/* Linked leads (professional) */}
-            {professional ? (
-              <section className="bg-white border border-[#E2E8F0] rounded-[12px] p-4 space-y-3">
-                <h2 className="font-utility text-xs font-bold uppercase tracking-wider text-[#47464C]">
-                  Linked Leads ({linkedLeadsForProfessional.length})
-                </h2>
-                {linkedLeadsForProfessional.length === 0 ? (
-                  <p className="text-xs text-[#47464C]">No linked leads yet.</p>
-                ) : (
-                  <div className="space-y-2.5">
-                    {linkedLeadsForProfessional.map(({ lead: linkedLead, roles }) => (
-                      <button
-                        key={linkedLead.id}
-                        type="button"
-                        onClick={() =>
-                          onNavigate({
-                            name: 'entity_profile',
-                            entityType: 'lead',
-                            entityId: linkedLead.id,
-                          })
-                        }
-                        className="w-full min-h-[44px] p-3 rounded-[10px] bg-[#F8F9FA] border border-[#E2E8F0] text-left flex items-center justify-between gap-2"
-                      >
-                        <div className="space-y-1 min-w-0">
-                          <div className="text-sm font-bold text-[#1A1A2E] truncate">
-                            {linkedLead.full_name}
-                          </div>
-                          <div className="text-xs text-[#47464C] truncate">
-                            {linkedLead.site_location || '—'}
-                          </div>
-                          <div className="flex flex-wrap gap-1.5 pt-0.5">
-                            {roles.map((role) => (
-                              <span
-                                key={role}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EEF2F6] text-[#1A1A2E] font-utility text-[11px] font-bold whitespace-nowrap"
-                              >
-                                <Briefcase className="w-3 h-3" />
-                                <span>{role}</span>
-                              </span>
-                            ))}
-                          </div>
+          </div>
+        ) : null}
+
+        {professional && activeTab === 'leads' ? (
+          <div
+            id="entity-profile-panel-leads"
+            role="tabpanel"
+            aria-labelledby="entity-profile-tab-leads"
+            className="space-y-3"
+          >
+            <section className="bg-white border border-[#E2E8F0] rounded-[12px] p-4 space-y-3">
+              <h2 className="font-utility text-xs font-bold uppercase tracking-wider text-[#47464C]">
+                Leads ({linkedLeadsForProfessional.length})
+              </h2>
+              {professionalLeadLinksError ? (
+                <InlineError id="professional-leads-error" message={professionalLeadLinksError} />
+              ) : null}
+              {linkedLeadsForProfessional.length === 0 ? (
+                <p className="text-xs text-[#47464C]">No linked leads for this professional.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {linkedLeadsForProfessional.map(({ lead: linkedLead, roles }) => (
+                    <button key={linkedLead.id} type="button"
+                      onClick={() => onNavigate({name:'entity_profile',entityType:'lead',entityId:linkedLead.id})}
+                      className="w-full min-h-[44px] p-3 rounded-[10px] bg-[#F8F9FA] border border-[#E2E8F0] text-left flex items-center justify-between gap-2">
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-sm font-bold text-[#1A1A2E] truncate">{linkedLead.full_name}</div>
+                        <div className="text-xs text-[#47464C] truncate">{linkedLead.site_location || '—'}</div>
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#EEF2F6] text-[#1A1A2E] font-utility text-[11px] font-bold whitespace-nowrap">
+                            {humanizeToken(linkedLead.status)}
+                          </span>
+                          {roles.map(role => (
+                            <span key={role} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EEF2F6] text-[#1A1A2E] font-utility text-[11px] font-bold whitespace-nowrap">
+                              <Briefcase className="w-3 h-3" /><span>{role}</span>
+                            </span>
+                          ))}
                         </div>
-                        <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </section>
-            ) : null}
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#47464C] shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
         ) : null}
 
         {/* ------------------------------------------------------------ Tasks */}
         {activeTab === 'tasks' ? (
-          <div className="space-y-3">
+          <div
+            id="entity-profile-panel-tasks"
+            role="tabpanel"
+            aria-labelledby="entity-profile-tab-tasks"
+            className="space-y-3"
+          >
             {canCreateTasks ? (
               <button
                 type="button"
@@ -1813,7 +1988,12 @@ export const EntityProfilePage: React.FC<{
 
         {/* ------------------------------------------------------------ Notes */}
         {activeTab === 'notes' ? (
-          <div className="space-y-3">
+          <div
+            id="entity-profile-panel-notes"
+            role="tabpanel"
+            aria-labelledby="entity-profile-tab-notes"
+            className="space-y-3"
+          >
             <div className="bg-white border border-[#E2E8F0] rounded-[12px] p-3.5 space-y-2.5">
               <label
                 htmlFor="entity-note"
@@ -1882,7 +2062,12 @@ export const EntityProfilePage: React.FC<{
 
         {/* ------------------------------------------------------------ Files */}
         {activeTab === 'files' ? (
-          <div className="space-y-3">
+          <div
+            id="entity-profile-panel-files"
+            role="tabpanel"
+            aria-labelledby="entity-profile-tab-files"
+            className="space-y-3"
+          >
             {fileError ? <InlineError id="files-error" message={fileError} /> : null}
 
             {entityType === 'customer' && vaultAccess === 'loading' ? (
@@ -1927,13 +2112,18 @@ export const EntityProfilePage: React.FC<{
                     </h2>
                     <FolderOpen className="w-4 h-4 text-[#47464C]" />
                   </div>
-                  {lead && hasPermission('leads.edit') ? (
-                    <MobileLeadAttachmentUploader
-                      leadId={lead.id}
-                      onUploaded={() => {
-                        void refetchEntityFiles();
-                      }}
-                    />
+                  {entityType === 'lead' && Boolean(lead) && hasPermission('leads.edit') ? (
+                    <MobileEntityAttachmentUploader entityType="lead" entityId={entityId}
+                      onUploaded={() => { void refetchEntityFiles(); }} />
+                  ) : null}
+                  {/* A field agent may attach a file to a professional without
+                      editing the professional master record, which is the same
+                      split the desktop and the Storage policy use. */}
+                  {entityType === 'professional' &&
+                  Boolean(professional) &&
+                  (hasPermission('professionals.edit') || hasPermission('leads.edit')) ? (
+                    <MobileEntityAttachmentUploader entityType="professional" entityId={entityId}
+                      onUploaded={() => { void refetchEntityFiles(); }} />
                   ) : null}
                   {filesLoading ? (
                     <div className="py-3 text-center">

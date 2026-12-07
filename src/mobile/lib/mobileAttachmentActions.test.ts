@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  canAttemptMobileEntityAttachment,
   canAttemptMobileLeadAttachment,
   canMarkLeadLost,
+  hasPdfMagicBytes,
   isConvertibleMobileLeadImage,
+  isPdfAttachment,
   isSupportedMobileLeadAttachment,
   resolveAttachmentPreviewKind,
+  resolveCanonicalUploadMimeType,
   resolveSafePreviewMimeType,
   resolveVerifiedPreviewPayload,
 } from '@/mobile/lib/mobileAttachmentActions';
@@ -133,6 +137,64 @@ describe('isSupportedMobileLeadAttachment', () => {
     expect(isSupportedMobileLeadAttachment({ name: 'brief.docx', type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })).toBe(false);
     expect(isSupportedMobileLeadAttachment({ name: 'sheet.xlsx', type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })).toBe(false);
     expect(isSupportedMobileLeadAttachment({ name: 'data.csv', type: 'text/csv' })).toBe(false);
+  });
+});
+
+describe('upload-time PDF signature verification', () => {
+  it('rejects HTML or text content disguised as a PDF', async () => {
+    expect(await hasPdfMagicBytes(new Blob(['<html>fake</html>']))).toBe(false);
+    expect(await hasPdfMagicBytes(new Blob(['plain text']))).toBe(false);
+  });
+  it('accepts a valid PDF header', async () => {
+    expect(await hasPdfMagicBytes(new Blob(['%PDF-1.7\nbody']))).toBe(true);
+  });
+});
+
+describe('shared mobile entity picker gate', () => {
+  it('retains the lead helper as a backwards-compatible alias', () => {
+    const pdf = { name:'document.pdf',type:'application/pdf' };
+    expect(canAttemptMobileEntityAttachment(pdf)).toBe(true);
+    expect(canAttemptMobileLeadAttachment(pdf)).toBe(true);
+  });
+});
+
+describe('resolveCanonicalUploadMimeType', () => {
+  it('normalizes the Android image/jpg MIME type', () => {
+    expect(resolveCanonicalUploadMimeType({ name: 'IMG_001.jpg', type: 'image/jpg' })).toBe('image/jpeg');
+  });
+
+  it('infers the MIME type from the extension when the browser reports none', () => {
+    expect(resolveCanonicalUploadMimeType({ name: 'statement.pdf', type: '' })).toBe('application/pdf');
+    expect(resolveCanonicalUploadMimeType({ name: 'photo.jpg', type: '' })).toBe('image/jpeg');
+  });
+
+  it('infers the MIME type from the extension for a generic binary type', () => {
+    expect(resolveCanonicalUploadMimeType({ name: 'photo.webp', type: 'application/octet-stream' })).toBe('image/webp');
+  });
+
+  it('rejects extensionless or malformed-dot names when the browser reports no MIME type', () => {
+    expect(resolveCanonicalUploadMimeType({ name: 'pdf', type: '' })).toBeNull();
+    expect(resolveCanonicalUploadMimeType({ name: 'jpg', type: 'application/octet-stream' })).toBeNull();
+    expect(resolveCanonicalUploadMimeType({ name: '.pdf', type: '' })).toBeNull();
+    expect(resolveCanonicalUploadMimeType({ name: 'photo.', type: '' })).toBeNull();
+  });
+
+  it('rejects every type that is not on the upload allowlist', () => {
+    expect(resolveCanonicalUploadMimeType({ name: 'diagram.svg', type: 'image/svg+xml' })).toBeNull();
+    expect(resolveCanonicalUploadMimeType({ name: 'page.html', type: 'text/html' })).toBeNull();
+    expect(resolveCanonicalUploadMimeType({ name: 'notes.txt', type: '' })).toBeNull();
+  });
+});
+
+describe('isPdfAttachment', () => {
+  it('detects a PDF by MIME type and by extension', () => {
+    expect(isPdfAttachment({ name: 'document.bin', type: 'application/pdf' })).toBe(true);
+    expect(isPdfAttachment({ name: 'STATEMENT.PDF', type: '' })).toBe(true);
+  });
+
+  it('does not treat an image as a PDF', () => {
+    expect(isPdfAttachment({ name: 'photo.jpg', type: 'image/jpeg' })).toBe(false);
+    expect(isPdfAttachment({ name: 'photo.png', type: '' })).toBe(false);
   });
 });
 

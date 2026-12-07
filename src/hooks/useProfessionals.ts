@@ -33,6 +33,8 @@ export interface Professional {
   verified_at?: string | null;
   verified_by?: string | null;
   updated_by?: string | null;
+  /** The lead this professional was created from, when there was one. */
+  added_via_lead_id?: string | null;
 }
 
 export interface ProfessionalInsert {

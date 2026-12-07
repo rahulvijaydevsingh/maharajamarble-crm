@@ -41,6 +41,71 @@ const ALLOWED_UPLOAD_EXTENSIONS = new Set(['jpg', 'jpeg', 'png', 'webp', 'pdf'])
 const CONVERTIBLE_IMAGE_EXTENSIONS = new Set(['heic', 'heif']);
 const BLOCKED_DOCUMENT_EXTENSIONS = new Set(['doc', 'docx', 'xls', 'xlsx', 'csv']);
 
+/**
+ * The canonical MIME type each allowlisted extension maps to.
+ *
+ * This is the only extension fallback used when a browser reports an empty or
+ * a generic `application/octet-stream` type for a picked file.
+ */
+const CANONICAL_UPLOAD_MIME_BY_EXT: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+  pdf: 'application/pdf',
+};
+
+function extractValidatedFileExtension(fileName: string): string {
+  const trimmed = fileName.trim().toLowerCase();
+  const lastDot = trimmed.lastIndexOf('.');
+  if (lastDot <= 0 || lastDot === trimmed.length - 1) return '';
+  return trimmed.slice(lastDot + 1);
+}
+
+/**
+ * True when a file claims to be a PDF — by MIME type **or** by extension.
+ *
+ * Both signals are needed: a renamed file can carry a non-PDF MIME type while
+ * a camera/gallery file can carry an empty one. Every caller that trusts this
+ * flag must still verify the `%PDF-` magic bytes before trusting the content.
+ */
+export function isPdfAttachment(file: Pick<File, 'name' | 'type'>): boolean {
+  const mime = file.type.trim().toLowerCase().split(';')[0]?.trim() ?? '';
+  return mime === 'application/pdf' || file.name.trim().toLowerCase().endsWith('.pdf');
+}
+
+/**
+ * Resolves a canonical safe MIME type for the Storage `contentType` and the
+ * `entity_attachments.mime_type` column.
+ *
+ * - `image/jpg` (emitted by some Android builds) is normalized to `image/jpeg`.
+ * - An empty or generic `application/octet-stream` type is inferred from an
+ *   allowlisted file extension.
+ * - Every other type returns `null`, so the caller can fail closed.
+ */
+export function resolveCanonicalUploadMimeType(
+  file: Pick<File, 'name' | 'type'>,
+): string | null {
+  const rawMime = file.type.trim().toLowerCase().split(';')[0]?.trim() ?? '';
+  const normalized = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+
+  if (
+    normalized === 'image/jpeg' ||
+    normalized === 'image/png' ||
+    normalized === 'image/webp' ||
+    normalized === 'application/pdf'
+  ) {
+    return normalized;
+  }
+
+  if (!normalized || normalized === 'application/octet-stream') {
+    const extension = extractValidatedFileExtension(file.name);
+    return CANONICAL_UPLOAD_MIME_BY_EXT[extension] ?? null;
+  }
+
+  return null;
+}
+
 function normalizeMimeType(mimeType: string | null | undefined): string {
   const base = mimeType?.trim().toLowerCase().split(';')[0]?.trim() ?? '';
   return base === 'image/jpg' ? 'image/jpeg' : base;
@@ -188,11 +253,14 @@ export function isConvertibleMobileLeadImage(
 }
 
 /** Pre-compression picker gate: allows final supported formats plus convertible HEIC/HEIF photos. */
-export function canAttemptMobileLeadAttachment(
+export function canAttemptMobileEntityAttachment(
   file: Pick<File, 'name' | 'type'>,
 ): boolean {
   return isSupportedMobileLeadAttachment(file) || isConvertibleMobileLeadImage(file);
 }
+
+/** Backwards-compatible name used by older lead-only call sites. */
+export const canAttemptMobileLeadAttachment = canAttemptMobileEntityAttachment;
 
 export function canMarkLeadLost(
   lead: LeadConversionState | null | undefined,
