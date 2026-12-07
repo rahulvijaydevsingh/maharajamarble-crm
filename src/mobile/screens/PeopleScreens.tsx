@@ -817,6 +817,7 @@ export const EntityProfilePage: React.FC<{
   const [directLeadLoading, setDirectLeadLoading] = useState(false);
   /** The lead id that was already read directly, so it is never read twice. */
   const directLeadRequestRef = useRef<string | null>(null);
+  const hasActiveLead = entityType === 'lead' && leads.some((item) => item.id === entityId);
 
   // Switching record clears the row that belongs to the previous one and
   // releases its loading state, so a cancelled read never leaves the profile
@@ -830,20 +831,23 @@ export const EntityProfilePage: React.FC<{
     if (entityType !== 'lead' || !entityId) {
       directLeadRequestRef.current = null;
       setDirectLead(null);
+      setDirectLeadLoading(false);
       return undefined;
     }
     // The main list decides whether a direct read is needed at all, so the
     // read waits for it instead of racing it.
     if (leadsLoading) return undefined;
-    if (leads.some((item) => item.id === entityId)) {
+    if (hasActiveLead) {
       directLeadRequestRef.current = null;
       setDirectLead(null);
+      setDirectLeadLoading(false);
       return undefined;
     }
     if (directLeadRequestRef.current === entityId) return undefined;
     directLeadRequestRef.current = entityId;
 
     let cancelled = false;
+    let settled = false;
     setDirectLeadLoading(true);
     void (async () => {
       try {
@@ -863,14 +867,21 @@ export const EntityProfilePage: React.FC<{
       } catch (error) {
         console.error('[mobile lead profile] failed to load the lead', error);
       } finally {
+        settled = true;
         if (!cancelled) setDirectLeadLoading(false);
       }
     })();
 
     return () => {
       cancelled = true;
+      if (!settled) {
+        if (directLeadRequestRef.current === entityId) {
+          directLeadRequestRef.current = null;
+        }
+        setDirectLeadLoading(false);
+      }
     };
-  }, [entityType, entityId, leads, leadsLoading]);
+  }, [entityType, entityId, hasActiveLead, leadsLoading]);
 
   const lead = useMemo(() => {
     if (entityType !== 'lead') return null;
@@ -904,8 +915,7 @@ export const EntityProfilePage: React.FC<{
 
   // The lifecycle deep links stay bound to the active lead list: a lost or
   // a converted lead is never offered "Mark Lost" or "Convert to Customer".
-  const hasMatchingLead =
-    entityType === 'lead' && leads.some((item) => item.id === entityId);
+  const hasMatchingLead = hasActiveLead;
   useEffect(() => {
     if (!hasMatchingLead || !initialLeadAction) return;
     if (initialLeadAction === 'convert') setConvertOpen(true);

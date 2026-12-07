@@ -172,6 +172,13 @@ describe('resolveCanonicalUploadMimeType', () => {
     expect(resolveCanonicalUploadMimeType({ name: 'photo.webp', type: 'application/octet-stream' })).toBe('image/webp');
   });
 
+  it('rejects extensionless or malformed-dot names when the browser reports no MIME type', () => {
+    expect(resolveCanonicalUploadMimeType({ name: 'pdf', type: '' })).toBeNull();
+    expect(resolveCanonicalUploadMimeType({ name: 'jpg', type: 'application/octet-stream' })).toBeNull();
+    expect(resolveCanonicalUploadMimeType({ name: '.pdf', type: '' })).toBeNull();
+    expect(resolveCanonicalUploadMimeType({ name: 'photo.', type: '' })).toBeNull();
+  });
+
   it('rejects every type that is not on the upload allowlist', () => {
     expect(resolveCanonicalUploadMimeType({ name: 'diagram.svg', type: 'image/svg+xml' })).toBeNull();
     expect(resolveCanonicalUploadMimeType({ name: 'page.html', type: 'text/html' })).toBeNull();

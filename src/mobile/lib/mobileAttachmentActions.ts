@@ -55,6 +55,13 @@ const CANONICAL_UPLOAD_MIME_BY_EXT: Record<string, string> = {
   pdf: 'application/pdf',
 };
 
+function extractValidatedFileExtension(fileName: string): string {
+  const trimmed = fileName.trim().toLowerCase();
+  const lastDot = trimmed.lastIndexOf('.');
+  if (lastDot <= 0 || lastDot === trimmed.length - 1) return '';
+  return trimmed.slice(lastDot + 1);
+}
+
 /**
  * True when a file claims to be a PDF — by MIME type **or** by extension.
  *
@@ -92,7 +99,7 @@ export function resolveCanonicalUploadMimeType(
   }
 
   if (!normalized || normalized === 'application/octet-stream') {
-    const extension = file.name.trim().toLowerCase().split('.').pop() ?? '';
+    const extension = extractValidatedFileExtension(file.name);
     return CANONICAL_UPLOAD_MIME_BY_EXT[extension] ?? null;
   }
 
