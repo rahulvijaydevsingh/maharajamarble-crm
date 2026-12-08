@@ -65,6 +65,7 @@ import {
 import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 import { useSystemSettings } from "@/hooks/useSystemSettings";
 import { extractGPSFromExif, coordinatesToPlusCode } from "@/lib/plusCode";
+import { isRejectedAttachment, prepareAttachmentFile } from "@/lib/attachmentPreparation";
 import { ConstructionStage, LeadSource, FollowUpPriority } from "@/types/lead";
 import {
   Tooltip,
@@ -180,6 +181,15 @@ const PRIORITY_OPTIONS = [
   { value: "5", label: "5 - Very Low" },
 ];
 const SOURCE_OPTIONS_FALLBACK = LEAD_SOURCES.map(s => s.label);
+
+/** The maximum number of photos one bulk batch may contain. */
+const MAX_BULK_PHOTOS = 50;
+
+/** The maximum size of one photo (10 MiB), as advertised by the picker. */
+const BULK_PHOTO_MAX_BYTES = 10 * 1024 * 1024;
+
+/** The canonical MIME types a bulk site photo may use. */
+const BULK_PHOTO_ALLOWED_MIMES = ["image/jpeg", "image/png", "image/webp"] as const;
 
 export function BulkUploadDialog({
   open,
@@ -985,11 +995,48 @@ export function BulkUploadDialog({
   const handlePhotoSelection = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    // The file list is copied BEFORE the input is reset — resetting the value
+    // empties the live FileList in some browsers.
+    const selectedFiles = Array.from(files);
+    e.target.value = "";
+
+    // The picker advertises "up to 50 photos, max 10MB each" — both limits
+    // are enforced here, and every photo is compressed before it is staged.
+    const cappedFiles = selectedFiles.slice(0, MAX_BULK_PHOTOS);
+    const skipped: string[] = [];
 
     const newPhotoLeads: PhotoLeadData[] = [];
 
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
+    for (let i = 0; i < cappedFiles.length; i++) {
+      const originalFile = cappedFiles[i];
+
+      // The canvas round-trip drops the EXIF block, so the GPS coordinates are
+      // read from the ORIGINAL photo before it is compressed.
+      let sitePlusCode: string | null = null;
+      if (extractGPSEnabled) {
+        try {
+          const gpsData = await extractGPSFromExif(originalFile);
+          if (gpsData) {
+            sitePlusCode = coordinatesToPlusCode(gpsData.latitude, gpsData.longitude);
+          }
+        } catch (error) {
+          console.error("GPS extraction failed for", originalFile.name);
+        }
+      }
+
+      const prepared = await prepareAttachmentFile(originalFile, {
+        allowedMimes: BULK_PHOTO_ALLOWED_MIMES,
+        maxBytes: BULK_PHOTO_MAX_BYTES,
+        compressionPreset: "standard",
+        verifyPdfMagicBytes: false,
+      });
+      if (isRejectedAttachment(prepared)) {
+        // A photo that cannot be converted (an undecodable HEIC, for example)
+        // is skipped on its own — the rest of the batch still goes through.
+        skipped.push(`${originalFile.name} — ${prepared.message}`);
+        continue;
+      }
+      const file = prepared.file;
       const previewUrl = URL.createObjectURL(file);
       
       newPhotoLeads.push({
@@ -1003,7 +1050,7 @@ export function BulkUploadDialog({
         email: "",
         firmName: "",
         siteLocation: "",
-        sitePlusCode: null,
+        sitePlusCode,
         constructionStage: "plastering",
         estimatedQuantity: null,
         materialInterests: [],
@@ -1018,6 +1065,23 @@ export function BulkUploadDialog({
         status: "pending",
       });
     }
+
+    if (selectedFiles.length > MAX_BULK_PHOTOS) {
+      toast({
+        title: "Photo limit reached",
+        description: `Only the first ${MAX_BULK_PHOTOS} photos were added — the limit is ${MAX_BULK_PHOTOS} photos per batch.`,
+        variant: "destructive",
+      });
+    }
+    if (skipped.length > 0) {
+      toast({
+        title: skipped.length === 1 ? "A photo was skipped" : `${skipped.length} photos were skipped`,
+        description:
+          skipped.slice(0, 3).join(" · ") + (skipped.length > 3 ? ` · +${skipped.length - 3} more` : ""),
+        variant: "destructive",
+      });
+    }
+    if (newPhotoLeads.length === 0) return;
 
     setPhotoLeads(newPhotoLeads);
     setStep("select-photos");

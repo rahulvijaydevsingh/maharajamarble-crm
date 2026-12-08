@@ -1,4 +1,9 @@
 import { supabase } from "@/integrations/supabase/client";
+import {
+  normalizeCanonicalMimeType,
+  prepareAttachmentFile,
+  type PrepareAttachmentResult,
+} from "@/lib/attachmentPreparation";
 
 export const WHATSAPP_MEDIA_BUCKET = "crm-attachments" as const;
 export const WHATSAPP_MAX_PDF_BYTES = 16 * 1024 * 1024;
@@ -77,7 +82,10 @@ export function validateWhatsAppMediaFile(
   fileName: string,
 ): { valid: true; mimeType: AllowedWhatsAppMimeType; messageType: "document" | "image" }
   | { valid: false; error: string } {
-  const mime = (fileOrBlob.type || "").toLowerCase();
+  // The shared normalizer turns the Android "image/jpg" and an empty or
+  // generic type into the canonical value, so a direct caller never rejects
+  // a perfectly valid JPEG.
+  const mime = normalizeCanonicalMimeType(fileOrBlob.type, fileName);
   if (!(ALLOWED_WHATSAPP_MIME_TYPES as readonly string[]).includes(mime)) {
     return {
       valid: false,
@@ -108,6 +116,27 @@ export function validateWhatsAppMediaFile(
     };
   }
   return { valid: true, mimeType: mime as AllowedWhatsAppMimeType, messageType: "image" };
+}
+
+/**
+ * Prepares a picked file for WhatsApp.
+ *
+ * A photo is compressed with the `whatsapp_media` preset (1600px longest
+ * edge, 500 KiB target) so the veining of a marble slab stays crisp, and a
+ * HEIC photo is transcoded to JPEG. A PDF is never touched and keeps the
+ * 16 MiB limit.
+ */
+export async function prepareWhatsAppMediaFile(
+  file: File,
+): Promise<PrepareAttachmentResult> {
+  const canonicalMime = normalizeCanonicalMimeType(file.type, file.name);
+  const isPdf = canonicalMime === "application/pdf";
+  return prepareAttachmentFile(file, {
+    allowedMimes: ALLOWED_WHATSAPP_MIME_TYPES,
+    maxBytes: isPdf ? WHATSAPP_MAX_PDF_BYTES : WHATSAPP_MAX_IMAGE_BYTES,
+    compressionPreset: "whatsapp_media",
+    verifyPdfMagicBytes: true,
+  });
 }
 
 export async function uploadWhatsAppStagingMedia(params: {

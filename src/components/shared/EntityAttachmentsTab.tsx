@@ -53,6 +53,10 @@ export function EntityAttachmentsTab({ entityType, entityId, title = "Attachment
         ".png",
         ".gif",
         ".webp",
+        ".heic",
+        ".heif",
+        "image/heic",
+        "image/heif",
       ].join(","),
     []
   );

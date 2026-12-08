@@ -11,6 +11,7 @@ import {
   uploadCustomerAttachment,
 } from "@/lib/customerAttachmentsApi";
 import { addStagedFile, getPreviewKind } from "@/lib/customerAttachmentFiles";
+import { isRejectedAttachment, prepareAttachmentFile } from "@/lib/attachmentPreparation";
 
 type SecureAttachmentUploaderProps =
   | {
@@ -137,39 +138,36 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
     return () => URL.revokeObjectURL(created);
   }, [selectedFile, previewKind]);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setSuccessMessage(null);
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > CUSTOMER_ATTACHMENT_MAX_BYTES) {
-      setValidationError("This file is larger than 10 MB.");
+    // Every picked file is prepared in ONE place: the MIME type becomes
+    // canonical, a raster image is compressed and a HEIC photo is transcoded
+    // to JPEG BEFORE it reaches the encrypted customer-attachments function.
+    const prepared = await prepareAttachmentFile(file, {
+      allowedMimes: CUSTOMER_ATTACHMENT_ALLOWED_MIME_TYPES,
+      allowedExtensions: CUSTOMER_ATTACHMENT_ALLOWED_EXTENSIONS,
+      maxBytes: CUSTOMER_ATTACHMENT_MAX_BYTES,
+      compressionPreset: "standard",
+      verifyPdfMagicBytes: true,
+    });
+
+    if (isRejectedAttachment(prepared)) {
+      setValidationError(prepared.message);
       setSelectedFile(null);
       setPreviewUrl(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
       return;
     }
 
-    // When the browser reports a type it must be an allowed one; when it reports none, use the extension.
-    const extension = file.name.includes(".")
-      ? (file.name.split(".").pop() ?? "").toLowerCase()
-      : "";
-    const typeIsAllowed = file.type
-      ? CUSTOMER_ATTACHMENT_ALLOWED_MIME_TYPES.includes(file.type.toLowerCase())
-      : CUSTOMER_ATTACHMENT_ALLOWED_EXTENSIONS.includes(extension);
-
-    if (!typeIsAllowed) {
-      setValidationError("Only PDF, JPG, PNG and WebP files are allowed.");
-      setSelectedFile(null);
-      setPreviewUrl(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
-    }
+    const preparedFile = prepared.file;
 
     if (props.mode === "stage") {
       // New-customer form: the file goes straight into the list that is uploaded when the customer is saved.
       // Pressing Save is the confirmation, so there is nothing to forget to confirm.
-      const result = addStagedFile(props.files, file);
+      const result = addStagedFile(props.files, preparedFile);
       setValidationError(result.error);
       if (!result.error) {
         props.onFilesChange(result.files);
@@ -179,7 +177,7 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
     }
 
     setValidationError(null);
-    setSelectedFile(file);
+    setSelectedFile(preparedFile);
   };
 
   const handleConfirmUpload = async () => {
@@ -218,9 +216,11 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
       <input
         ref={fileInputRef}
         type="file"
-        accept={CUSTOMER_ATTACHMENT_ACCEPT}
+        accept={`${CUSTOMER_ATTACHMENT_ACCEPT},.heic,.heif,image/heic,image/heif`}
         className="hidden"
-        onChange={handleFileChange}
+        onChange={(event) => {
+          void handleFileChange(event);
+        }}
         disabled={props.disabled || isUploading}
       />
 

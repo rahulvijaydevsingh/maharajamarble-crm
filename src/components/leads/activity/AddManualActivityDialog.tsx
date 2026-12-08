@@ -32,8 +32,40 @@ import { useActivityLog } from "@/hooks/useActivityLog";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
 import { AttachmentEntityType } from "@/hooks/useEntityAttachments";
+import {
+  isRasterImageMime,
+  isRejectedAttachment,
+  normalizeCanonicalMimeType,
+  prepareAttachmentFile,
+} from "@/lib/attachmentPreparation";
 
 const ATTACHMENT_BUCKET = "crm-attachments";
+
+/** The maximum size of one activity attachment (5 MiB). */
+const ACTIVITY_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
+
+/** The canonical MIME types an activity attachment may use. */
+const ACTIVITY_ATTACHMENT_ALLOWED_MIMES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "application/pdf",
+] as const;
+
+/** The document/image extensions an activity attachment may use. */
+const ACTIVITY_ATTACHMENT_ALLOWED_EXTENSIONS = [
+  "pdf",
+  "doc",
+  "docx",
+  "xls",
+  "xlsx",
+  "jpg",
+  "jpeg",
+  "png",
+  "gif",
+  "webp",
+] as const;
 
 function buildActivityFilePath(entityType: AttachmentEntityType, entityId: string, file: File) {
   const safeName = (file.name.replace(/\s+/g, "-").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 120)) || "file";
@@ -62,20 +94,48 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
   const { toast } = useToast();
   const { createActivity } = useActivityLog(leadId, customerId, professionalId);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    const validFiles = files.filter(file => {
-      if (file.size > 5 * 1024 * 1024) {
+    e.target.value = "";
+
+    const validFiles: File[] = [];
+    for (const file of files) {
+      if (file.size > ACTIVITY_ATTACHMENT_MAX_BYTES) {
         toast({
           title: "File too large",
           description: `${file.name} exceeds the 5MB limit.`,
           variant: "destructive",
         });
-        return false;
+        continue;
       }
-      return true;
-    });
-    
+
+      // A raster image is compressed through the shared preparation path, so a
+      // 12 MP phone photo never travels as a multi-megabyte upload. Every
+      // other document keeps its original bytes.
+      const canonicalMime = normalizeCanonicalMimeType(file.type, file.name);
+      if (!isRasterImageMime(canonicalMime)) {
+        validFiles.push(file);
+        continue;
+      }
+
+      const prepared = await prepareAttachmentFile(file, {
+        allowedMimes: ACTIVITY_ATTACHMENT_ALLOWED_MIMES,
+        allowedExtensions: ACTIVITY_ATTACHMENT_ALLOWED_EXTENSIONS,
+        maxBytes: ACTIVITY_ATTACHMENT_MAX_BYTES,
+        compressionPreset: "standard",
+        verifyPdfMagicBytes: true,
+      });
+      if (isRejectedAttachment(prepared)) {
+        toast({
+          title: "File skipped",
+          description: `${file.name}: ${prepared.message}`,
+          variant: "destructive",
+        });
+        continue;
+      }
+      validFiles.push(prepared.file);
+    }
+
     if (attachments.length + validFiles.length > 10) {
       toast({
         title: "Too many files",
@@ -84,7 +144,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
       });
       return;
     }
-    
+
     setAttachments(prev => [...prev, ...validFiles]);
   };
 
@@ -137,8 +197,9 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
       try {
         for (const file of attachments) {
           const filePath = buildActivityFilePath(entityType, entityId, file);
+          const canonicalMime = normalizeCanonicalMimeType(file.type, file.name);
           const { error: uploadError } = await supabase.storage.from(ATTACHMENT_BUCKET).upload(filePath, file, {
-            contentType: file.type || undefined,
+            contentType: canonicalMime || undefined,
             upsert: false,
           });
           if (uploadError) throw uploadError;
@@ -150,7 +211,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
               entity_id: entityId,
               file_name: file.name,
               file_path: filePath,
-              mime_type: file.type || null,
+              mime_type: canonicalMime || null,
               file_size: file.size,
               source_type: "activity",
               source_id: activityId,
@@ -314,7 +375,9 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
                 type="file"
                 id="file-upload"
                 multiple
-                onChange={handleFileChange}
+                onChange={(event) => {
+                  void handleFileChange(event);
+                }}
                 className="hidden"
                 accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.gif"
               />

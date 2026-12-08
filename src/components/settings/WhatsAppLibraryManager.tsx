@@ -19,6 +19,8 @@ import { useWhatsAppLibrary } from "@/hooks/useWhatsAppLibrary";
 import { useWhatsAppSettings } from "@/hooks/useWhatsAppSettings";
 import { useAuth } from "@/contexts/AuthContext";
 import type { WhatsAppLibraryCategory, WhatsAppLibraryItemRow } from "@/lib/whatsappMedia";
+import { prepareWhatsAppMediaFile } from "@/lib/whatsappMedia";
+import { isRejectedAttachment } from "@/lib/attachmentPreparation";
 
 const categoryLabels: Record<WhatsAppLibraryCategory, string> = {
   catalogue: "Catalogue",
@@ -64,7 +66,24 @@ export function WhatsAppLibraryManager() {
       return;
     }
     try {
-      await upload({ file, title: title.trim() || file.name, description, category });
+      // A photo is compressed and a HEIC photo is transcoded to JPEG before it
+      // reaches the library; a PDF keeps its bytes and its 16 MiB limit.
+      const prepared = await prepareWhatsAppMediaFile(file);
+      if (isRejectedAttachment(prepared)) {
+        toast({
+          title: "File not accepted",
+          description: prepared.message,
+          variant: "destructive",
+        });
+        return;
+      }
+
+      await upload({
+        file: prepared.file,
+        title: title.trim() || prepared.file.name,
+        description,
+        category,
+      });
       setFile(null);
       setTitle("");
       setDescription("");
@@ -136,7 +155,7 @@ export function WhatsAppLibraryManager() {
             <Input
               id="wa-library-file"
               type="file"
-              accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+              accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
               onChange={(event) => setFile(event.target.files?.[0] ?? null)}
             />
             {file && <p className="text-xs text-muted-foreground">{file.name} · {formatBytes(file.size)}</p>}

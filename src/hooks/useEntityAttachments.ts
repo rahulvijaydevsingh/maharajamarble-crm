@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
+import { isRejectedAttachment, prepareAttachmentFile } from "@/lib/attachmentPreparation";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
 
 export type AttachmentEntityType = "lead" | "customer" | "task" | "professional";
 
@@ -26,6 +29,35 @@ export interface EntityAttachment extends EntityAttachmentRow {
 
 const BUCKET = "crm-attachments";
 
+/** The maximum size of one prepared attachment (10 MiB). */
+const ENTITY_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+
+/** The canonical MIME types the entity attachments tab accepts. */
+const ENTITY_ATTACHMENT_ALLOWED_MIMES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "application/pdf",
+] as const;
+
+/** The document/image extensions the entity attachments tab accepts. */
+const ENTITY_ATTACHMENT_ALLOWED_EXTENSIONS = [
+  "pdf",
+  "doc",
+  "docx",
+  "xls",
+  "xlsx",
+  "csv",
+  "jpg",
+  "jpeg",
+  "png",
+  "gif",
+  "webp",
+  "heic",
+  "heif",
+] as const;
+
 function sanitizeFileName(name: string) {
   return (name
     .replace(/\s+/g, "-")
@@ -47,6 +79,7 @@ export function useEntityAttachments(
   options: { skipFetch?: boolean } = {}
 ) {
   const { toast } = useToast();
+  const { profile } = useAuth();
   const [rows, setRows] = useState<EntityAttachmentRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -123,13 +156,44 @@ export function useEntityAttachments(
       if (!entityId) return;
       if (!files.length) return;
 
+      // INVARIANT-04: the attribution column stores the canonical staff full
+      // name — never the auth email and never a UUID.
+      const uploadedBy = resolveSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null);
+      if (!uploadedBy) {
+        toast({
+          title: "Upload failed",
+          description:
+            "Your staff profile needs a valid full name before files can be uploaded.",
+          variant: "destructive",
+        });
+        return;
+      }
+
       setUploading(true);
+      const rejected: string[] = [];
+      let uploaded = 0;
       try {
         for (const file of files) {
-          const filePath = buildPath(entityType, entityId, file);
+          // One preparation path for every upload: a canonical MIME type, a
+          // compressed image and a hard size/type gate.
+          const prepared = await prepareAttachmentFile(file, {
+            allowedMimes: ENTITY_ATTACHMENT_ALLOWED_MIMES,
+            allowedExtensions: ENTITY_ATTACHMENT_ALLOWED_EXTENSIONS,
+            maxBytes: ENTITY_ATTACHMENT_MAX_BYTES,
+            compressionPreset: "standard",
+            verifyPdfMagicBytes: true,
+          });
 
-          const { error: uploadError } = await supabase.storage.from(BUCKET).upload(filePath, file, {
-            contentType: file.type || undefined,
+          if (isRejectedAttachment(prepared)) {
+            rejected.push(`${file.name}: ${prepared.message}`);
+            continue;
+          }
+
+          const preparedFile = prepared.file;
+          const filePath = buildPath(entityType, entityId, preparedFile);
+
+          const { error: uploadError } = await supabase.storage.from(BUCKET).upload(filePath, preparedFile, {
+            contentType: prepared.canonicalMime,
             upsert: false,
           });
           if (uploadError) throw uploadError;
@@ -137,18 +201,29 @@ export function useEntityAttachments(
           const { error: insertError } = await supabase.from("entity_attachments").insert({
             entity_type: entityType,
             entity_id: entityId,
-            file_name: file.name,
+            file_name: preparedFile.name,
             file_path: filePath,
-            mime_type: file.type || null,
-            file_size: file.size,
+            mime_type: prepared.canonicalMime,
+            file_size: preparedFile.size,
+            uploaded_by: uploadedBy,
           });
           if (insertError) {
             await supabase.storage.from(BUCKET).remove([filePath]);
             throw insertError;
           }
+          uploaded += 1;
         }
 
-        toast({ title: "Uploaded", description: `Added ${files.length} attachment(s)` });
+        if (uploaded > 0) {
+          toast({ title: "Uploaded", description: `Added ${uploaded} attachment(s)` });
+        }
+        if (rejected.length > 0) {
+          toast({
+            title: rejected.length === 1 ? "A file was skipped" : `${rejected.length} files were skipped`,
+            description: rejected.join(" · "),
+            variant: "destructive",
+          });
+        }
         await fetchAttachments();
       } catch (e: any) {
         console.error("Upload failed:", e);
@@ -157,7 +232,7 @@ export function useEntityAttachments(
         setUploading(false);
       }
     },
-    [entityId, entityType, fetchAttachments, toast]
+    [entityId, entityType, fetchAttachments, profile?.full_name, toast]
   );
 
   const removeAttachment = useCallback(
