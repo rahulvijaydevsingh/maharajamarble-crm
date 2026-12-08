@@ -141,6 +141,10 @@ import type {
 /* Local types + helpers                                                      */
 /* -------------------------------------------------------------------------- */
 
+type PendingDeleteAttachment =
+  | { kind: 'entity'; id: string; fileName: string }
+  | { kind: 'vault'; id: string; fileName: string };
+
 /**
  * How many rows the people directory renders before the user asks for more.
  *
@@ -667,9 +671,10 @@ export const EntityProfilePage: React.FC<{
   const [attachmentPreview, setAttachmentPreview] = useState<ActiveAttachmentPreview | null>(null);
   const [downloadingEntityFileId, setDownloadingEntityFileId] = useState<string | null>(null);
   const [deletingEntityFileId, setDeletingEntityFileId] = useState<string | null>(null);
+  const [deletingVaultFileId, setDeletingVaultFileId] = useState<string | null>(null);
   const previewRequestIdRef = useRef(0);
   /** The file awaiting an explicit in-app delete confirmation. */
-  const [pendingDeleteFile, setPendingDeleteFile] = useState<EntityAttachmentRow | null>(null);
+  const [pendingDeleteAttachment, setPendingDeleteAttachment] = useState<PendingDeleteAttachment | null>(null);
 
   const handleCloseAttachmentPreview = useCallback(() => {
     previewRequestIdRef.current += 1;
@@ -711,7 +716,7 @@ export const EntityProfilePage: React.FC<{
     setActiveTab(safeInitialTab);
     // Switching records closes any open preview and clears a pending delete.
     handleCloseAttachmentPreview();
-    setPendingDeleteFile(null);
+    setPendingDeleteAttachment(null);
   }, [safeInitialTab, entityType, entityId, handleCloseAttachmentPreview]);
 
   // The five tab row scrolls horizontally, so the active tab is scrolled back
@@ -781,6 +786,7 @@ export const EntityProfilePage: React.FC<{
     isLoading: vaultLoading,
     refetch: refetchVault,
     downloadFile: downloadVaultFile,
+    deleteMutation: deleteVaultMutation,
   } = useCustomerSecureAttachments(entityType === 'customer' ? entityId : '', vaultOptions);
 
   // Object URLs created for a vault download are revoked when the screen unmounts.
@@ -1288,41 +1294,74 @@ export const EntityProfilePage: React.FC<{
   }, [downloadFileBlob, downloadingEntityFileId, toast, triggerBlobDownload]);
 
   const canDeleteEntityFiles = checkIsAdmin();
+  // The Edge Function's delete gate is can_manage_customer_attachments:
+  // public.is_admin() OR the explicit customers.manage_attachments role permission.
+  // Keep the mobile action admin-only and require the same backend RPC to be true.
+  const canDeleteVaultFiles = checkIsAdmin() && canManage;
+  const isDeletingAttachment = Boolean(deletingEntityFileId || deletingVaultFileId);
 
   const handleDeleteEntityFile = useCallback((file: EntityAttachmentRow) => {
-    if (!canDeleteEntityFiles || deletingEntityFileId) return;
-    setPendingDeleteFile(file);
-  }, [canDeleteEntityFiles, deletingEntityFileId]);
+    if (!canDeleteEntityFiles || isDeletingAttachment) return;
+    setPendingDeleteAttachment({ kind: 'entity', id: file.id, fileName: file.file_name });
+  }, [canDeleteEntityFiles, isDeletingAttachment]);
 
-  const confirmDeleteEntityFile = useCallback(async () => {
-    const target = pendingDeleteFile;
-    if (!target || deletingEntityFileId) return;
+  const handleDeleteVaultFile = useCallback((file: { id: string; file_name: string }) => {
+    if (!canDeleteVaultFiles || isDeletingAttachment) return;
+    setPendingDeleteAttachment({ kind: 'vault', id: file.id, fileName: file.file_name });
+  }, [canDeleteVaultFiles, isDeletingAttachment]);
 
-    setDeletingEntityFileId(target.id);
-    try {
-      // removeAttachment already reports the success or failure to the user.
-      const deleted = await removeAttachment(target.id);
-      if (deleted) {
-        setPendingDeleteFile(null);
-        await refetchEntityFiles();
+  const confirmDeleteAttachment = useCallback(async () => {
+    const target = pendingDeleteAttachment;
+    if (!target || isDeletingAttachment) return;
+
+    if (target.kind === 'entity') {
+      setDeletingEntityFileId(target.id);
+      try {
+        // removeAttachment already reports the success or failure to the user.
+        const deleted = await removeAttachment(target.id);
+        if (deleted) {
+          setPendingDeleteAttachment(null);
+          await refetchEntityFiles();
+        }
+      } finally {
+        setDeletingEntityFileId(null);
       }
-    } finally {
-      setDeletingEntityFileId(null);
+      return;
     }
-  }, [deletingEntityFileId, pendingDeleteFile, refetchEntityFiles, removeAttachment]);
 
-  // The delete confirmation can be dismissed with Escape, but not while a
-  // delete request is already running.
+    if (!canDeleteVaultFiles) return;
+    setDeletingVaultFileId(target.id);
+    try {
+      // The hook owns the success/error toasts and invalidates the vault query.
+      await deleteVaultMutation.mutateAsync(target.id);
+      setPendingDeleteAttachment(null);
+      await refetchVault();
+    } catch {
+      // The mutation's onError handler already shows the single destructive toast.
+    } finally {
+      setDeletingVaultFileId(null);
+    }
+  }, [
+    pendingDeleteAttachment,
+    isDeletingAttachment,
+    removeAttachment,
+    refetchEntityFiles,
+    canDeleteVaultFiles,
+    deleteVaultMutation,
+    refetchVault,
+  ]);
+
+  // The shared confirmation can be dismissed with Escape, but never mid-delete.
   useEffect(() => {
-    if (!pendingDeleteFile || deletingEntityFileId) return;
+    if (!pendingDeleteAttachment || isDeletingAttachment) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setPendingDeleteFile(null);
+        setPendingDeleteAttachment(null);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [deletingEntityFileId, pendingDeleteFile]);
+  }, [isDeletingAttachment, pendingDeleteAttachment]);
 
   const handleOpenVaultFile = useCallback(async (
     attachmentId: string,
@@ -2272,6 +2311,19 @@ export const EntityProfilePage: React.FC<{
                               >
                                 <Download className="w-4 h-4" />
                               </button>
+                              {canDeleteVaultFiles ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteVaultFile(file)}
+                                  disabled={isDeletingAttachment}
+                                  aria-label={'Delete ' + file.file_name}
+                                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[10px] bg-red-50 text-red-700 disabled:opacity-40"
+                                >
+                                  {deletingVaultFileId === file.id
+                                    ? <Loader2 className="h-4 w-4 animate-spin" />
+                                    : <Trash2 className="h-4 w-4" />}
+                                </button>
+                              ) : null}
                             </div>
                           </div>
                         ))
@@ -2301,9 +2353,9 @@ export const EntityProfilePage: React.FC<{
         onClose={handleCloseAttachmentPreview}
       />
 
-      {/* The delete confirmation lives inside the app: a native confirm() can
-          neither be styled nor focused reliably on a mobile WebView. */}
-      {pendingDeleteFile ? (
+      {/* The delete confirmation lives inside the app: a native confirm()
+          cannot be styled or focused reliably on a mobile WebView. */}
+      {pendingDeleteAttachment ? (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4"
           role="dialog"
@@ -2312,26 +2364,29 @@ export const EntityProfilePage: React.FC<{
         >
           <div className="w-full max-w-sm rounded-[16px] bg-[#1A1A2E] p-4 text-white">
             <h2 id="mobile-delete-file-title" className="break-words text-sm font-bold leading-snug">
-              Delete {pendingDeleteFile.file_name} permanently?
+              Delete {pendingDeleteAttachment.fileName} permanently?
             </h2>
             <p className="mt-2 text-xs text-white/70">This cannot be undone.</p>
             <div className="mt-4 flex gap-2">
               <button
                 type="button"
-                onClick={() => setPendingDeleteFile(null)}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-[12px] border border-white/25 bg-white/10 px-3 text-sm font-semibold text-white"
+                onClick={() => setPendingDeleteAttachment(null)}
+                disabled={isDeletingAttachment}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-[12px] border border-white/25 bg-white/10 px-3 text-sm font-semibold text-white disabled:opacity-60"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  void confirmDeleteEntityFile();
+                  void confirmDeleteAttachment();
                 }}
-                disabled={deletingEntityFileId === pendingDeleteFile.id}
+                disabled={isDeletingAttachment}
                 className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-[12px] bg-red-600 px-3 text-sm font-bold text-white disabled:opacity-60"
               >
-                {deletingEntityFileId === pendingDeleteFile.id ? (
+                {(pendingDeleteAttachment.kind === 'entity'
+                  ? deletingEntityFileId === pendingDeleteAttachment.id
+                  : deletingVaultFileId === pendingDeleteAttachment.id) ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
                   <Trash2 className="h-4 w-4" />
