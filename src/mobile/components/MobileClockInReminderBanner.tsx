@@ -7,6 +7,7 @@ import { useHRModule } from '@/contexts/HRModuleContext';
 import type { AttendanceShiftStatus } from '@/mobile/lib/clockMode';
 import {
   dismissMobileClockInReminderToday,
+  getCrmDateKey,
   isClockInExemptRole,
   isMobileClockInDismissedToday,
   shouldShowMobileClockInReminder,
@@ -33,21 +34,42 @@ export const MobileClockInReminderBanner: React.FC<MobileClockInReminderBannerPr
   attendanceStatus,
   onClockSuccess,
 }) => {
-  const { role } = useAuth();
+  const { role, user } = useAuth();
   const { hrEnabled } = useHRModule();
-  const [dismissed, setDismissed] = useState(false);
+  const [todayKey, setTodayKey] = useState(() => getCrmDateKey());
+  const [dismissed, setDismissed] = useState(() => {
+    if (!user?.id || typeof window === 'undefined' || !window.localStorage) return false;
+    return isMobileClockInDismissedToday(window.localStorage, user.id);
+  });
   const [modalOpen, setModalOpen] = useState(false);
-  const [clockedIn, setClockedIn] = useState(false);
+  const [clockedInDateKey, setClockedInDateKey] = useState<string | null>(null);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    setDismissed(isMobileClockInDismissedToday(window.localStorage));
+    if (typeof window === 'undefined') return;
+    const refreshTodayKey = () => setTodayKey(getCrmDateKey());
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshTodayKey();
+    };
+    window.addEventListener('focus', refreshTodayKey);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('focus', refreshTodayKey);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
   }, []);
 
+  useEffect(() => {
+    if (!user?.id || typeof window === 'undefined' || !window.localStorage) {
+      setDismissed(false);
+      return;
+    }
+    setDismissed(isMobileClockInDismissedToday(window.localStorage, user.id));
+  }, [user?.id, todayKey]);
+
   const visible = shouldShowMobileClockInReminder({
-    isClockedIn: clockedIn || attendanceStatus === 'clocked_in',
+    isClockedIn: clockedInDateKey === todayKey || attendanceStatus === 'clocked_in',
     isClockedOut: attendanceStatus === 'clocked_out',
-    isLoading: attendanceStatus === undefined || attendanceStatus === 'loading',
+    isLoading: attendanceStatus === undefined || attendanceStatus === 'loading' || attendanceStatus === 'error',
     isDismissedToday: dismissed,
     isExemptRole: isClockInExemptRole(role),
     isHrEnabled: hrEnabled,
@@ -57,7 +79,7 @@ export const MobileClockInReminderBanner: React.FC<MobileClockInReminderBannerPr
 
   const handleDismiss = () => {
     if (typeof window !== 'undefined' && window.localStorage) {
-      dismissMobileClockInReminderToday(window.localStorage);
+      dismissMobileClockInReminderToday(window.localStorage, user?.id);
     }
     setDismissed(true);
   };
@@ -101,7 +123,7 @@ export const MobileClockInReminderBanner: React.FC<MobileClockInReminderBannerPr
         mode="clock-in"
         onSuccess={() => {
           // The banner disappears the moment the clock-in succeeded.
-          setClockedIn(true);
+          setClockedInDateKey(todayKey);
           setModalOpen(false);
           void onClockSuccess?.();
         }}

@@ -52,6 +52,7 @@ describe('the manual reminder attribution', () => {
       candidateAssignedTo: 'Nipun Tanti',
     });
 
+    if (!attribution) throw new Error('Expected safe reminder attribution.');
     expect(attribution.created_by).toBe('Mandeep Singh');
     expect(attribution.assigned_to).toBe('Nipun Tanti');
   });
@@ -62,8 +63,7 @@ describe('the manual reminder attribution', () => {
       profileFullName: null,
     });
 
-    expect(attribution.created_by).not.toContain('@');
-    expect(attribution.created_by).toBe('System');
+    expect(attribution).toBeNull();
   });
 
   it('never writes a UUID into created_by', () => {
@@ -72,10 +72,15 @@ describe('the manual reminder attribution', () => {
       profileFullName: null,
     });
 
-    expect(attribution.created_by).not.toMatch(
-      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
-    );
-    expect(attribution.created_by).toBe('System');
+    expect(attribution).toBeNull();
+  });
+
+  it('returns null when both creator sources are missing or unsafe', () => {
+    expect(resolveReminderAttribution({})).toBeNull();
+    expect(resolveReminderAttribution({
+      candidateCreatedBy: 'someone@example.com',
+      profileFullName: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
+    })).toBeNull();
   });
 
   it('falls back to the creator when the assignee is an email address', () => {

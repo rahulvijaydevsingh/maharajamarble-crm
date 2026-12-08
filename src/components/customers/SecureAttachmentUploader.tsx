@@ -108,6 +108,8 @@ function StagedFileRow({
 
 export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const stagedFilesRef = useRef(props.mode === "stage" ? props.files : []);
+  stagedFilesRef.current = props.mode === "stage" ? props.files : [];
 
   // Only used when the file is uploaded straight away (the customer's Attachments tab): the file picked
   // but not yet confirmed.
@@ -115,6 +117,7 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [isPreparing, setIsPreparing] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const previewKind = selectedFile ? getPreviewKind(selectedFile) : "none";
@@ -140,44 +143,53 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setSuccessMessage(null);
+    setSelectedFile(null);
+    setIsPreparing(true);
     const file = e.target.files?.[0];
-    if (!file) return;
+    try {
+      if (!file) return;
 
-    // Every picked file is prepared in ONE place: the MIME type becomes
-    // canonical, a raster image is compressed and a HEIC photo is transcoded
-    // to JPEG BEFORE it reaches the encrypted customer-attachments function.
-    const prepared = await prepareAttachmentFile(file, {
-      allowedMimes: CUSTOMER_ATTACHMENT_ALLOWED_MIME_TYPES,
-      allowedExtensions: CUSTOMER_ATTACHMENT_ALLOWED_EXTENSIONS,
-      maxBytes: CUSTOMER_ATTACHMENT_MAX_BYTES,
-      compressionPreset: "standard",
-      verifyPdfMagicBytes: true,
-    });
+      // Every picked file is prepared in ONE place: the MIME type becomes
+      // canonical, a raster image is compressed and a HEIC photo is transcoded
+      // to JPEG BEFORE it reaches the encrypted customer-attachments function.
+      const prepared = await prepareAttachmentFile(file, {
+        allowedMimes: CUSTOMER_ATTACHMENT_ALLOWED_MIME_TYPES,
+        allowedExtensions: CUSTOMER_ATTACHMENT_ALLOWED_EXTENSIONS,
+        maxBytes: CUSTOMER_ATTACHMENT_MAX_BYTES,
+        compressionPreset: "standard",
+        verifyPdfMagicBytes: true,
+      });
 
-    if (isRejectedAttachment(prepared)) {
-      setValidationError(prepared.message);
-      setSelectedFile(null);
+      if (isRejectedAttachment(prepared)) {
+        setValidationError(prepared.message);
+        setPreviewUrl(null);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        return;
+      }
+
+      const preparedFile = prepared.file;
+
+      if (props.mode === "stage") {
+        // The ref always points at the latest staged list, even across rapid picks.
+        const result = addStagedFile(stagedFilesRef.current, preparedFile);
+        setValidationError(result.error);
+        if (!result.error) {
+          stagedFilesRef.current = result.files;
+          props.onFilesChange(result.files);
+        }
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        return;
+      }
+
+      setValidationError(null);
+      setSelectedFile(preparedFile);
+    } catch (error) {
+      setValidationError(error instanceof Error ? error.message : "The selected file could not be prepared.");
       setPreviewUrl(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
+    } finally {
+      setIsPreparing(false);
     }
-
-    const preparedFile = prepared.file;
-
-    if (props.mode === "stage") {
-      // New-customer form: the file goes straight into the list that is uploaded when the customer is saved.
-      // Pressing Save is the confirmation, so there is nothing to forget to confirm.
-      const result = addStagedFile(props.files, preparedFile);
-      setValidationError(result.error);
-      if (!result.error) {
-        props.onFilesChange(result.files);
-      }
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
-    }
-
-    setValidationError(null);
-    setSelectedFile(preparedFile);
   };
 
   const handleConfirmUpload = async () => {
@@ -221,7 +233,7 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
         onChange={(event) => {
           void handleFileChange(event);
         }}
-        disabled={props.disabled || isUploading}
+        disabled={props.disabled || isUploading || isPreparing}
       />
 
       {successMessage && (
@@ -242,7 +254,7 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
             type="button"
             variant="outline"
             size="sm"
-            disabled={props.disabled || isUploading}
+            disabled={props.disabled || isUploading || isPreparing}
             onClick={() => fileInputRef.current?.click()}
           >
             <Upload className="h-4 w-4 mr-2" />
@@ -291,7 +303,7 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
             <Button
               type="button"
               size="sm"
-              disabled={props.disabled || isUploading}
+              disabled={props.disabled || isUploading || isPreparing}
               onClick={handleConfirmUpload}
             >
               {isUploading ? (

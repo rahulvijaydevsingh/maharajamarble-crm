@@ -327,20 +327,31 @@ const Leads = () => {
       if (formData.reminderEnabled && newLead && !followUpTaskCreated) {
         try {
           const [rHours, rMinutes] = (formData.nextActionTime || "09:00").split(":").map(Number);
-          const actionDate = new Date(formData.nextActionDate);
-          actionDate.setHours(rHours, rMinutes, 0, 0);
-          const offsetMs = reminderOffsetMinutes * 60 * 1000;
-          const reminderDatetime = new Date(actionDate.getTime() - offsetMs);
-          await addReminder({
-            title: `Follow-up: ${formData.fullName || formData.primaryPhone}`,
-            description: `Lead: ${formData.fullName || formData.primaryPhone}`,
-            reminder_datetime: reminderDatetime.toISOString(),
-            entity_type: "lead",
-            entity_id: newLead.id,
-            assigned_to: assignedToName,
-          });
+          const isoDate = format(formData.nextActionDate, "yyyy-MM-dd");
+          const isoBase = `${isoDate}T${String(rHours).padStart(2, "0")}:${String(rMinutes).padStart(2, "0")}:00+05:30`;
+          const actionMs = Date.parse(isoBase);
+          if (!Number.isFinite(actionMs)) {
+            toast({
+              title: "Reminder skipped",
+              description: "The follow-up date or time is invalid, so no standalone reminder was created.",
+            });
+          } else {
+            const reminderDatetime = new Date(actionMs - reminderOffsetMinutes * 60 * 1000);
+            await addReminder({
+              title: `Follow-up: ${formData.fullName || formData.primaryPhone}`,
+              description: `Lead: ${formData.fullName || formData.primaryPhone}`,
+              reminder_datetime: reminderDatetime.toISOString(),
+              entity_type: "lead",
+              entity_id: newLead.id,
+              assigned_to: assignedToName,
+            });
+          }
         } catch (reminderErr) {
-          console.error("Failed to create reminder for new lead:", reminderErr);
+          toast({
+            title: "Reminder creation failed",
+            description: reminderErr instanceof Error ? reminderErr.message : "The standalone follow-up reminder could not be created.",
+            variant: "destructive",
+          });
         }
       }
 

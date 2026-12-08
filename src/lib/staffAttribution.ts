@@ -141,10 +141,12 @@ export interface ReminderAttribution {
  */
 export function resolveReminderAttribution(
   input: ReminderAttributionInput,
-): ReminderAttribution {
-  const createdBy =
-    resolveSafeStaffName(input.candidateCreatedBy ?? null, input.profileFullName ?? null) ??
-    'System';
+): ReminderAttribution | null {
+  const createdBy = resolveSafeStaffName(
+    input.candidateCreatedBy ?? null,
+    input.profileFullName ?? null,
+  );
+  if (!createdBy) return null;
   const assignedTo =
     resolveSafeStaffName(input.candidateAssignedTo ?? null, null) ?? createdBy;
   return { created_by: createdBy, assigned_to: assignedTo };

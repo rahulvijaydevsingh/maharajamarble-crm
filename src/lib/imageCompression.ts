@@ -63,6 +63,8 @@ export async function compressImageFile(
     while (!compressed || compressed.size > maxSizeBytes) {
       canvas.width = width;
       canvas.height = height;
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
       context.drawImage(image, 0, 0, width, height);
 
       let quality = initialQuality;

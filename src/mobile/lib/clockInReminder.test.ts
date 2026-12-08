@@ -51,6 +51,14 @@ describe('shouldShowMobileClockInReminder', () => {
     expect(shouldShowMobileClockInReminder({ ...ready, isClockedOut: true })).toBe(false);
   });
 
+  it('hides while attendanceStatus is error', () => {
+    const attendanceStatus: 'error' = 'error';
+    expect(shouldShowMobileClockInReminder({
+      ...ready,
+      isLoading: attendanceStatus === 'error',
+    })).toBe(false);
+  });
+
   it('hides while the attendance row is still loading', () => {
     expect(shouldShowMobileClockInReminder({ ...ready, isLoading: true })).toBe(false);
   });
@@ -76,9 +84,10 @@ describe('shouldShowMobileClockInReminder', () => {
 describe('the per-day dismissal', () => {
   it('uses the CRM date in the key', () => {
     expect(getCrmDateKey(MORNING)).toBe('2026-12-08');
-    expect(getMobileClockInDismissKey(MORNING)).toBe(
-      'mm_mobile_clockin_reminder_dismissed_2026-12-08',
+    expect(getMobileClockInDismissKey('user-a', MORNING)).toBe(
+      'mm_mobile_clockin_reminder_dismissed_user-a_2026-12-08',
     );
+    expect(getMobileClockInDismissKey(null, MORNING)).toBeNull();
   });
 
   it('rolls over at midnight IST, not at midnight UTC', () => {
@@ -88,18 +97,27 @@ describe('the per-day dismissal', () => {
 
   it('suppresses the banner for the rest of the day', () => {
     const storage = createStorage();
-    dismissMobileClockInReminderToday(storage, MORNING);
-    expect(isMobileClockInDismissedToday(storage, MORNING)).toBe(true);
-    expect(storage.values.get('mm_mobile_clockin_reminder_dismissed_2026-12-08')).toBe('true');
+    dismissMobileClockInReminderToday(storage, 'user-a', MORNING);
+    expect(isMobileClockInDismissedToday(storage, 'user-a', MORNING)).toBe(true);
+    expect(storage.values.get('mm_mobile_clockin_reminder_dismissed_user-a_2026-12-08')).toBe('true');
   });
 
   it('resets cleanly on the next CRM day', () => {
     const storage = createStorage();
-    dismissMobileClockInReminderToday(storage, MORNING);
+    dismissMobileClockInReminderToday(storage, 'user-a', MORNING);
 
-    expect(isMobileClockInDismissedToday(storage, MORNING)).toBe(true);
-    expect(isMobileClockInDismissedToday(storage, NEXT_DAY_EARLY)).toBe(false);
-    expect(isMobileClockInDismissedToday(storage, TWO_DAYS_LATER)).toBe(false);
+    expect(isMobileClockInDismissedToday(storage, 'user-a', MORNING)).toBe(true);
+    expect(isMobileClockInDismissedToday(storage, 'user-a', NEXT_DAY_EARLY)).toBe(false);
+    expect(isMobileClockInDismissedToday(storage, 'user-a', TWO_DAYS_LATER)).toBe(false);
+  });
+
+  it('keeps a user A dismissal from suppressing user B', () => {
+    const storage = createStorage();
+    dismissMobileClockInReminderToday(storage, 'user-a', MORNING);
+
+    expect(isMobileClockInDismissedToday(storage, 'user-a', MORNING)).toBe(true);
+    expect(isMobileClockInDismissedToday(storage, 'user-b', MORNING)).toBe(false);
+    expect(isMobileClockInDismissedToday(storage, null, MORNING)).toBe(false);
   });
 
   it('never crashes on a blocked storage', () => {
@@ -112,8 +130,9 @@ describe('the per-day dismissal', () => {
       },
     };
 
-    expect(isMobileClockInDismissedToday(broken, MORNING)).toBe(false);
-    expect(() => dismissMobileClockInReminderToday(broken, MORNING)).not.toThrow();
-    expect(isMobileClockInDismissedToday(null, MORNING)).toBe(false);
+    expect(isMobileClockInDismissedToday(broken, 'user-a', MORNING)).toBe(false);
+    expect(() => dismissMobileClockInReminderToday(broken, 'user-a', MORNING)).not.toThrow();
+    expect(isMobileClockInDismissedToday(null, 'user-a', MORNING)).toBe(false);
+    expect(() => dismissMobileClockInReminderToday(storage, null, MORNING)).not.toThrow();
   });
 });

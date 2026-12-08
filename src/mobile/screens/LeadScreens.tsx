@@ -1549,6 +1549,17 @@ export const MobileLeadForm: React.FC<{
       });
       return created ? { id: created.id } : null;
     },
+    dismissLeadFollowUpReminder: async (leadId: string) => {
+      const { error } = await supabase
+        .from('reminders')
+        .update({ is_dismissed: true })
+        .eq('entity_type', 'lead')
+        .eq('entity_id', leadId)
+        .eq('is_dismissed', false)
+        .eq('is_auto_task_reminder', false)
+        .ilike('title', 'Follow-up:%');
+      if (error) throw error;
+    },
     addReminder: async (reminder) => {
       await addReminder({
         title: reminder.title,

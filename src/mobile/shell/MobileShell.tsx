@@ -1229,7 +1229,12 @@ export const NotificationsDrawer: React.FC<{
   // email) and the Realtime channel stays with the NotificationsProvider, so
   // no second channel is ever opened here.
   const { user } = useAuth();
-  const { data: alerts = [] } = useNotifications(
+  const {
+    data: alerts = [],
+    hasMore: hasMoreAlerts,
+    loadingMore: loadingMoreAlerts,
+    loadMoreNotifications: loadMoreAlerts,
+  } = useNotifications(
     user?.id || "",
     false,
     user?.email || undefined,
@@ -1279,7 +1284,9 @@ export const NotificationsDrawer: React.FC<{
     newItems.length > 0 ? 'new' : 'active',
   );
   // The drawer carries two sections: the reminders (unchanged) and the alerts.
-  const [section, setSection] = useState<'reminders' | 'alerts'>('reminders');
+  const [section, setSection] = useState<'reminders' | 'alerts'>(() =>
+    dueReminders.length === 0 && unreadAlertsCount > 0 ? 'alerts' : 'reminders',
+  );
   const visibleItems = activeTab === 'new' ? newItems : activeItems;
 
   // Locally-queued offline mutations, keyed per reminder+action so repeated
@@ -1607,7 +1614,7 @@ export const NotificationsDrawer: React.FC<{
                 onClick={handleMarkAllAlertsRead}
                 className="min-h-[44px] px-3 rounded-[10px] text-xs font-semibold text-[#1A1A2E] border border-[#E2E8F0] bg-[#F8F9FA] whitespace-nowrap"
               >
-                Mark all read
+                Clear all
               </button>
             )}
           </div>
@@ -1665,6 +1672,18 @@ export const NotificationsDrawer: React.FC<{
                   </div>
                 </div>
               ))
+            )}
+            {hasMoreAlerts && (
+              <div className="border-t border-[#E2E8F0] p-3">
+                <button
+                  type="button"
+                  onClick={loadMoreAlerts}
+                  disabled={loadingMoreAlerts}
+                  className="w-full min-h-[44px] rounded-[10px] border border-[#E2E8F0] bg-white text-sm font-semibold text-[#1A1A2E] disabled:opacity-50"
+                >
+                  {loadingMoreAlerts ? 'Loading…' : 'Load more alerts'}
+                </button>
+              </div>
             )}
           </div>
           </>

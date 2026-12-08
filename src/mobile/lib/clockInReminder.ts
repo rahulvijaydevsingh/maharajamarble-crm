@@ -88,18 +88,25 @@ export function getCrmDateKey(now: Date = new Date()): string {
 }
 
 /** The localStorage key that suppresses the banner for one CRM day. */
-export function getMobileClockInDismissKey(now: Date = new Date()): string {
-  return `${MOBILE_CLOCK_IN_DISMISS_KEY_PREFIX}${getCrmDateKey(now)}`;
+export function getMobileClockInDismissKey(
+  userId: string | null | undefined,
+  now: Date = new Date(),
+): string | null {
+  if (!userId) return null;
+  return `${MOBILE_CLOCK_IN_DISMISS_KEY_PREFIX}${userId}_${getCrmDateKey(now)}`;
 }
 
 /** True when the banner was already dismissed for the current CRM day. */
 export function isMobileClockInDismissedToday(
   storage: ClockInReminderStorage | null | undefined,
+  userId: string | null | undefined,
   now: Date = new Date(),
 ): boolean {
-  if (!storage) return false;
+  if (!storage || !userId) return false;
+  const key = getMobileClockInDismissKey(userId, now);
+  if (!key) return false;
   try {
-    return storage.getItem(getMobileClockInDismissKey(now)) === 'true';
+    return storage.getItem(key) === 'true';
   } catch {
     // A blocked storage must never crash the Today screen.
     return false;
@@ -109,11 +116,14 @@ export function isMobileClockInDismissedToday(
 /** Suppresses the banner for the rest of the current CRM day. */
 export function dismissMobileClockInReminderToday(
   storage: ClockInReminderStorage | null | undefined,
+  userId: string | null | undefined,
   now: Date = new Date(),
 ): void {
-  if (!storage) return;
+  if (!storage || !userId) return;
+  const key = getMobileClockInDismissKey(userId, now);
+  if (!key) return;
   try {
-    storage.setItem(getMobileClockInDismissKey(now), 'true');
+    storage.setItem(key, 'true');
   } catch {
     // Best effort: the banner simply comes back on the next render.
   }

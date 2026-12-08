@@ -251,6 +251,7 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
   }, [applyAssigneeFilter, entityId, entityType, toast]);
 
   const addReminder = async (reminder: ReminderInsert) => {
+    let attributionBlocked = false;
     try {
       // INVARIANT-04: `created_by` and `assigned_to` store a canonical staff
       // full name. The database default writes the signed-in user's EMAIL
@@ -261,6 +262,12 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
         candidateAssignedTo: reminder.assigned_to,
         profileFullName: profile?.full_name ?? null,
       });
+      if (!attribution) {
+        attributionBlocked = true;
+        const message = "Your staff profile needs a valid full name before reminders can be created.";
+        toast({ title: "Unable to create reminder", description: message, variant: "destructive" });
+        throw new Error(message);
+      }
       const { created_by: _cb, assigned_to: _ab, ...reminderWithoutAttribution } = reminder;
       const { data, error } = await supabase
         .from("reminders")
@@ -300,11 +307,13 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
       } catch (_) {}
       return data;
     } catch (error: any) {
-      toast({
-        title: "Error adding reminder",
-        description: error.message,
-        variant: "destructive",
-      });
+      if (!attributionBlocked) {
+        toast({
+          title: "Error adding reminder",
+          description: error.message,
+          variant: "destructive",
+        });
+      }
       throw error;
     }
   };

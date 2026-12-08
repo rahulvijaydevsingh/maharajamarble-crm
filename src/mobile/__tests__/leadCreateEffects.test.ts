@@ -2,8 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   LEAD_CREATE_STEPS,
+  buildFirstFollowUpReminder,
   buildFirstFollowUpReminderTitle,
+  buildFirstFollowUpTask,
   buildFirstFollowUpTaskTitle,
+  computeReminderDatetime,
+  normalizeReminderOffsetMinutes,
   describeFailedSteps,
   retryLeadCreateEffects,
   runLeadCreateEffects,
@@ -190,6 +194,32 @@ describe('runLeadCreateEffects', () => {
     expect(String(toasts[0].title)).toContain('follow-up task');
   });
 
+  it('dismisses a prior lead-scoped fallback reminder after a retry creates the task', async () => {
+    let failTask = true;
+    const { deps, calls } = makeDeps({
+      addTask: vi.fn(async () => {
+        calls.push('follow_up_task');
+        if (failTask) throw new Error('task insert failed');
+        return { id: 'task-1' };
+      }),
+      dismissLeadFollowUpReminder: vi.fn(async (leadId: string) => {
+        calls.push(`dismiss_fallback:${leadId}`);
+      }),
+    });
+
+    const first = await runLeadCreateEffects(baseInput(), deps);
+    expect(first.failedSteps).toEqual(['follow_up_task']);
+    expect(deps.dismissLeadFollowUpReminder).not.toHaveBeenCalled();
+
+    failTask = false;
+    const start = calls.length;
+    const retry = await retryLeadCreateEffects(baseInput(), deps, first.failedSteps);
+
+    expect(retry.failedSteps).toEqual([]);
+    expect(deps.dismissLeadFollowUpReminder).toHaveBeenCalledWith('lead-1');
+    expect(calls.slice(start)).toEqual(['follow_up_task', 'dismiss_fallback:lead-1']);
+  });
+
   it('retries ONLY the failed step and never creates a second lead', async () => {
     const addLead = vi.fn(async () => ({ id: 'lead-1' }));
     let failTask = true;
@@ -243,6 +273,57 @@ describe('leadCreateEffects helpers', () => {
 
   it('builds the desktop task title', () => {
     expect(buildFirstFollowUpTaskTitle('Riya Sharma')).toBe('First Follow-up: Riya Sharma');
+  });
+
+  it('builds the canonical task and standalone reminder payloads', () => {
+    const input = baseInput({ relatedEntityType: 'professional', relatedEntityId: 'pro-1' });
+    const task = buildFirstFollowUpTask(input);
+    const reminder = buildFirstFollowUpReminder(input);
+    if (!reminder) throw new Error('Expected a valid reminder payload.');
+
+    expect(task).toMatchObject({
+      assigned_to: 'Vijay Kumar',
+      created_by: 'Meera Sharma',
+      reminder: true,
+      reminder_time: '30',
+      related_entity_type: 'professional',
+      related_entity_id: 'pro-1',
+    });
+    expect(reminder).toMatchObject({
+      title: 'Follow-up: Riya Sharma',
+      description: 'Lead: Riya Sharma',
+      entity_type: 'lead',
+      entity_id: 'lead-1',
+      assigned_to: 'Vijay Kumar',
+    });
+  });
+
+  it('uses an explicit +05:30 reminder instant regardless of the device timezone', () => {
+    try {
+      vi.stubEnv('TZ', 'UTC');
+      const utcResult = computeReminderDatetime('2026-12-10', '10:00', 30);
+      vi.stubEnv('TZ', 'Asia/Kolkata');
+      const istResult = computeReminderDatetime('2026-12-10', '10:00', 30);
+      expect(utcResult).toBe('2026-12-10T04:30:00.000Z');
+      expect(istResult).toBe(utcResult);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('fails closed for invalid follow-up date or time', () => {
+    expect(computeReminderDatetime('not-a-date', '10:00')).toBeNull();
+    expect(computeReminderDatetime('2026-02-30', '10:00')).toBeNull();
+    expect(computeReminderDatetime('2026-12-10', '25:90')).toBeNull();
+    expect(buildFirstFollowUpReminder(baseInput({ dueDate: 'not-a-date' }))).toBeNull();
+  });
+
+  it('normalizes reminder offsets to whole non-negative minutes', () => {
+    expect(normalizeReminderOffsetMinutes(undefined)).toBe(30);
+    expect(normalizeReminderOffsetMinutes(null)).toBe(30);
+    expect(normalizeReminderOffsetMinutes(-5)).toBe(0);
+    expect(normalizeReminderOffsetMinutes(45.4)).toBe(45);
+    expect(normalizeReminderOffsetMinutes(15)).toBe(15);
   });
 });
 

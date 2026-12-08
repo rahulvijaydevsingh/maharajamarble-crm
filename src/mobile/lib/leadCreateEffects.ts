@@ -203,6 +203,8 @@ export interface LeadCreateEffectsDeps {
   linkReferral: (leadId: string) => Promise<void>;
   /** Creates the follow-up task and returns the created row. */
   addTask: (task: LeadCreateTaskPayload) => Promise<{ id?: string } | null | undefined>;
+  /** Best-effort cleanup of a prior lead-scoped fallback reminder after task creation succeeds. */
+  dismissLeadFollowUpReminder?: (leadId: string) => Promise<void>;
   /** Creates the reminder for the follow-up task. */
   addReminder: (reminder: LeadCreateReminderPayload) => Promise<void>;
   /** Sends the assignee notification. */
@@ -250,12 +252,29 @@ export function computeReminderDatetime(
   dueDate: string,
   dueTime: string,
   offsetMinutes: number = 30,
-): string {
-  const time = /^\d{2}:\d{2}/.test(dueTime ?? '') ? dueTime : '09:00';
-  const action = new Date(`${dueDate}T${time}:00`);
-  if (Number.isNaN(action.getTime())) return new Date().toISOString();
+): string | null {
+  const normalizedTime = typeof dueTime === 'string' ? dueTime.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || !/^\d{2}:\d{2}$/.test(normalizedTime)) {
+    return null;
+  }
+
+  const [year, month, day] = dueDate.split('-').map(Number);
+  const [hours, minutes] = normalizedTime.split(':').map(Number);
+  const calendarDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarDate.getUTCFullYear() !== year ||
+    calendarDate.getUTCMonth() !== month - 1 ||
+    calendarDate.getUTCDate() !== day ||
+    hours > 23 ||
+    minutes > 59
+  ) {
+    return null;
+  }
+
+  const actionMs = Date.parse(`${dueDate}T${normalizedTime}:00+05:30`);
+  if (!Number.isFinite(actionMs)) return null;
   const offset = Number.isFinite(offsetMinutes) ? offsetMinutes : 30;
-  return new Date(action.getTime() - offset * 60 * 1000).toISOString();
+  return new Date(actionMs - offset * 60 * 1000).toISOString();
 }
 
 /**
@@ -301,15 +320,18 @@ export function buildFirstFollowUpTask(
  */
 export function buildFirstFollowUpReminder(
   input: LeadCreateEffectsInput,
-): LeadCreateReminderPayload {
+): LeadCreateReminderPayload | null {
+  const reminderDatetime = computeReminderDatetime(
+    input.dueDate,
+    input.dueTime,
+    input.reminderOffsetMinutes,
+  );
+  if (!reminderDatetime) return null;
+
   return {
     title: buildFirstFollowUpReminderTitle(input.leadName),
     description: `Lead: ${input.leadName}`,
-    reminder_datetime: computeReminderDatetime(
-      input.dueDate,
-      input.dueTime,
-      input.reminderOffsetMinutes,
-    ),
+    reminder_datetime: reminderDatetime,
     entity_type: 'lead',
     entity_id: input.leadId,
     assigned_to: input.assignedTo,
@@ -364,6 +386,13 @@ async function runStep(
       return undefined;
     case 'follow_up_task': {
       const created = await deps.addTask(buildFirstFollowUpTask(input));
+      if (created?.id) {
+        try {
+          await deps.dismissLeadFollowUpReminder?.(input.leadId);
+        } catch {
+          // A failed cleanup must not invalidate the newly-created task.
+        }
+      }
       return created?.id ?? undefined;
     }
     case 'reminder': {
@@ -375,7 +404,9 @@ async function runStep(
       // second, hand-written entity_type "task" reminder would duplicate it
       // in the bell — so only a lead WITHOUT a follow-up task gets one here.
       if (taskId) return undefined;
-      await deps.addReminder(buildFirstFollowUpReminder(input));
+      const reminder = buildFirstFollowUpReminder(input);
+      if (!reminder) return undefined;
+      await deps.addReminder(reminder);
       return undefined;
     }
     case 'notification': {

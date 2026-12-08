@@ -126,17 +126,6 @@ BEGIN
        AND NEW.snoozed_until IS NOT NULL THEN
       v_snooze_target := GREATEST(NEW.snoozed_until, now());
 
-      IF NEW.reminder IS NOT TRUE THEN
-        UPDATE public.reminders
-           SET is_dismissed = true,
-               updated_at = now()
-         WHERE LOWER(entity_type) IN ('task', 'tasks')
-           AND entity_id = NEW.id
-           AND is_dismissed = false
-           AND is_auto_task_reminder = true;
-        RETURN NEW;
-      END IF;
-
       -- Option A: Silence already-overdue or earlier manual reminders on this task
       -- so snoozing clears the Bell immediately and rings one clean reminder at wake time.
       -- Genuine future custom reminders scheduled strictly AFTER v_snooze_target stay intact.
@@ -151,6 +140,17 @@ BEGIN
                reminder_datetime,
                COALESCE(CASE WHEN is_snoozed THEN snooze_until END, reminder_datetime)
              ) <= v_snooze_target;
+
+      IF NEW.reminder IS NOT TRUE THEN
+        UPDATE public.reminders
+           SET is_dismissed = true,
+               updated_at = now()
+         WHERE LOWER(entity_type) IN ('task', 'tasks')
+           AND entity_id = NEW.id
+           AND is_dismissed = false
+           AND is_auto_task_reminder = true;
+        RETURN NEW;
+      END IF;
 
       INSERT INTO public.reminders (
         title,

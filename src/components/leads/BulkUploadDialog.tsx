@@ -241,6 +241,15 @@ export function BulkUploadDialog({
 
   // Photo upload state
   const [photoLeads, setPhotoLeads] = useState<PhotoLeadData[]>([]);
+  const photoPreviewUrlsRef = useRef<Set<string>>(new Set());
+  const revokePhotoPreviewUrl = useCallback((url: string) => {
+    URL.revokeObjectURL(url);
+    photoPreviewUrlsRef.current.delete(url);
+  }, []);
+  const revokeAllPhotoPreviewUrls = useCallback(() => {
+    photoPreviewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    photoPreviewUrlsRef.current.clear();
+  }, []);
   const [currentPhotoIndex, setCurrentPhotoIndex] = useState(0);
   const [isExtractingGPS, setIsExtractingGPS] = useState(false);
   const [extractGPSEnabled, setExtractGPSEnabled] = useState(true);
@@ -290,6 +299,8 @@ export function BulkUploadDialog({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, step, activeTab, currentPhotoIndex]);
 
+  useEffect(() => () => revokeAllPhotoPreviewUrls(), [revokeAllPhotoPreviewUrls]);
+
   // Auto-save every 30 seconds
   useEffect(() => {
     if (step !== "validate" || activeTab !== "photo" || photoLeads.length === 0) return;
@@ -302,6 +313,7 @@ export function BulkUploadDialog({
   }, [step, activeTab, photoLeads]);
 
   const resetState = () => {
+    revokeAllPhotoPreviewUrls();
     setStep("upload");
     setExcelFile(null);
     setRawExcelRows([]);
@@ -1000,6 +1012,12 @@ export function BulkUploadDialog({
     const selectedFiles = Array.from(files);
     e.target.value = "";
 
+    // Replacing the photo batch releases every previous preview before the
+    // new batch creates and registers its own object URLs.
+    revokeAllPhotoPreviewUrls();
+    setPhotoLeads([]);
+    setCurrentPhotoIndex(0);
+
     // The picker advertises "up to 50 photos, max 10MB each" — both limits
     // are enforced here, and every photo is compressed before it is staged.
     const cappedFiles = selectedFiles.slice(0, MAX_BULK_PHOTOS);
@@ -1038,6 +1056,7 @@ export function BulkUploadDialog({
       }
       const file = prepared.file;
       const previewUrl = URL.createObjectURL(file);
+      photoPreviewUrlsRef.current.add(previewUrl);
       
       newPhotoLeads.push({
         id: `photo_${Date.now()}_${i}_${Math.random().toString(36).substr(2, 9)}`,
@@ -1088,6 +1107,8 @@ export function BulkUploadDialog({
   };
 
   const removePhotoFromBatch = (index: number) => {
+    const removed = photoLeads[index];
+    if (removed) revokePhotoPreviewUrl(removed.previewUrl);
     const updated = photoLeads.filter((_, i) => i !== index);
     setPhotoLeads(updated);
     if (updated.length === 0) {

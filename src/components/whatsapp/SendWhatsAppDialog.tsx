@@ -247,6 +247,7 @@ export function SendWhatsAppDialog({
       // transcoded to JPEG before it is staged, so the slab veining stays
       // crisp and the upload stays small.
       const prepared = await prepareWhatsAppMediaFile(file);
+      if (session !== sessionRef.current) return;
       if (isRejectedAttachment(prepared)) {
         setError(prepared.message);
         return;

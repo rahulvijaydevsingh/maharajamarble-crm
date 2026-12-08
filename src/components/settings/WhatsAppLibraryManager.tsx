@@ -54,6 +54,7 @@ export function WhatsAppLibraryManager() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState<WhatsAppLibraryCategory>("catalogue");
+  const [isPreparing, setIsPreparing] = useState(false);
 
   const usedBytes = useMemo(
     () => items.filter((item) => item.active).reduce((sum, item) => sum + Number(item.size_bytes ?? 0), 0),
@@ -65,6 +66,7 @@ export function WhatsAppLibraryManager() {
       toast({ title: "Choose a file", description: "Select a PDF or image to upload.", variant: "destructive" });
       return;
     }
+    setIsPreparing(true);
     try {
       // A photo is compressed and a HEIC photo is transcoded to JPEG before it
       // reaches the library; a PDF keeps its bytes and its 16 MiB limit.
@@ -91,6 +93,8 @@ export function WhatsAppLibraryManager() {
       if (picker) picker.value = "";
     } catch {
       // The hook reports the error through a toast.
+    } finally {
+      setIsPreparing(false);
     }
   };
 
@@ -157,6 +161,7 @@ export function WhatsAppLibraryManager() {
               type="file"
               accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
               onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+              disabled={isPreparing || mutating}
             />
             {file && <p className="text-xs text-muted-foreground">{file.name} · {formatBytes(file.size)}</p>}
           </div>
@@ -193,7 +198,7 @@ export function WhatsAppLibraryManager() {
             />
           </div>
           <div className="md:col-span-2 flex justify-end">
-            <Button onClick={() => void submit()} disabled={mutating || !file}>
+            <Button onClick={() => void submit()} disabled={isPreparing || mutating || !file}>
               {mutating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}
               Upload to library
             </Button>

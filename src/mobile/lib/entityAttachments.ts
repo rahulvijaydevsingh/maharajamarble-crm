@@ -132,6 +132,9 @@ export async function uploadMobileEntityAttachmentFile({
   if (file.size <= 0) {
     throw new Error('This file is empty and cannot be uploaded.');
   }
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Files must be 10 MB or smaller.');
+  }
   // The stored MIME type is canonical — the shared normalizer turns the
   // Android "image/jpg" and an empty "application/octet-stream" into the same
   // value the Desktop preview gate expects, so the preview gate and the
