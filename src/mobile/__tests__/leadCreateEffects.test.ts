@@ -77,7 +77,9 @@ describe('runLeadCreateEffects', () => {
 
     const result = await runLeadCreateEffects(baseInput(), deps);
 
-    expect(calls).toEqual(STEP_ORDER);
+    // The follow-up task owns the reminder row, so the "reminder" step is a
+    // no-op: it never writes a second reminder.
+    expect(calls).toEqual(['professionals', 'referral', 'follow_up_task', 'notification']);
     expect(result.completedSteps).toEqual(STEP_ORDER);
     expect(result.failedSteps).toEqual([]);
     expect(result.leadId).toBe('lead-1');
@@ -107,19 +109,33 @@ describe('runLeadCreateEffects', () => {
     });
   });
 
-  it('creates the task-scoped reminder when the alarm is enabled', async () => {
-    const { deps, reminders } = makeDeps();
+  it('leaves the reminder to the follow-up task, so it is never written twice', async () => {
+    const { deps, reminders, tasks } = makeDeps();
 
     const result = await runLeadCreateEffects(baseInput({ reminderEnabled: true }), deps);
+
+    // The Postgres trigger turns the task fields into exactly one reminder.
+    expect(reminders).toHaveLength(0);
+    expect(tasks[0]).toMatchObject({ reminder: true, reminder_time: '30' });
+    expect(result.createdTaskId).toBe('task-1');
+  });
+
+  it('writes a lead-scoped reminder only when there is no follow-up task', async () => {
+    const { deps, reminders } = makeDeps({
+      addTask: vi.fn(async () => {
+        throw new Error('task insert rejected');
+      }),
+    });
+
+    await runLeadCreateEffects(baseInput({ reminderEnabled: true }), deps);
 
     expect(reminders).toHaveLength(1);
     expect(reminders[0]).toMatchObject({
       title: buildFirstFollowUpReminderTitle('Riya Sharma'),
-      entity_type: 'task',
-      entity_id: 'task-1',
+      entity_type: 'lead',
+      entity_id: 'lead-1',
       assigned_to: 'Vijay Kumar',
     });
-    expect(result.createdTaskId).toBe('task-1');
   });
 
   it('creates NO reminder when the alarm is unchecked', async () => {

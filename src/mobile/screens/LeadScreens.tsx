@@ -1537,6 +1537,9 @@ export const MobileLeadForm: React.FC<{
         lead_id: task.lead_id,
         created_by: task.created_by,
         reminder: task.reminder,
+        // The trigger needs the offset to fire the reminder before the
+        // follow-up — it is the single writer of the task reminder.
+        reminder_time: task.reminder_time ?? null,
         ...(task.related_entity_type && task.related_entity_id
           ? {
               related_entity_type: task.related_entity_type,

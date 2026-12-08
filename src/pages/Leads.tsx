@@ -288,8 +288,14 @@ const Leads = () => {
         }
       }
 
+      // How many minutes before the follow-up the reminder fires.
+      const parsedReminderOffset = parseInt(formData.reminderTime || "30", 10);
+      const reminderOffsetMinutes = Number.isFinite(parsedReminderOffset)
+        ? Math.max(0, parsedReminderOffset)
+        : 30;
+
       // Create associated task
-      let createdTaskId: string | undefined;
+      let followUpTaskCreated = false;
       if (generatedTask && newLead) {
         const createdTask = await addTask({
           title: generatedTask.title,
@@ -302,27 +308,35 @@ const Leads = () => {
           due_time: formData.nextActionTime,
           lead_id: newLead.id,
           created_by: staffFullName,
+          // The follow-up task is the SINGLE writer of the follow-up reminder:
+          // the Postgres trigger turns these two fields into exactly one
+          // "Reminder: <task title>" row.
+          reminder: Boolean(formData.reminderEnabled),
+          reminder_time: String(reminderOffsetMinutes),
           ...(primaryProfessionalId
             ? { related_entity_type: "professional", related_entity_id: primaryProfessionalId }
             : {}),
         });
-        createdTaskId = createdTask?.id;
+        followUpTaskCreated = Boolean(createdTask?.id);
       }
 
-      // Create reminder if requested
-      if (formData.reminderEnabled && newLead) {
+      // Create a standalone reminder ONLY when no follow-up task was created.
+      // When the task exists, trg_sync_task_reminders_on_task_change owns the
+      // reminder row — a second, hand-written entity_type "task" reminder
+      // would show up twice in the bell.
+      if (formData.reminderEnabled && newLead && !followUpTaskCreated) {
         try {
           const [rHours, rMinutes] = (formData.nextActionTime || "09:00").split(":").map(Number);
           const actionDate = new Date(formData.nextActionDate);
           actionDate.setHours(rHours, rMinutes, 0, 0);
-          const offsetMs = parseInt(formData.reminderTime || "30") * 60 * 1000;
+          const offsetMs = reminderOffsetMinutes * 60 * 1000;
           const reminderDatetime = new Date(actionDate.getTime() - offsetMs);
           await addReminder({
             title: `Follow-up: ${formData.fullName || formData.primaryPhone}`,
             description: `Lead: ${formData.fullName || formData.primaryPhone}`,
             reminder_datetime: reminderDatetime.toISOString(),
-            entity_type: createdTaskId ? "task" : "lead",
-            entity_id: createdTaskId || newLead.id,
+            entity_type: "lead",
+            entity_id: newLead.id,
             assigned_to: assignedToName,
           });
         } catch (reminderErr) {
