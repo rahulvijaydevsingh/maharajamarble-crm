@@ -34,6 +34,14 @@ import {
   partitionRemindersForBell,
 } from '@/lib/reminderBellState';
 import { useUnreadCounts } from '@/hooks/useChat';
+import {
+  useDismissNotification,
+  useMarkAllNotificationsRead,
+  useMarkNotificationRead,
+  useNotifications,
+  useUnreadNotificationCount,
+} from '@/hooks/useNotifications';
+import type { Notification } from '@/types/automation';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -42,7 +50,13 @@ import { useNavigate } from 'react-router-dom';
 
 import { useWeakSignalOutbox } from '@/mobile/outbox/WeakSignalOutboxContext';
 import { useVersionCheck } from '@/mobile/hooks/useVersionCheck';
-import { buildMobileNotifications } from '@/mobile/lib/mobileNotifications';
+import {
+  buildMobileNotifications,
+  computeMobileBellBadgeCount,
+  formatMobileBadgeCount,
+  formatRelativeIstTimestamp,
+  resolveAlertTargetRoute,
+} from '@/mobile/lib/mobileNotifications';
 import { isAndroidDevice, useNow } from '@/mobile/lib/notificationAlerts';
 import { formatShortDateTime, toLocalDateInputValue, toLocalTimeInputValue } from '@/mobile/lib/format';
 import {
@@ -213,12 +227,26 @@ export const PersistentTopBar: React.FC<{
   // The tick lives here in the leaf — re-rendering the whole /m tree every 30s
   // for one badge number was the old behaviour.
   const nowMs = useNow(30_000);
+  // The alerts come from the same shared hook the Desktop dropdown uses, so
+  // the Realtime channel is owned by the NotificationsProvider and never
+  // duplicated here.
+  const { user } = useAuth();
+  const { data: unreadAlertsCount = 0 } = useUnreadNotificationCount(
+    user?.id || "",
+    user?.email || undefined,
+  );
 
   const unreadMessagesCount = unreadCounts?.messages ?? 0;
   const unreadNotificationsCount = useMemo(
     () => partitionRemindersForBell(reminders, clearedAt, nowMs).newDue.length,
     [clearedAt, nowMs, reminders],
   );
+  // The Desktop shows the reminders AND the alerts in one bell badge.
+  const bellBadgeCount = computeMobileBellBadgeCount(
+    unreadNotificationsCount,
+    unreadAlertsCount,
+  );
+  const bellBadgeLabel = formatMobileBadgeCount(bellBadgeCount);
 
   return (
     <header className="sticky top-0 z-30 h-14 bg-[#1A1A2E] text-white px-4 flex items-center justify-between gap-3 shrink-0">
@@ -260,13 +288,13 @@ export const PersistentTopBar: React.FC<{
         <button
           type="button"
           onClick={onOpenNotifications}
-          aria-label={`Notifications${unreadNotificationsCount > 0 ? `, ${unreadNotificationsCount} unread` : ''}`}
+          aria-label={`Notifications${bellBadgeCount > 0 ? `, ${bellBadgeCount} unread` : ''}`}
           className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[10px] text-white hover:bg-white/10 active:bg-white/15"
         >
           <Bell className="w-5 h-5" />
-          {unreadNotificationsCount > 0 && (
+          {bellBadgeCount > 0 && (
             <span className="absolute top-1.5 right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-white font-utility text-[10px] font-bold flex items-center justify-center">
-              {unreadNotificationsCount}
+              {bellBadgeLabel}
             </span>
           )}
         </button>
@@ -1196,6 +1224,23 @@ export const NotificationsDrawer: React.FC<{
   const { getOptionLabel } = useMobileControlPanel();
   const { isOnline, enqueue } = useWeakSignalOutbox();
   const { toast } = useToast();
+  // The alerts are the same stream the Desktop dropdown shows: the shared
+  // hook reads the `notifications` table for the signed-in user (UUID AND
+  // email) and the Realtime channel stays with the NotificationsProvider, so
+  // no second channel is ever opened here.
+  const { user } = useAuth();
+  const { data: alerts = [] } = useNotifications(
+    user?.id || "",
+    false,
+    user?.email || undefined,
+  );
+  const { data: unreadAlertsCount = 0 } = useUnreadNotificationCount(
+    user?.id || "",
+    user?.email || undefined,
+  );
+  const markAlertAsRead = useMarkNotificationRead();
+  const markAllAlertsAsRead = useMarkAllNotificationsRead();
+  const dismissAlert = useDismissNotification();
   // The tick lives here in the leaf, and it stays OUT of the entity-mapping
   // memo below — entity names/roles only change with the data, not the clock.
   const nowMs = useNow(30_000);
@@ -1233,6 +1278,8 @@ export const NotificationsDrawer: React.FC<{
   const [activeTab, setActiveTab] = useState<'new' | 'active'>(() =>
     newItems.length > 0 ? 'new' : 'active',
   );
+  // The drawer carries two sections: the reminders (unchanged) and the alerts.
+  const [section, setSection] = useState<'reminders' | 'alerts'>('reminders');
   const visibleItems = activeTab === 'new' ? newItems : activeItems;
 
   // Locally-queued offline mutations, keyed per reminder+action so repeated
@@ -1290,6 +1337,30 @@ export const NotificationsDrawer: React.FC<{
       return;
     }
     void dismissReminder(reminder.id);
+  };
+
+  const handleMarkAllAlertsRead = () => {
+    markAllAlertsAsRead.mutate({ userId: user?.id, userEmail: user?.email });
+  };
+
+  /**
+   * A tapped alert is marked as read and — when it points at a record — the
+   * drawer navigates to that record. A system-level alert simply closes the
+   * drawer.
+   */
+  const handleAlertClick = (alert: Notification) => {
+    if (!alert.is_read) markAlertAsRead.mutate(alert.id);
+    const route = resolveAlertTargetRoute(alert);
+    onClose();
+    if (route) onNavigate(route);
+  };
+
+  const handleAlertDismiss = (
+    alert: Notification,
+    event: React.MouseEvent<HTMLButtonElement>,
+  ) => {
+    event.stopPropagation();
+    dismissAlert.mutate(alert.id);
   };
 
   const handleClearAll = () => {
@@ -1370,6 +1441,41 @@ export const NotificationsDrawer: React.FC<{
           </div>
         </div>
 
+        <div role="tablist" aria-label="Notification sections" className="grid grid-cols-2 gap-2 p-3 border-b border-[#E2E8F0]">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'reminders'}
+            onClick={() => setSection('reminders')}
+            className={`min-h-[44px] rounded-[10px] text-sm font-semibold flex items-center justify-center gap-2 ${section === 'reminders' ? 'bg-[#1A1A2E] text-white' : 'bg-[#F8F9FA] text-[#47464C]'}`}
+          >
+            <Clock className="w-4 h-4 shrink-0" />
+            Reminders
+            {dueReminders.length > 0 && (
+              <span className="min-w-[20px] h-5 px-1 rounded-full bg-[#C9A84C] text-[#1A1A2E] font-utility text-[11px] font-bold flex items-center justify-center">
+                {dueReminders.length}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'alerts'}
+            onClick={() => setSection('alerts')}
+            className={`min-h-[44px] rounded-[10px] text-sm font-semibold flex items-center justify-center gap-2 ${section === 'alerts' ? 'bg-[#1A1A2E] text-white' : 'bg-[#F8F9FA] text-[#47464C]'}`}
+          >
+            <Bell className="w-4 h-4 shrink-0" />
+            Alerts
+            {unreadAlertsCount > 0 && (
+              <span className="min-w-[20px] h-5 px-1 rounded-full bg-[#DC2626] text-white font-utility text-[11px] font-bold flex items-center justify-center">
+                {unreadAlertsCount}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {section === 'reminders' ? (
+          <>
         <div role="tablist" aria-label="Reminder notifications" className="grid grid-cols-2 gap-2 p-3 border-b border-[#E2E8F0]">
           <button
             type="button"
@@ -1488,6 +1594,81 @@ export const NotificationsDrawer: React.FC<{
             </p>
           ) : null}
         </div>
+          </>
+        ) : (
+          <>
+          <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-[#E2E8F0]">
+            <span className="text-xs text-[#47464C]">
+              {alerts.length} alert{alerts.length === 1 ? '' : 's'}
+            </span>
+            {unreadAlertsCount > 0 && (
+              <button
+                type="button"
+                onClick={handleMarkAllAlertsRead}
+                className="min-h-[44px] px-3 rounded-[10px] text-xs font-semibold text-[#1A1A2E] border border-[#E2E8F0] bg-[#F8F9FA] whitespace-nowrap"
+              >
+                Mark all read
+              </button>
+            )}
+          </div>
+          <div className="flex-1 overflow-y-auto divide-y divide-[#F1F5F9]">
+            {alerts.length === 0 ? (
+              <div className="p-8 text-center text-sm text-[#47464C]">
+                No alerts right now. New assignments and approvals show up here.
+              </div>
+            ) : (
+              alerts.map((alert) => (
+                <div
+                  key={alert.id}
+                  className={`p-3.5 ${alert.is_read ? 'bg-white' : 'bg-[#FFFBEB]/60'}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleAlertClick(alert)}
+                    className="w-full text-left flex items-start gap-3 rounded-[10px] hover:bg-[#F8F9FA]"
+                  >
+                    <div className="w-9 h-9 rounded-[10px] flex items-center justify-center shrink-0 bg-[#EEF2F6] text-[#1A1A2E]">
+                      <Bell className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-sm font-semibold text-[#1A1A2E] flex items-center gap-1.5">
+                          {!alert.is_read && (
+                            <span
+                              className="w-2 h-2 rounded-full bg-[#DC2626] shrink-0"
+                              aria-label="Unread"
+                            />
+                          )}
+                          {alert.title}
+                        </span>
+                        <span className="font-utility text-[11px] text-[#47464C] whitespace-nowrap shrink-0">
+                          {formatRelativeIstTimestamp(alert.created_at)}
+                        </span>
+                      </div>
+                      {alert.message && (
+                        <p className="text-xs text-[#47464C] mt-0.5 leading-relaxed">
+                          {alert.message}
+                        </p>
+                      )}
+                    </div>
+                  </button>
+                  <div className="flex items-center justify-end gap-2 mt-2 pl-12">
+                    <button
+                      type="button"
+                      onClick={(event) => handleAlertDismiss(alert, event)}
+                      aria-label={`Dismiss ${alert.title}`}
+                      className="min-h-[44px] px-3 rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FA] text-xs font-semibold text-[#1A1A2E] flex items-center justify-center gap-1.5"
+                    >
+                      <X className="w-3.5 h-3.5 shrink-0" />
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+          </>
+        )}
       </div>
     </div>
   );

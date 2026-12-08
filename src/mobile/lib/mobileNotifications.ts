@@ -230,6 +230,113 @@ export function resolveReminderTarget(
   };
 }
 
+/* -------------------------------------------------------------------------- */
+/* Alerts (the `notifications` table)                                        */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The Bell badge of the mobile header.
+ *
+ * The Desktop shows the reminders and the alerts in ONE badge, so the mobile
+ * header does the same: a due reminder and an unread alert both have to be
+ * visible without opening the drawer.
+ */
+export function computeMobileBellBadgeCount(
+  reminderUnreadCount: number,
+  unreadAlertsCount: number,
+): number {
+  const reminders = Number.isFinite(reminderUnreadCount) ? Math.max(0, reminderUnreadCount) : 0;
+  const alerts = Number.isFinite(unreadAlertsCount) ? Math.max(0, unreadAlertsCount) : 0;
+  return reminders + alerts;
+}
+
+/** The badge label — the count is capped at "99+" like the Desktop badge. */
+export function formatMobileBadgeCount(count: number): string {
+  if (!Number.isFinite(count) || count <= 0) return '';
+  return count > 99 ? '99+' : String(count);
+}
+
+/** The minimal shape an alert needs for its route to be resolved. */
+export interface MobileAlertTarget {
+  entity_type?: string | null;
+  entity_id?: string | null;
+}
+
+/**
+ * The mobile route of an alert.
+ *
+ * A system-level alert (no entity) has no route: the drawer simply closes
+ * after the alert was marked as read.
+ */
+export function resolveAlertTargetRoute(alert: MobileAlertTarget): MobileRoute | undefined {
+  const entityType = (alert.entity_type ?? '').trim().toLowerCase();
+  const entityId = (alert.entity_id ?? '').trim();
+  if (!entityId) return undefined;
+
+  if (entityType === 'lead' || entityType === 'leads') {
+    return { name: 'entity_profile', entityType: 'lead', entityId, initialTab: 'overview' };
+  }
+  if (entityType === 'customer' || entityType === 'customers') {
+    return { name: 'entity_profile', entityType: 'customer', entityId, initialTab: 'overview' };
+  }
+  if (entityType === 'professional' || entityType === 'professionals') {
+    return { name: 'entity_profile', entityType: 'professional', entityId, initialTab: 'overview' };
+  }
+  if (entityType === 'task' || entityType === 'tasks') {
+    return { name: 'work', taskId: entityId };
+  }
+  return undefined;
+}
+
+/** The CRM time zone — the alerts always read in IST, whatever the device is. */
+const ALERT_TIME_ZONE = 'Asia/Kolkata';
+
+/** An absolute IST timestamp, used for alerts older than a week. */
+export function formatIstDateTime(iso?: string | null): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return '—';
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: ALERT_TIME_ZONE,
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).format(date);
+}
+
+/**
+ * A relative timestamp for an alert.
+ *
+ * The relative part is timezone independent, and everything older than a week
+ * falls back to an absolute IST label — the time zone is pinned, so the label
+ * never depends on the timezone of the phone.
+ */
+export function formatRelativeIstTimestamp(
+  iso?: string | null,
+  nowMs: number = Date.now(),
+): string {
+  if (!iso) return '—';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '—';
+
+  const diffMs = nowMs - ms;
+  if (diffMs < 0) return formatIstDateTime(iso);
+
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+
+  return formatIstDateTime(iso);
+}
+
 /**
  * Dismissed reminders are excluded. Rows are ordered by their effective due
  * timestamp so an expired snooze is sorted by its re-fire time.
