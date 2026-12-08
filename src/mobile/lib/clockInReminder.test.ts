@@ -133,6 +133,6 @@ describe('the per-day dismissal', () => {
     expect(isMobileClockInDismissedToday(broken, 'user-a', MORNING)).toBe(false);
     expect(() => dismissMobileClockInReminderToday(broken, 'user-a', MORNING)).not.toThrow();
     expect(isMobileClockInDismissedToday(null, 'user-a', MORNING)).toBe(false);
-    expect(() => dismissMobileClockInReminderToday(storage, null, MORNING)).not.toThrow();
+    expect(() => dismissMobileClockInReminderToday(createStorage(), null, MORNING)).not.toThrow();
   });
 });

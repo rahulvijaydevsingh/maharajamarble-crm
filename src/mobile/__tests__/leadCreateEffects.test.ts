@@ -304,8 +304,10 @@ describe('leadCreateEffects helpers', () => {
       const utcResult = computeReminderDatetime('2026-12-10', '10:00', 30);
       vi.stubEnv('TZ', 'Asia/Kolkata');
       const istResult = computeReminderDatetime('2026-12-10', '10:00', 30);
-      expect(utcResult).toBe('2026-12-10T04:30:00.000Z');
+      expect(utcResult).toBe('2026-12-10T04:00:00.000Z');
       expect(istResult).toBe(utcResult);
+      expect(computeReminderDatetime('2026-12-10', '', 30)).toBe('2026-12-10T03:00:00.000Z');
+      expect(computeReminderDatetime('2026-12-10', '10:00:00', 30)).toBe('2026-12-10T04:00:00.000Z');
     } finally {
       vi.unstubAllEnvs();
     }

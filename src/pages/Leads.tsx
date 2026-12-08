@@ -294,9 +294,19 @@ const Leads = () => {
         ? Math.max(0, parsedReminderOffset)
         : 30;
 
+      // SmartLeadForm can supply either a YYYY-MM-DD string or a Date.
+      // Never call date-fns format on an invalid Date object.
+      const nextActionDateValue = formData.nextActionDate;
+      const nextActionDateString =
+        typeof nextActionDateValue === "string"
+          ? nextActionDateValue
+          : nextActionDateValue instanceof Date && !Number.isNaN(nextActionDateValue.getTime())
+            ? format(nextActionDateValue, "yyyy-MM-dd")
+            : "";
+
       // Create associated task
       let followUpTaskCreated = false;
-      if (generatedTask && newLead) {
+      if (generatedTask && newLead && nextActionDateString) {
         const createdTask = await addTask({
           title: generatedTask.title,
           description: generatedTask.description,
@@ -304,7 +314,7 @@ const Leads = () => {
           priority: generatedTask.priority === "high" ? "High" : generatedTask.priority === "medium" ? "Medium" : "Low",
           status: "Pending",
           assigned_to: generatedTaskAssignedToName,
-          due_date: format(formData.nextActionDate, "yyyy-MM-dd"),
+          due_date: nextActionDateString,
           due_time: formData.nextActionTime,
           lead_id: newLead.id,
           created_by: staffFullName,
@@ -318,6 +328,12 @@ const Leads = () => {
             : {}),
         });
         followUpTaskCreated = Boolean(createdTask?.id);
+      } else if (generatedTask && newLead && !nextActionDateString) {
+        toast({
+          title: "Follow-up task skipped",
+          description: "The follow-up date is invalid, so the task was not created.",
+          variant: "destructive",
+        });
       }
 
       // Create a standalone reminder ONLY when no follow-up task was created.
@@ -327,7 +343,7 @@ const Leads = () => {
       if (formData.reminderEnabled && newLead && !followUpTaskCreated) {
         try {
           const [rHours, rMinutes] = (formData.nextActionTime || "09:00").split(":").map(Number);
-          const isoDate = format(formData.nextActionDate, "yyyy-MM-dd");
+          const isoDate = nextActionDateString;
           const isoBase = `${isoDate}T${String(rHours).padStart(2, "0")}:${String(rMinutes).padStart(2, "0")}:00+05:30`;
           const actionMs = Date.parse(isoBase);
           if (!Number.isFinite(actionMs)) {

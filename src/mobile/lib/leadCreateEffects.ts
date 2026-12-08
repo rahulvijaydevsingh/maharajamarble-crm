@@ -254,24 +254,30 @@ export function computeReminderDatetime(
   offsetMinutes: number = 30,
 ): string | null {
   const normalizedTime = typeof dueTime === 'string' ? dueTime.trim() : '';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || !/^\d{2}:\d{2}$/.test(normalizedTime)) {
+  const effectiveTime = normalizedTime === '' ? '09:00' : normalizedTime;
+  const timeMatch = effectiveTime.match(/^(\d{2}):(\d{2})(?::([0-5]\d))?$/);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || !timeMatch) {
     return null;
   }
 
   const [year, month, day] = dueDate.split('-').map(Number);
-  const [hours, minutes] = normalizedTime.split(':').map(Number);
+  const hours = Number(timeMatch[1]);
+  const minutes = Number(timeMatch[2]);
+  const seconds = Number(timeMatch[3] ?? '0');
   const calendarDate = new Date(Date.UTC(year, month - 1, day));
   if (
     calendarDate.getUTCFullYear() !== year ||
     calendarDate.getUTCMonth() !== month - 1 ||
     calendarDate.getUTCDate() !== day ||
     hours > 23 ||
-    minutes > 59
+    minutes > 59 ||
+    seconds > 59
   ) {
     return null;
   }
 
-  const actionMs = Date.parse(`${dueDate}T${normalizedTime}:00+05:30`);
+  const isoTime = `${timeMatch[1]}:${timeMatch[2]}:${String(seconds).padStart(2, '0')}`;
+  const actionMs = Date.parse(`${dueDate}T${isoTime}+05:30`);
   if (!Number.isFinite(actionMs)) return null;
   const offset = Number.isFinite(offsetMinutes) ? offsetMinutes : 30;
   return new Date(actionMs - offset * 60 * 1000).toISOString();

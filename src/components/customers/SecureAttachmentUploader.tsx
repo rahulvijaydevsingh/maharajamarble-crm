@@ -142,12 +142,13 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
   }, [selectedFile, previewKind]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
     setSuccessMessage(null);
     setSelectedFile(null);
     setIsPreparing(true);
-    const file = e.target.files?.[0];
     try {
-      if (!file) return;
 
       // Every picked file is prepared in ONE place: the MIME type becomes
       // canonical, a raster image is compressed and a HEIC photo is transcoded
