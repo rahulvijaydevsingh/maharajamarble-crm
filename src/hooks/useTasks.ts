@@ -583,11 +583,19 @@ function useTasksStore() {
         requestedAssignee && !isIdentifier(requestedAssignee)
           ? requestedAssignee
           : actorFullName || "Unassigned";
-      const canonicalAssignee = await resolveStaffFullName(
+      const resolvedAssignee = await resolveStaffFullName(
         requestedAssignee,
         safeAssigneeFallback,
         "assigned_to"
       );
+      const canonicalAssignee =
+        resolvedAssignee.toLowerCase() === "unassigned"
+          ? "Unassigned"
+          : !resolvedAssignee ||
+              isIdentifier(resolvedAssignee) ||
+              ["system", "staff"].includes(resolvedAssignee.toLowerCase())
+            ? actorFullName
+            : resolvedAssignee.trim();
 
       const taskData = {
         ...task,
@@ -662,11 +670,16 @@ function useTasksStore() {
 
       return data;
     } catch (error: any) {
-      toast({
-        title: "Error adding task",
-        description: error.message,
-        variant: "destructive",
-      });
+      // The database partial unique index is the final idempotency gate for
+      // concurrently-created recurring occurrences; callers handle 23505 as
+      // a successful no-op without an error toast.
+      if (error?.code !== "23505") {
+        toast({
+          title: "Error adding task",
+          description: error.message,
+          variant: "destructive",
+        });
+      }
       throw error;
     }
   };
@@ -707,9 +720,19 @@ function useTasksStore() {
     try {
       const prevTask = tasks.find((t) => t.id === id) || null;
 
-      // Identity rule: normalize any assignee write to canonical full_name.
+      // Identity rule: never persist an email, UUID, or generic placeholder
+      // in assigned_to. Preserve the explicitly supported Unassigned value.
       if (updates.assigned_to) {
-        updates = { ...updates, assigned_to: await resolveToFullName(updates.assigned_to) };
+        const rawAssignee = updates.assigned_to.trim();
+        const resolvedAssignee =
+          rawAssignee.toLowerCase() === "unassigned"
+            ? "Unassigned"
+            : await resolveToFullName(rawAssignee);
+        const safeAssignee = resolveSafeStaffName(resolvedAssignee, null);
+        if (!safeAssignee || ["system", "staff"].includes(safeAssignee.toLowerCase())) {
+          throw new Error("Choose an active staff member with a valid full name before assigning this task.");
+        }
+        updates = { ...updates, assigned_to: safeAssignee };
       }
 
       // If marking as completed, set completed_at
