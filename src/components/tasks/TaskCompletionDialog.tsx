@@ -35,6 +35,7 @@ import { useTaskCompletionTemplates } from "@/hooks/useTaskCompletionTemplates";
 import { useSystemSettings } from "@/hooks/useSystemSettings";
 import { useAuth } from "@/contexts/AuthContext";
 import { resolveSafeStaffName } from "@/lib/staffAttribution";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { supabase } from "@/integrations/supabase/client";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import type { Task, TaskInsert } from "@/hooks/useTasks";
@@ -495,8 +496,9 @@ export function TaskCompletionDialog({
   };
 
   const handleSubmit = async () => {
+    if (!task || isTerminalTaskStatus(task.status)) return;
     const v = validate();
-    if (!v.valid || !task) return;
+    if (!v.valid) return;
 
     if (!actorFullName || ["system", "staff"].includes(actorFullName.toLowerCase())) {
       toast({
@@ -730,8 +732,14 @@ export function TaskCompletionDialog({
           if (next) {
             toast({ title: "Next recurring task created", description: `Due ${next.due_date}` });
           }
-        } catch (e) {
-          console.error("Failed to create next recurring instance:", e);
+        } catch (error: any) {
+          if (error?.code !== "23505") {
+            toast({
+              title: "Recurring task follow-up not created",
+              description: error?.message || "The task was completed, but the next recurring occurrence could not be created.",
+              variant: "destructive",
+            });
+          }
         }
       }
 

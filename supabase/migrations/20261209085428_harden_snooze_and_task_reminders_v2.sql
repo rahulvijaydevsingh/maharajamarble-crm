@@ -1,3 +1,25 @@
+DO $guard$
+BEGIN
+  IF to_regprocedure('public.get_current_user_full_name()') IS NULL THEN
+    EXECUTE $fn$
+      CREATE FUNCTION public.get_current_user_full_name()
+      RETURNS text
+      LANGUAGE sql
+      STABLE
+      SECURITY DEFINER
+      SET search_path TO 'public'
+      AS $function$
+        SELECT COALESCE(
+          (SELECT full_name FROM public.profiles WHERE id = auth.uid()),
+          auth.jwt() ->> 'email',
+          (SELECT email FROM auth.users WHERE id = auth.uid())
+        );
+      $function$;
+    $fn$;
+  END IF;
+END;
+$guard$;
+
 
 -- PR #158 post-merge hardening.
 -- Preview-first. This migration is forward-only and must be separately reviewed
@@ -211,6 +233,7 @@ DECLARE
   v_schedule_or_flag_changed boolean := false;
   v_metadata_only_changed boolean := false;
   v_actor_name text;
+  v_is_service_context boolean;
   v_assigned_name text;
   v_entity_description text;
 BEGIN
@@ -270,8 +293,10 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- Do not permit an attribution email, UUID, or generic placeholder to be
-  -- propagated into reminders.created_by.
+  -- Service-role automation has no auth.uid(). Resolve canonical actor
+  -- values for staff first; system writers may use the assignee or System sentinel.
+  v_is_service_context := (auth.uid() IS NULL);
+
   v_actor_name := NULLIF(btrim(NEW.updated_by), '');
   IF v_actor_name IS NULL
      OR position('@' IN v_actor_name) > 0
@@ -279,19 +304,37 @@ BEGIN
      OR lower(v_actor_name) IN ('system', 'staff') THEN
     v_actor_name := NULLIF(btrim(NEW.created_by), '');
   END IF;
-  IF v_actor_name IS NULL
-     OR position('@' IN v_actor_name) > 0
-     OR v_actor_name ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-     OR lower(v_actor_name) IN ('system', 'staff') THEN
+
+  IF (v_actor_name IS NULL
+      OR position('@' IN v_actor_name) > 0
+      OR v_actor_name ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      OR lower(v_actor_name) IN ('system', 'staff'))
+     AND NOT v_is_service_context THEN
     v_actor_name := NULLIF(btrim(public.get_current_user_full_name()), '');
   END IF;
+
   IF v_actor_name IS NULL
      OR position('@' IN v_actor_name) > 0
      OR v_actor_name ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
      OR lower(v_actor_name) IN ('system', 'staff') THEN
-    RAISE EXCEPTION 'profile name missing for task reminder' USING ERRCODE = '22023';
+    IF v_is_service_context THEN
+      v_assigned_name := NULLIF(btrim(NEW.assigned_to), '');
+      IF v_assigned_name IS NULL
+         OR lower(v_assigned_name) = 'unassigned'
+         OR position('@' IN v_assigned_name) > 0
+         OR v_assigned_name ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+         OR lower(v_assigned_name) IN ('system', 'staff') THEN
+        v_assigned_name := NULL;
+      END IF;
+      v_actor_name := COALESCE(v_assigned_name, 'System');
+    ELSIF NOT v_metadata_only_changed AND NEW.reminder IS TRUE THEN
+      RAISE EXCEPTION 'profile name missing for task reminder' USING ERRCODE = '22023';
+    END IF;
   END IF;
-  v_actor_name := btrim(v_actor_name);
+
+  IF v_actor_name IS NOT NULL THEN
+    v_actor_name := btrim(v_actor_name);
+  END IF;
 
   v_assigned_name := NULLIF(btrim(NEW.assigned_to), '');
   IF lower(coalesce(v_assigned_name, '')) = 'unassigned' THEN
@@ -537,8 +580,6 @@ BEGIN
   RETURN NEW;
 END;
 $function$;
-
--- A trigger invokes this function without the caller needing direct EXECUTE.
 REVOKE ALL ON FUNCTION public.sync_task_reminders_on_task_change() FROM PUBLIC, anon, authenticated;
 
 ALTER TABLE public.reminders

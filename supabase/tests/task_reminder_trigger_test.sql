@@ -26,6 +26,10 @@ DECLARE
   v_open_task_id uuid;
   v_root_task_id uuid;
   v_active_child_id uuid;
+  v_automation_no_reminder_task_id uuid;
+  v_automation_reminder_task_id uuid;
+  v_missing_profile_task_id uuid;
+  v_auto_reminder_count integer;
   v_default_creator text;
   v_created_by_default text;
   v_expected_trigger timestamptz;
@@ -531,6 +535,88 @@ BEGIN
     v_root_task_id, false, v_staff_name
   );
 
+  -- 8a. Background/service execution has no auth.uid(). An automation-style
+  -- insert with created_by='system' must succeed with and without reminders.
+  -- The reminder row must use the valid assigned staff name as creator.
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claims', '{}'::text, true);
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+
+  INSERT INTO public.tasks (
+    title, status, assigned_to, created_by, updated_by, due_date, due_time,
+    reminder, reminder_time
+  ) VALUES (
+    'PR158 service-role no-reminder fixture', 'Pending',
+    v_staff_name, 'system', NULL,
+    (now() AT TIME ZONE 'Asia/Kolkata')::date + 2, '10:00',
+    false, '0'
+  )
+  RETURNING id INTO v_automation_no_reminder_task_id;
+
+  INSERT INTO public.tasks (
+    title, status, assigned_to, created_by, updated_by, due_date, due_time,
+    reminder, reminder_time
+  ) VALUES (
+    'PR158 service-role reminder fixture', 'Pending',
+    v_staff_name, 'system', NULL,
+    (now() AT TIME ZONE 'Asia/Kolkata')::date + 2, '11:00',
+    true, '0'
+  )
+  RETURNING id INTO v_automation_reminder_task_id;
+
+  IF EXISTS (
+    SELECT 1 FROM public.reminders
+     WHERE entity_id = v_automation_no_reminder_task_id
+       AND lower(entity_type) IN ('task', 'tasks')
+       AND is_auto_task_reminder IS TRUE
+       AND is_dismissed IS FALSE
+  ) THEN
+    RAISE EXCEPTION 'TEST 8a FAILED: reminder=false automation created an auto reminder';
+  END IF;
+
+  SELECT count(*) INTO v_auto_reminder_count
+    FROM public.reminders
+   WHERE entity_id = v_automation_reminder_task_id
+     AND lower(entity_type) IN ('task', 'tasks')
+     AND is_auto_task_reminder IS TRUE
+     AND is_dismissed IS FALSE
+     AND created_by = v_staff_name;
+
+  IF v_auto_reminder_count <> 1 THEN
+    RAISE EXCEPTION 'TEST 8a FAILED: reminder=true automation did not create one staff-attributed auto reminder';
+  END IF;
+
+  -- 8b. An authenticated UID without a matching profile must still fail closed
+  -- instead of borrowing NEW.assigned_to as an authenticated actor.
+  v_forged_user_id := gen_random_uuid();
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_forged_user_id::text, true);
+  PERFORM set_config(
+    'request.jwt.claims',
+    jsonb_build_object('sub', v_forged_user_id::text, 'role', 'authenticated')::text,
+    true
+  );
+  v_state := NULL;
+
+  BEGIN
+    INSERT INTO public.tasks (
+      title, status, assigned_to, created_by, updated_by, due_date, due_time,
+      reminder, reminder_time
+    ) VALUES (
+      'PR158 missing-profile authenticated fixture', 'Pending',
+      v_staff_name, 'system', NULL,
+      (now() AT TIME ZONE 'Asia/Kolkata')::date + 2, '12:00',
+      true, '0'
+    )
+    RETURNING id INTO v_missing_profile_task_id;
+  EXCEPTION WHEN SQLSTATE '22023' THEN
+    GET STACKED DIAGNOSTICS v_state = RETURNED_SQLSTATE;
+  END;
+
+  IF v_state IS DISTINCT FROM '22023' THEN
+    RAISE EXCEPTION 'TEST 8b FAILED: authenticated missing-profile insert did not raise 22023';
+  END IF;
+
   RAISE NOTICE 'PASS 1: legacy signature and function ACLs';
   RAISE NOTICE 'PASS 2: unauthenticated, unauthorized, completed and deleted snooze rejection';
   RAISE NOTICE 'PASS 3: authorized IST snooze, ignored forged parameters, canonical authorship';
@@ -538,6 +624,7 @@ BEGIN
   RAISE NOTICE 'PASS 5: metadata-only edits preserve dismissal and original reminder authorship';
   RAISE NOTICE 'PASS 6: reminders.created_by default is profile full name';
   RAISE NOTICE 'PASS 7: partial recurring unique index is conditional on active status';
+  RAISE NOTICE 'PASS 8: service-role automation attribution and authenticated missing-profile rejection';
 END;
 $test$;
 

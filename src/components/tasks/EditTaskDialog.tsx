@@ -181,9 +181,11 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
 
       // Set related entity from task data
       const resolveEntity = async () => {
-        if (taskData.related_entity_type && taskData.related_entity_id) {
+        const normalizedEntityType = taskData.related_entity_type
+          ? normalizeEntityType(taskData.related_entity_type)
+          : null;
+        if (normalizedEntityType && normalizedEntityType !== "task" && taskData.related_entity_id) {
           // Normalize plural/legacy related_entity_type values ("customers", "leads", ...) to canonical form.
-          const normalizedEntityType = normalizeEntityType(taskData.related_entity_type);
           let name = taskData.lead?.name || taskData.related_entity_name || '';
           let phone = taskData.lead?.phone || taskData.related_entity_phone || '';
           
@@ -211,7 +213,7 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
           };
           setSelectedEntity(entity);
           setOriginalEntity(entity);
-          setRelatedEntityType(normalizedEntityType || 'lead');
+          setRelatedEntityType(normalizedEntityType);
         } else if (taskData.lead_id && taskData.lead) {
           const entity: RelatedEntity = {
             id: taskData.lead_id,

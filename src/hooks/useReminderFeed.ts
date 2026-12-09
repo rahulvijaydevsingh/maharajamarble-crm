@@ -44,6 +44,31 @@ function getQueryErrorMessage(error: unknown): string {
 }
 
 /**
+ * Build a PostgREST OR filter scoped to this user's assigned-to aliases.
+ * Deduplicate case-insensitively while preserving each first trimmed spelling.
+ */
+export function buildReminderAssigneeOrFilter(aliases: readonly string[]): string | null {
+  const seen = new Set<string>();
+  const clauses: string[] = [];
+
+  for (const alias of aliases) {
+    const value = alias.trim();
+    if (!value) continue;
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const escaped = value
+      .replace(/\\/g, "\\\\")
+      .replace(/%/g, "\\%")
+      .replace(/_/g, "\\_")
+      .replace(/"/g, '\\"');
+    clauses.push('assigned_to.ilike."' + escaped + '"');
+  }
+
+  return clauses.length > 0 ? clauses.join(",") : null;
+}
+
+/**
  * The single personal reminder feed shared by the mobile shell (TodayPage,
  * PersistentTopBar, NotificationsDrawer) and the Desktop notification dropdown.
  *
@@ -115,20 +140,22 @@ export function useReminderFeed() {
   const fetchReminders = useCallback(
     async (options?: { force?: boolean }) => {
       if (authLoading || !userId || userAliases.length === 0) return;
+      const assigneeOrFilter = buildReminderAssigneeOrFilter(userAliases);
+      if (!assigneeOrFilter) return;
       const now = Date.now();
       if (!options?.force && now - lastFetchAtRef.current < REFETCH_THROTTLE_MS) return;
       lastFetchAtRef.current = now;
 
       const gen = ++requestGenRef.current;
-      // NEW-18: page through RLS-visible open reminders (ascending only)
-      // instead of a hard `.limit(500)`; the normalized assignee check below
-      // applies the same case-insensitive rule as realtime updates.
+      // NEW-18: page only this user's assigned reminders (ascending only),
+      // preserving the normalized client-side check below as defense-in-depth.
       const fetchPaged = () =>
         fetchAllPages<Reminder>(
           async (from, to) => {
             const result = await supabase
               .from('reminders')
               .select('*')
+              .or(assigneeOrFilter)
               .eq('is_dismissed', false)
               .order('reminder_datetime', { ascending: true })
               .order('id', { ascending: true })

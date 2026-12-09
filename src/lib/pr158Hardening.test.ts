@@ -7,6 +7,7 @@ import { buildNextRecurringTaskPayload } from "@/lib/taskRecurrence";
 import { runSnoozeReminderFallback } from "@/lib/taskSnooze";
 import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { completeTaskWithRecurrence } from "@/mobile/lib/taskActions";
+import { buildReminderAssigneeOrFilter } from "@/hooks/useReminderFeed";
 
 describe("PR #158 IST schedule helpers", () => {
   it.each([
@@ -156,5 +157,50 @@ describe("PR #158 calendar reminder ownership", () => {
     expect(calendarSource).not.toContain("crypto.randomUUID()");
     expect(calendarSource).toContain("reminder: data.setReminder");
     expect(calendarSource).toContain("reminder_time: data.setReminder ? data.reminderTime : null");
+  });
+});
+
+
+describe("PR #168 shell-audit rectifications", () => {
+  it("builds a scoped PostgREST assignee filter with trimming, dedupe and escaping", () => {
+    expect(buildReminderAssigneeOrFilter([])).toBeNull();
+    const aliases = ["  Alice_Smith ", "alice_smith", "A% B", "A\\B", 'A"B'];
+    expect(buildReminderAssigneeOrFilter(aliases)).toBe(
+      [
+        'assigned_to.ilike."Alice\\_Smith"',
+        'assigned_to.ilike."A\\% B"',
+        'assigned_to.ilike."A\\\\B"',
+        'assigned_to.ilike."A\\"B"',
+      ].join(","),
+    );
+  });
+
+  it("keeps the legacy snooze RPC arguments populated for pre-cutover Production", () => {
+    const source = readFileSync(new URL("../hooks/useTasks.ts", import.meta.url), "utf8");
+    expect(source).toContain("p_user_id: user?.id ?? null");
+    expect(source).toContain("p_user_name: actorFullName");
+    expect(source).toContain("p_lead_id: task.lead_id ?? null");
+    expect(source).toContain("p_related_entity_type: task.related_entity_type ?? null");
+    expect(source).toContain("p_related_entity_id: task.related_entity_id ?? null");
+    expect(source).toContain("p_task_title: task.title");
+  });
+
+  it("guards terminal task completion and reports non-duplicate recurring creation errors", () => {
+    const source = readFileSync(new URL("../components/tasks/TaskCompletionDialog.tsx", import.meta.url), "utf8");
+    expect(source).toContain("if (!task || isTerminalTaskStatus(task.status)) return;");
+    expect(source).toContain('title: "Recurring task follow-up not created"');
+    expect(source).toContain('variant: "destructive"');
+    expect(source).toContain('error?.code !== "23505"');
+  });
+
+  it("excludes task entity aliases from the Lead/Customer/Professional lookup", () => {
+    const source = readFileSync(new URL("../components/tasks/EditTaskDialog.tsx", import.meta.url), "utf8");
+    expect(source).toContain('normalizedEntityType && normalizedEntityType !== "task"');
+  });
+
+  it("keeps the CallOutcomeSheet assignee and snoozed_until values null-safe/typed", () => {
+    const source = readFileSync(new URL("../mobile/screens/DailyWorkScreens.tsx", import.meta.url), "utf8");
+    expect(source).toContain('setFollowUpAssignee(init.staffName ?? "")');
+    expect(source).toContain("snoozed_until?: string | null");
   });
 });

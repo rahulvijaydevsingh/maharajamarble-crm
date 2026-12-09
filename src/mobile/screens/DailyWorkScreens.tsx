@@ -2626,7 +2626,7 @@ export const CallOutcomeSheet: React.FC<{
     );
     setNextStep(requiresLeadNextStep ? 'create' : 'none');
     setFollowUpTaskType(init.defaultFollowUpType);
-    setFollowUpAssignee(init.staffName);
+    setFollowUpAssignee(init.staffName ?? "");
     setFollowUpTitle(
       init.defaultFollowUpLabel
         ? getDefaultFollowUpTaskTitle(init.defaultFollowUpLabel, initTarget.entityName)
@@ -2821,7 +2821,7 @@ export const CallOutcomeSheet: React.FC<{
       // 1 — write the outcome onto the live task. A retry never repeats a
       //     step that already succeeded.
       if (target.taskId && canEditTasks && !steps.has('task_update')) {
-        const updates: Partial<TaskInsert> & { completed_at?: string | null } = {
+        const updates: Partial<TaskInsert> & { completed_at?: string | null; snoozed_until?: string | null } = {
           completion_outcome: outcome,
           completion_notes: noteText || null,
           completion_status: completionStatus,

@@ -1179,7 +1179,7 @@ function useTasksStore() {
    */
   const createNextRecurringInstance = async (id: string): Promise<any | null> => {
     const task = tasks.find((t) => t.id === id);
-    if (!task || !task.is_recurring || isTerminalTaskStatus(task.status)) return null;
+    if (!task || !task.is_recurring) return null;
     if (recurringInstanceInFlight.has(id)) return null;
 
     if (task.recurrence_end_type === "after_occurrences" && task.recurrence_occurrences_limit) {
@@ -1269,12 +1269,12 @@ function useTasksStore() {
         p_due_date: dueDate,
         p_due_time: dueTime,
         p_hours_added: hoursToAdd,
-        p_user_id: null,
-        p_user_name: null,
-        p_lead_id: null,
-        p_related_entity_type: null,
-        p_related_entity_id: null,
-        p_task_title: null,
+        p_user_id: user?.id ?? null,
+        p_user_name: actorFullName,
+        p_lead_id: task.lead_id ?? null,
+        p_related_entity_type: task.related_entity_type ?? null,
+        p_related_entity_id: task.related_entity_id ?? null,
+        p_task_title: task.title,
       });
 
       if (rpcError) throw rpcError;
