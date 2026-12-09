@@ -720,14 +720,16 @@ function useTasksStore() {
     try {
       const prevTask = tasks.find((t) => t.id === id) || null;
 
-      // Identity rule: never persist an email, UUID, or generic placeholder
-      // in assigned_to. Preserve the explicitly supported Unassigned value.
-      if (updates.assigned_to) {
-        const rawAssignee = updates.assigned_to.trim();
-        const resolvedAssignee =
-          rawAssignee.toLowerCase() === "unassigned"
+      // Identity rule: never persist an email, UUID, empty value or generic
+      // placeholder in assigned_to. Preserve the explicitly supported
+      // Unassigned value, including when callers send an empty selection.
+      if (Object.prototype.hasOwnProperty.call(updates, "assigned_to")) {
+        const rawAssignee = (updates.assigned_to ?? "").trim();
+        const resolvedAssignee = rawAssignee
+          ? rawAssignee.toLowerCase() === "unassigned"
             ? "Unassigned"
-            : await resolveToFullName(rawAssignee);
+            : await resolveToFullName(rawAssignee)
+          : "Unassigned";
         const safeAssignee = resolveSafeStaffName(resolvedAssignee, null);
         if (!safeAssignee || ["system", "staff"].includes(safeAssignee.toLowerCase())) {
           throw new Error("Choose an active staff member with a valid full name before assigning this task.");
