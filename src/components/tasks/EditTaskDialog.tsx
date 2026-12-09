@@ -346,8 +346,8 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
     const oldDueDateStr = taskData.due_date ? format(new Date(taskData.due_date), 'yyyy-MM-dd') : null;
     const newDueDateStr = formData.dueDate ? format(formData.dueDate, 'yyyy-MM-dd') : null;
     const dueDateChanged = oldDueDateStr !== newDueDateStr;
-    const oldDueTime = taskData.due_time ?? null;
-    const newDueTime = formData.dueTime || null;
+    const oldDueTime = taskData.due_time ? String(taskData.due_time).slice(0, 5) : null;
+    const newDueTime = formData.dueTime ? String(formData.dueTime).slice(0, 5) : null;
     const dueTimeChanged = oldDueTime !== newDueTime;
     const scheduleChanged = dueDateChanged || dueTimeChanged;
 
