@@ -128,7 +128,6 @@ export function useReminderFeed() {
             const result = await supabase
               .from('reminders')
               .select('*')
-              .in('assigned_to', userAliases)
               .eq('is_dismissed', false)
               .order('reminder_datetime', { ascending: true })
               .order('id', { ascending: true })
@@ -159,7 +158,10 @@ export function useReminderFeed() {
         if (error) throw error;
         if (gen !== requestGenRef.current) return;
 
-        setReminders(sortReminders((data ?? []) as Reminder[]));
+        const scopedRows = ((data ?? []) as Reminder[]).filter((reminder) =>
+          userAliasSet.has((reminder.assigned_to ?? "").trim().toLowerCase()),
+        );
+        setReminders(sortReminders(scopedRows));
         // Only a successful scoped query flips these — never an empty guard,
         // never a failed fetch.
         setReady(true);
@@ -168,7 +170,7 @@ export function useReminderFeed() {
         console.warn('[reminder feed] Could not refresh the reminder feed.', error);
       }
     },
-    [authLoading, userId, userAliases],
+    [authLoading, userId, userAliases, userAliasSet],
   );
 
   const dismissReminder = useCallback(
@@ -180,13 +182,14 @@ export function useReminderFeed() {
       setReminders((previous) => previous.filter((item) => item.id !== id));
 
       try {
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from('reminders')
           .update({ is_dismissed: true })
           .eq('id', id)
-          .select()
+          .select("id")
           .maybeSingle();
         if (error) throw error;
+        if (!data) throw new Error("The reminder was not updated. It may no longer be available.");
 
         toast({ title: 'Reminder dismissed' });
         try {
@@ -240,15 +243,17 @@ export function useReminderFeed() {
           .from('reminders')
           .update({ is_snoozed: true, snooze_until: snoozeIso })
           .eq('id', id)
-          .select()
+          .select("id")
           .maybeSingle();
         if (error) throw error;
-        if (data) {
-          const updated = data as Reminder;
-          setReminders((previous) =>
-            previous.map((item) => (item.id === id ? updated : item)),
-          );
-        }
+        if (!data) throw new Error("The reminder was not updated. It may no longer be available.");
+        setReminders((previous) =>
+          previous.map((item) => (item.id === id ? {
+            ...item,
+            is_snoozed: true,
+            snooze_until: snoozeIso,
+          } : item)),
+        );
 
         toast({
           title: 'Reminder snoozed',
@@ -313,6 +318,10 @@ export function useReminderFeed() {
     };
 
     channel?.addListener(onPayload);
+    const onReconnect = () => {
+      void fetchReminders({ force: true });
+    };
+    channel?.addResyncListener(onReconnect);
 
     void fetchReminders({ force: true });
 
@@ -336,6 +345,7 @@ export function useReminderFeed() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
       channel?.removeListener(onPayload);
+      channel?.removeResyncListener(onReconnect);
     };
   }, [authLoading, channel, fetchReminders, userAliasSet, userId]);
 
