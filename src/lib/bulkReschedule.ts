@@ -1,5 +1,6 @@
 import { calculateTaskStatus } from "@/lib/taskStatusService";
 import { isTerminalTaskStatus } from "@/lib/taskTerminal";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
 
 export type BulkRescheduleTimeMode = "keep" | "set";
 
@@ -145,6 +146,11 @@ export function buildBulkReschedulePlanItem(
   actorFullName: string,
   includeCustomReminderReset: boolean,
 ): BulkReschedulePlanItem {
+  const actor = resolveSafeStaffName(null, actorFullName);
+  if (!actor || ["system", "staff"].includes(actor.toLowerCase())) {
+    throw new Error("A valid staff profile full name is required to reschedule tasks.");
+  }
+
   const oldDueDate = task.due_date ?? null;
   const oldDueTime = normalizeTimeHHmm(task.due_time);
   const newDueDate = input.dueDate.trim();
@@ -162,16 +168,16 @@ export function buildBulkReschedulePlanItem(
     snoozed_until: null,
     reschedule_count: nextRescheduleCount,
     reschedule_reason: input.reason.trim(),
-    updated_by: actorFullName.trim() || "System",
+    updated_by: actor,
   };
 
   if (input.timeMode === "set") {
     updatePayload.due_time = newDueTime;
   }
 
-  if (includeCustomReminderReset && task.custom_reminder_at) {
-    updatePayload.custom_reminder_at = null;
-  }
+  // A changed schedule must not retain an absolute custom reminder timestamp.
+  // Keeping this explicit also clears stale values during a later schema rollout.
+  updatePayload.custom_reminder_at = null;
 
   if ((task.status ?? "").trim().toLowerCase() === "overdue") {
     updatePayload.status = "Pending";
