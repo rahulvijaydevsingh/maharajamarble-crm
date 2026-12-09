@@ -176,8 +176,11 @@ export function buildBulkReschedulePlanItem(
   }
 
   // A changed schedule must not retain an absolute custom reminder timestamp.
-  // Keeping this explicit also clears stale values during a later schema rollout.
-  updatePayload.custom_reminder_at = null;
+  // The caller opts into clearing it for reschedules; an existing absolute
+  // reminder is also cleared even when a caller does not set that option.
+  if (includeCustomReminderReset || task.custom_reminder_at) {
+    updatePayload.custom_reminder_at = null;
+  }
 
   if ((task.status ?? "").trim().toLowerCase() === "overdue") {
     updatePayload.status = "Pending";
