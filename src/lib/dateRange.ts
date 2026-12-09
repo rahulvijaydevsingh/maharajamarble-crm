@@ -92,9 +92,53 @@ export function formatDateOnlyLocal(date: Date): string {
 }
 
 /**
- * Returns the YYYY-MM-DD calendar date in Asia/Kolkata (IST, UTC+05:30),
- * regardless of the host/server timezone.
+ * Formats an absolute instant as an Asia/Kolkata wall-clock date and time.
+ * This is independent of the host process/browser timezone.
  */
+const IST_DATE_TIME_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+
+export interface IstDateAndTime {
+  dueDate: string;
+  dueTime: string;
+}
+
+export function formatIstDateAndTime(date: Date): IstDateAndTime {
+  if (!(date instanceof Date) || Number.isNaN(date.getTime())) {
+    throw new Error("A valid date is required to format an IST schedule.");
+  }
+
+  const parts = IST_DATE_TIME_FORMATTER.formatToParts(date);
+  const part = (type: string): string =>
+    parts.find((item) => item.type === type)?.value ?? "";
+  const year = part("year");
+  const month = part("month");
+  const day = part("day");
+  const hour = part("hour");
+  const minute = part("minute");
+
+  if (![year, month, day, hour, minute].every(Boolean)) {
+    throw new Error("Could not format the date in Asia/Kolkata.");
+  }
+
+  return {
+    dueDate: `${year}-${month}-${day}`,
+    dueTime: `${hour}:${minute}`,
+  };
+}
+
+/** Returns today's calendar date in Asia/Kolkata, regardless of host TZ. */
+export function getIstTodayDateString(now: Date = new Date()): string {
+  return formatIstDateAndTime(now).dueDate;
+}
+
 export function getIstDateString(now: Date = new Date()): string {
   return new Date(now.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
 }

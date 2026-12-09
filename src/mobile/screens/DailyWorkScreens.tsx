@@ -104,7 +104,7 @@ import {
   toMobileProfessional,
   toMobileTask,
 } from '@/mobile/lib/mappers';
-import { isSafeStaffName, requireSafeStaffName } from '@/mobile/lib/staffAttribution';
+import { isSafeStaffName, resolveSafeStaffName } from '@/mobile/lib/staffAttribution';
 import {
   formatAttendanceHours,
   formatAttendanceTime,
@@ -1913,7 +1913,7 @@ export const TaskDetailSheet: React.FC<{
   };
   const urgency = getTaskUrgency(task);
   const typeLabel = taskTypeLabel(task.task_type, control.typeLabelMap);
-  const staffName = requireSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null);
+  const staffName = resolveSafeStaffName(null, profile?.full_name ?? null);
 
   /** The write dependencies shared by every task action in this sheet. */
   const taskActionDeps: TaskActionDeps = {
@@ -1927,6 +1927,11 @@ export const TaskDetailSheet: React.FC<{
    * the desktop completion dialog writes to) and on the entity timeline.
    */
   const recordReschedule = async (oldDueDate: string | null, newDueDate: string) => {
+    if (!staffName || ["system", "staff"].includes(staffName.toLowerCase())) {
+      const message = "Your staff profile must have a valid full name before recording a reschedule.";
+      setActionError(message);
+      throw new Error(message);
+    }
     await logTaskActivity(
       task.id,
       'rescheduled',
@@ -1975,6 +1980,10 @@ export const TaskDetailSheet: React.FC<{
       setActionError(!rescheduleReason.trim() ? 'Enter a reschedule reason before saving.' : 'Pick a date before saving the reschedule.');
       return;
     }
+    if (!staffName || ["system", "staff"].includes(staffName.toLowerCase())) {
+      setActionError("Your staff profile must have a valid full name before rescheduling this task.");
+      return;
+    }
     setActionError(null);
     setBusy(true);
     try {
@@ -1982,6 +1991,7 @@ export const TaskDetailSheet: React.FC<{
         due_date: dateStr,
         due_time: timeStr,
         snoozed_until: null,
+        custom_reminder_at: null,
         reminder: reminderOn,
         reschedule_reason: rescheduleReason.trim(),
         reschedule_count: (liveTask.reschedule_count ?? 0) + 1,
@@ -2042,13 +2052,13 @@ export const TaskDetailSheet: React.FC<{
 
       if (status === TASK_STATUS_COMPLETED) {
         const result = await completeTaskWithRecurrence(
-          { id: task.id, is_recurring: task.is_recurring },
+          { id: task.id, is_recurring: task.is_recurring, status: task.status },
           taskActionDeps,
         );
         if (!result.ok) return;
       } else if (status === TASK_STATUS_CANCELLED) {
         const result = await cancelTaskWithCleanup(
-          { id: task.id, is_recurring: task.is_recurring },
+          { id: task.id, is_recurring: task.is_recurring, status: task.status },
           taskActionDeps,
         );
         if (!result.ok) return;
@@ -2496,7 +2506,7 @@ export const CallOutcomeSheet: React.FC<{
   const { logActivity } = useLogActivity();
   const { defaultRemindersEnabled } = useSystemSettings();
   const { profile, user } = useAuth();
-  const staffName = requireSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null);
+  const staffName = resolveSafeStaffName(null, profile?.full_name ?? null);
   const { hasPermission } = usePermissions();
   const control = useControlPanelView();
 
@@ -2616,7 +2626,7 @@ export const CallOutcomeSheet: React.FC<{
     );
     setNextStep(requiresLeadNextStep ? 'create' : 'none');
     setFollowUpTaskType(init.defaultFollowUpType);
-    setFollowUpAssignee(init.staffName);
+    setFollowUpAssignee(init.staffName ?? "");
     setFollowUpTitle(
       init.defaultFollowUpLabel
         ? getDefaultFollowUpTaskTitle(init.defaultFollowUpLabel, initTarget.entityName)
@@ -2670,9 +2680,11 @@ export const CallOutcomeSheet: React.FC<{
     control.outcomes.find((option) => option.value === outcome)?.label ?? outcome;
   const liveTask = targetTask;
   const safeStaffOptions = activeStaffOptions.filter((option) => isSafeStaffName(option.name));
-  const assigneeOptions = safeStaffOptions.some((option) => option.name === staffName)
+  const assigneeOptions = staffName && safeStaffOptions.some((option) => option.name === staffName)
     ? safeStaffOptions
-    : [{ id: 'current-staff', name: staffName, label: staffName }, ...safeStaffOptions];
+    : staffName
+      ? [{ id: 'current-staff', name: staffName, label: staffName }, ...safeStaffOptions]
+      : safeStaffOptions;
   const linkedLeadId = target.entityType === 'lead'
     ? target.entityId
     : liveTask?.lead_id ?? (liveTask?.related_entity_type === 'lead' ? liveTask.related_entity_id : null);
@@ -2729,6 +2741,10 @@ export const CallOutcomeSheet: React.FC<{
 
   const handleSave = async () => {
     if (!target) return;
+    if (!staffName || ["system", "staff"].includes(staffName.toLowerCase())) {
+      setSaveError("Your staff profile must have a valid full name before saving this task action.");
+      return;
+    }
     // The outcome is never preselected — the user has to say what happened.
     if (!outcome) {
       setSaveError('Pick a call outcome before saving.');
@@ -2805,7 +2821,7 @@ export const CallOutcomeSheet: React.FC<{
       // 1 — write the outcome onto the live task. A retry never repeats a
       //     step that already succeeded.
       if (target.taskId && canEditTasks && !steps.has('task_update')) {
-        const updates: Partial<TaskInsert> & { completed_at?: string | null } = {
+        const updates: Partial<TaskInsert> & { completed_at?: string | null; snoozed_until?: string | null } = {
           completion_outcome: outcome,
           completion_notes: noteText || null,
           completion_status: completionStatus,
@@ -2828,6 +2844,8 @@ export const CallOutcomeSheet: React.FC<{
           updates.due_date = dateStr;
           updates.due_time = timeStr;
           updates.reminder = reminderAlarm;
+          updates.custom_reminder_at = null;
+          updates.snoozed_until = null;
           updates.reschedule_reason = rescheduleReason.trim();
           updates.reschedule_count = (liveTask?.reschedule_count ?? 0) + 1;
           if (liveTask?.status === TASK_STATUS_COMPLETED) {
@@ -2860,6 +2878,7 @@ export const CallOutcomeSheet: React.FC<{
         const taskTarget = {
           id: target.taskId,
           is_recurring: liveTask?.is_recurring ?? false,
+          status: liveTask?.status ?? null,
         };
         const result =
           taskAction === 'complete'

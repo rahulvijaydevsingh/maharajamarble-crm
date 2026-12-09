@@ -1,4 +1,4 @@
-export type CanonicalEntityType = "lead" | "customer" | "professional";
+export type CanonicalEntityType = "lead" | "customer" | "professional" | "task";
 
 const ENTITY_TYPE_MAP: Record<string, CanonicalEntityType> = {
   lead: "lead",
@@ -7,12 +7,15 @@ const ENTITY_TYPE_MAP: Record<string, CanonicalEntityType> = {
   customers: "customer",
   professional: "professional",
   professionals: "professional",
+  task: "task",
+  tasks: "task",
 };
 
 const ENTITY_TYPE_VARIANTS: Record<CanonicalEntityType, string[]> = {
   lead: ["lead", "leads"],
   customer: ["customer", "customers"],
   professional: ["professional", "professionals"],
+  task: ["task", "tasks"],
 };
 
 export function normalizeEntityType(

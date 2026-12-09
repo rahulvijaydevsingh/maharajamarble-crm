@@ -33,6 +33,10 @@ import { useConversations, useUnreadCounts } from "@/hooks/useChat";
 import { useAuth } from "@/contexts/AuthContext";
 import { cn } from "@/lib/utils";
 import { useTaskDetailModal } from "@/contexts/TaskDetailModalContext";
+import { normalizeEntityType } from "@/lib/entityType";
+import { resolveReminderRoute } from "@/lib/reminderRoutes";
+
+export { resolveReminderRoute } from "@/lib/reminderRoutes";
 
 export function NotificationDropdown() {
   const { user } = useAuth();
@@ -117,16 +121,18 @@ export function NotificationDropdown() {
 
   const handleReminderClick = (reminder: Reminder) => {
     setOpen(false);
-    const type = reminder.entity_type?.toLowerCase();
-    if (type === 'lead') {
-      navigate(`/leads?view=${reminder.entity_id}&tab=reminders&highlightReminder=${reminder.id}`);
-    } else if (type === 'customer') {
-      navigate(`/customers?view=${reminder.entity_id}&tab=reminders&highlightReminder=${reminder.id}`);
-    } else if (type === 'task') {
+    const canonicalType = normalizeEntityType(reminder.entity_type);
+    if (canonicalType === "task") {
       openTask(reminder.entity_id);
-    } else if (type === 'professional') {
-      navigate(`/professionals?view=${reminder.entity_id}`);
+      return;
     }
+
+    const route = resolveReminderRoute(
+      reminder.entity_type,
+      reminder.entity_id,
+      reminder.id,
+    );
+    if (route) navigate(route);
   };
 
   const handleNotificationClick = (notification: Notification) => {

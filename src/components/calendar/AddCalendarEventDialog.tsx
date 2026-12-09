@@ -43,6 +43,7 @@ import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { useAuth } from "@/contexts/AuthContext";
 import { useSystemSettings } from "@/hooks/useSystemSettings";
 import { getAllEventTypes, CalendarEventType } from "@/hooks/useCalendarEvents";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
 
 interface AddCalendarEventDialogProps {
   open: boolean;
@@ -94,7 +95,7 @@ export function AddCalendarEventDialog({
 }: AddCalendarEventDialogProps) {
   const [saving, setSaving] = useState(false);
   const { staffMembers } = useActiveStaff();
-  const { user, profile } = useAuth();
+  const { profile } = useAuth();
   const { defaultRemindersEnabled } = useSystemSettings();
   const eventTypes = getAllEventTypes();
 
@@ -110,7 +111,7 @@ export function AddCalendarEventDialog({
       time: defaultTime,
       endTime: format(setHours(new Date(), (initialTime || 9) + 1), "HH:mm"),
       allDay: false,
-      assignedTo: profile?.full_name || user?.email || "",
+      assignedTo: profile?.full_name || "",
       priority: "Medium",
       description: "",
       createTask: true,
@@ -134,8 +135,25 @@ export function AddCalendarEventDialog({
     try {
       setSaving(true);
 
-      // Create task if option is checked
+      if (data.setReminder && !data.createTask) {
+        toast.error("Enable 'Create task in Tasks module' to attach this reminder to a real task.");
+        return;
+      }
+
       if (data.createTask) {
+        const actorName = resolveSafeStaffName(null, profile?.full_name ?? null);
+        if (!actorName || ["system", "staff"].includes(actorName.toLowerCase())) {
+          toast.error("Your staff profile must have a valid full name before creating this task.");
+          return;
+        }
+        const selectedStaff = staffMembers.find(
+          (staff) => staff.name === data.assignedTo || staff.email === data.assignedTo,
+        );
+        const assigneeName = resolveSafeStaffName(selectedStaff?.name ?? data.assignedTo, null);
+        if (!assigneeName || ["system", "staff"].includes(assigneeName.toLowerCase())) {
+          toast.error("Choose an active staff member with a valid full name.");
+          return;
+        }
         const dueDate = format(data.date, "yyyy-MM-dd");
         const dueTime = data.allDay ? null : data.time + ":00";
 
@@ -153,35 +171,14 @@ export function AddCalendarEventDialog({
           type: taskType,
           priority: data.priority,
           status: "Pending",
-          assigned_to: data.assignedTo,
-          created_by: profile?.full_name || user?.email || "System",
+          assigned_to: assigneeName,
+          reminder: data.setReminder,
+          reminder_time: data.setReminder ? data.reminderTime : null,
+          created_by: actorName,
+          updated_by: actorName,
         });
 
         if (taskError) throw taskError;
-      }
-
-      // Create reminder if option is checked
-      if (data.setReminder) {
-        const reminderMinutes = parseInt(data.reminderTime);
-        const eventDateTime = data.allDay
-          ? new Date(data.date.setHours(9, 0, 0, 0))
-          : new Date(`${format(data.date, "yyyy-MM-dd")}T${data.time}:00`);
-        
-        const reminderDateTime = new Date(
-          eventDateTime.getTime() - reminderMinutes * 60 * 1000
-        );
-
-        const { error: reminderError } = await supabase.from("reminders").insert({
-          title: `Reminder: ${data.title}`,
-          description: data.description,
-          reminder_datetime: reminderDateTime.toISOString(),
-          entity_type: "task",
-          entity_id: crypto.randomUUID(), // placeholder
-          assigned_to: data.assignedTo,
-          created_by: profile?.full_name || user?.email || "System",
-        });
-
-        if (reminderError) throw reminderError;
       }
 
       toast.success("Event created successfully");

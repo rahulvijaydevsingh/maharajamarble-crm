@@ -44,12 +44,37 @@ function getQueryErrorMessage(error: unknown): string {
 }
 
 /**
+ * Build a PostgREST OR filter scoped to this user's assigned-to aliases.
+ * Deduplicate case-insensitively while preserving each first trimmed spelling.
+ */
+export function buildReminderAssigneeOrFilter(aliases: readonly string[]): string | null {
+  const seen = new Set<string>();
+  const clauses: string[] = [];
+
+  for (const alias of aliases) {
+    const value = alias.trim();
+    if (!value) continue;
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const escaped = value
+      .replace(/\\/g, "\\\\")
+      .replace(/%/g, "\\%")
+      .replace(/_/g, "\\_")
+      .replace(/"/g, '\\"');
+    clauses.push('assigned_to.ilike."' + escaped + '"');
+  }
+
+  return clauses.length > 0 ? clauses.join(",") : null;
+}
+
+/**
  * The single personal reminder feed shared by the mobile shell (TodayPage,
  * PersistentTopBar, NotificationsDrawer) and the Desktop notification dropdown.
  *
- * - The query is scoped to every alias of the signed-in user (profile.full_name,
- *   email, auth id) so reminders assigned by email or UUID are still picked up,
- *   while the feed can never widen to another user's reminders.
+ * - The database SELECT policy scopes rows to the signed-in user's assigned
+ *   or created reminders (or admin-visible rows); the client then matches
+ *   trimmed, case-insensitive assigned_to aliases consistently with realtime.
  * - `loading` stays true and `ready` stays false until the first successful
  *   scoped query lands, so downstream alert watchers can never mistake an
  *   empty feed for "no reminders" and chime-storm when real data arrives.
@@ -115,20 +140,22 @@ export function useReminderFeed() {
   const fetchReminders = useCallback(
     async (options?: { force?: boolean }) => {
       if (authLoading || !userId || userAliases.length === 0) return;
+      const assigneeOrFilter = buildReminderAssigneeOrFilter(userAliases);
+      if (!assigneeOrFilter) return;
       const now = Date.now();
       if (!options?.force && now - lastFetchAtRef.current < REFETCH_THROTTLE_MS) return;
       lastFetchAtRef.current = now;
 
       const gen = ++requestGenRef.current;
-      // NEW-18: page through the scoped reminders (ascending only) instead of
-      // a hard `.limit(500)` so newer reminders are never silently dropped.
+      // NEW-18: page only this user's assigned reminders (ascending only),
+      // preserving the normalized client-side check below as defense-in-depth.
       const fetchPaged = () =>
         fetchAllPages<Reminder>(
           async (from, to) => {
             const result = await supabase
               .from('reminders')
               .select('*')
-              .in('assigned_to', userAliases)
+              .or(assigneeOrFilter)
               .eq('is_dismissed', false)
               .order('reminder_datetime', { ascending: true })
               .order('id', { ascending: true })
@@ -159,7 +186,10 @@ export function useReminderFeed() {
         if (error) throw error;
         if (gen !== requestGenRef.current) return;
 
-        setReminders(sortReminders((data ?? []) as Reminder[]));
+        const scopedRows = ((data ?? []) as Reminder[]).filter((reminder) =>
+          userAliasSet.has((reminder.assigned_to ?? "").trim().toLowerCase()),
+        );
+        setReminders(sortReminders(scopedRows));
         // Only a successful scoped query flips these — never an empty guard,
         // never a failed fetch.
         setReady(true);
@@ -168,7 +198,7 @@ export function useReminderFeed() {
         console.warn('[reminder feed] Could not refresh the reminder feed.', error);
       }
     },
-    [authLoading, userId, userAliases],
+    [authLoading, userId, userAliases, userAliasSet],
   );
 
   const dismissReminder = useCallback(
@@ -180,13 +210,14 @@ export function useReminderFeed() {
       setReminders((previous) => previous.filter((item) => item.id !== id));
 
       try {
-        const { error } = await supabase
+        const { data, error } = await supabase
           .from('reminders')
           .update({ is_dismissed: true })
           .eq('id', id)
-          .select()
+          .select("id")
           .maybeSingle();
         if (error) throw error;
+        if (!data) throw new Error("The reminder was not updated. It may no longer be available.");
 
         toast({ title: 'Reminder dismissed' });
         try {
@@ -240,15 +271,17 @@ export function useReminderFeed() {
           .from('reminders')
           .update({ is_snoozed: true, snooze_until: snoozeIso })
           .eq('id', id)
-          .select()
+          .select("id")
           .maybeSingle();
         if (error) throw error;
-        if (data) {
-          const updated = data as Reminder;
-          setReminders((previous) =>
-            previous.map((item) => (item.id === id ? updated : item)),
-          );
-        }
+        if (!data) throw new Error("The reminder was not updated. It may no longer be available.");
+        setReminders((previous) =>
+          previous.map((item) => (item.id === id ? {
+            ...item,
+            is_snoozed: true,
+            snooze_until: snoozeIso,
+          } : item)),
+        );
 
         toast({
           title: 'Reminder snoozed',
@@ -313,6 +346,10 @@ export function useReminderFeed() {
     };
 
     channel?.addListener(onPayload);
+    const onReconnect = () => {
+      void fetchReminders({ force: true });
+    };
+    channel?.addResyncListener(onReconnect);
 
     void fetchReminders({ force: true });
 
@@ -336,6 +373,7 @@ export function useReminderFeed() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
       channel?.removeListener(onPayload);
+      channel?.removeResyncListener(onReconnect);
     };
   }, [authLoading, channel, fetchReminders, userAliasSet, userId]);
 

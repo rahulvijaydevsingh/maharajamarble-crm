@@ -19,7 +19,15 @@
  */
 
 import type { TaskInsert } from '@/hooks/useTasks';
+import { isTerminalTaskStatus } from '@/lib/taskTerminal';
 import { isLeadConverted, type LeadConversionState } from '@/lib/leadConversionEligibility';
+
+const completionInFlightTaskIds = new Set<string>();
+
+function isUniqueConstraintConflict(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  return 'code' in error && (error as { code?: unknown }).code === '23505';
+}
 
 /** Status written by {@link completeTaskWithRecurrence}. */
 export const TASK_STATUS_COMPLETED = 'Completed';
@@ -31,6 +39,7 @@ export const TASK_STATUS_CANCELLED = 'Cancelled';
 export interface TaskActionTarget {
   id: string;
   is_recurring?: boolean | null;
+  status?: string | null;
 }
 
 /** The update payload accepted by `useTasks().updateTask`. */
@@ -92,37 +101,55 @@ export async function completeTaskWithRecurrence(
     return { ok: false, error: message, createdNextInstance: false };
   }
 
-  try {
-    await deps.updateTask(task.id, { status: TASK_STATUS_COMPLETED });
-  } catch (error) {
-    const message = describeError(
-      error,
-      'The task could not be completed. Please try again in a moment.',
-    );
-    deps.onError?.(message);
-    return { ok: false, error: message, createdNextInstance: false };
+  // A repeated tap or a task that has already reached a terminal status must
+  // never create another occurrence.
+  if (isTerminalTaskStatus(task.status) || completionInFlightTaskIds.has(task.id)) {
+    return { ok: true, createdNextInstance: false };
   }
 
-  let createdNextInstance = false;
-  if (task.is_recurring && deps.createNextRecurringInstance) {
+  completionInFlightTaskIds.add(task.id);
+  try {
     try {
-      await deps.createNextRecurringInstance(task.id);
-      createdNextInstance = true;
+      await deps.updateTask(task.id, { status: TASK_STATUS_COMPLETED });
     } catch (error) {
       const message = describeError(
         error,
-        'The task was completed, but the next recurring occurrence could not be created.',
+        'The task could not be completed. Please try again in a moment.',
       );
       deps.onError?.(message);
-      return {
-        ok: false,
-        error: message,
-        createdNextInstance: false,
-      };
+      return { ok: false, error: message, createdNextInstance: false };
     }
-  }
 
-  return { ok: true, createdNextInstance };
+    let createdNextInstance = false;
+    if (task.is_recurring && deps.createNextRecurringInstance) {
+      try {
+        const created = await deps.createNextRecurringInstance(task.id);
+        // Null is the explicit duplicate/index-conflict no-op; undefined is
+        // tolerated for older integrations whose callbacks return void.
+        createdNextInstance = created !== null && created !== false;
+      } catch (error) {
+        // The partial unique index is the cross-tab/database idempotency gate.
+        // A duplicate child is an already-satisfied no-op, not a user error.
+        if (isUniqueConstraintConflict(error)) {
+          return { ok: true, createdNextInstance: false };
+        }
+        const message = describeError(
+          error,
+          'The task was completed, but the next recurring occurrence could not be created.',
+        );
+        deps.onError?.(message);
+        return {
+          ok: false,
+          error: message,
+          createdNextInstance: false,
+        };
+      }
+    }
+
+    return { ok: true, createdNextInstance };
+  } finally {
+    completionInFlightTaskIds.delete(task.id);
+  }
 }
 
 /**

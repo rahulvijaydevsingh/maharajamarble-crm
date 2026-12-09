@@ -677,7 +677,11 @@ export const QuickAddSheet: React.FC<{
 
   if (!open) return null;
 
-  const staffName = resolveSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null);
+  const staffName = resolveSafeStaffName(null, profile?.full_name ?? null);
+  const actorFullName =
+    staffName && !["system", "staff"].includes(staffName.toLowerCase())
+      ? staffName
+      : null;
 
   /**
    * Blocks a save while the record has no owner (or while the role may not
@@ -708,6 +712,12 @@ export const QuickAddSheet: React.FC<{
     }
     const choice = requireSelection();
     if (!choice) return;
+    if (!actorFullName) {
+      const message = "Your staff profile must have a valid full name before creating a task.";
+      setFormError(message);
+      toast({ title: "Cannot create task", description: message, variant: "destructive" });
+      return;
+    }
     if (!taskType) {
       setFormError('Please select a task type');
       return;
@@ -728,7 +738,7 @@ export const QuickAddSheet: React.FC<{
           related_entity_id:
             choice.entityType === 'lead' ? null : choice.entityId,
         },
-        staffName ?? 'System',
+        actorFullName,
       );
 
       if (!isOnline) {
@@ -807,6 +817,12 @@ export const QuickAddSheet: React.FC<{
     }
     const choice = requireSelection();
     if (!choice) return;
+    if (!actorFullName) {
+      const message = "Your staff profile must have a valid full name before creating a reminder.";
+      setFormError(message);
+      toast({ title: "Cannot create reminder", description: message, variant: "destructive" });
+      return;
+    }
     const dueAt = new Date(`${dateStr}T${timeStr}:00`);
     const reminderPayload = {
       title: title.trim(),
@@ -817,7 +833,8 @@ export const QuickAddSheet: React.FC<{
       // the task form and must never leak into this flow.
       is_recurring: false,
       recurrence_pattern: null,
-      assigned_to: staffName ?? 'System',
+      assigned_to: actorFullName,
+      created_by: actorFullName,
     };
     try {
       if (!isOnline) {

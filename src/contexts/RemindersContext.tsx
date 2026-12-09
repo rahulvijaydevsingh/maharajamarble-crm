@@ -10,9 +10,13 @@ export type RemindersRealtimePayload = {
 
 type ListenerFn = (payload: RemindersRealtimePayload) => void;
 
+type ResyncListener = () => void;
+
 interface RemindersContextValue {
   addListener: (fn: ListenerFn) => void;
   removeListener: (fn: ListenerFn) => void;
+  addResyncListener: (fn: ResyncListener) => void;
+  removeResyncListener: (fn: ResyncListener) => void;
 }
 
 const RemindersContext = createContext<RemindersContextValue | null>(null);
@@ -21,6 +25,7 @@ export function RemindersProvider({ children }: { children: React.ReactNode }) {
   // Use a ref so listeners Set is stable across renders
   // without causing the useEffect to re-run
   const listenersRef = useRef<Set<ListenerFn>>(new Set());
+  const resyncListenersRef = useRef<Set<ResyncListener>>(new Set());
   const { user, loading: authLoading } = useAuth();
 
   useEffect(() => {
@@ -28,6 +33,7 @@ export function RemindersProvider({ children }: { children: React.ReactNode }) {
     // still being restored. This also ensures a refreshed session is used.
     if (authLoading || !user) return;
 
+    let disconnectedSinceLastSubscribe = false;
     const channel = supabase
       .channel('shared-reminders-realtime')
       .on(
@@ -40,7 +46,16 @@ export function RemindersProvider({ children }: { children: React.ReactNode }) {
           );
         }
       )
-      .subscribe();
+      .subscribe((status) => {
+        if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          disconnectedSinceLastSubscribe = true;
+          return;
+        }
+        if (status === "SUBSCRIBED" && disconnectedSinceLastSubscribe) {
+          disconnectedSinceLastSubscribe = false;
+          resyncListenersRef.current.forEach((listener) => listener());
+        }
+      });
 
     return () => {
       supabase.removeChannel(channel);
@@ -55,8 +70,16 @@ export function RemindersProvider({ children }: { children: React.ReactNode }) {
     listenersRef.current.delete(fn);
   };
 
+  const addResyncListener = (fn: ResyncListener) => {
+    resyncListenersRef.current.add(fn);
+  };
+
+  const removeResyncListener = (fn: ResyncListener) => {
+    resyncListenersRef.current.delete(fn);
+  };
+
   const contextValue = useMemo(
-    () => ({ addListener, removeListener }),
+    () => ({ addListener, removeListener, addResyncListener, removeResyncListener }),
     []
   );
 
