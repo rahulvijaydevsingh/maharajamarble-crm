@@ -104,7 +104,7 @@ import {
   toMobileProfessional,
   toMobileTask,
 } from '@/mobile/lib/mappers';
-import { isSafeStaffName, requireSafeStaffName } from '@/mobile/lib/staffAttribution';
+import { isSafeStaffName, resolveSafeStaffName } from '@/mobile/lib/staffAttribution';
 import {
   formatAttendanceHours,
   formatAttendanceTime,
