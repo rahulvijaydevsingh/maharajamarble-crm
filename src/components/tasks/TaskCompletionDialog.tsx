@@ -34,6 +34,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useTaskCompletionTemplates } from "@/hooks/useTaskCompletionTemplates";
 import { useSystemSettings } from "@/hooks/useSystemSettings";
 import { useAuth } from "@/contexts/AuthContext";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
 import { supabase } from "@/integrations/supabase/client";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import type { Task, TaskInsert } from "@/hooks/useTasks";
@@ -108,6 +109,7 @@ export function TaskCompletionDialog({
 }: TaskCompletionDialogProps) {
   const { toast } = useToast();
   const { user, profile } = useAuth();
+  const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null);
   const { defaultRemindersEnabled } = useSystemSettings();
   const { templates, hasTemplates, loading: templatesLoading } = useTaskCompletionTemplates(task?.type || null);
   const { staffMembers, loading: staffLoading } = useActiveStaff();
@@ -462,7 +464,7 @@ export function TaskCompletionDialog({
         task_id: taskId,
         event_type: eventType,
         user_id: user?.id || null,
-        user_name: profile?.full_name?.trim() || "System",
+        user_name: actorFullName,
         metadata,
         notes: null,
       });
@@ -479,7 +481,7 @@ export function TaskCompletionDialog({
         activity_type: "task_outcome_recorded",
         activity_category: "task",
         user_id: user?.id || null,
-        user_name: profile?.full_name?.trim() || "System",
+        user_name: actorFullName,
         title,
         metadata: metadata as any,
         is_manual: false,
@@ -495,6 +497,15 @@ export function TaskCompletionDialog({
   const handleSubmit = async () => {
     const v = validate();
     if (!v.valid || !task) return;
+
+    if (!actorFullName || ["system", "staff"].includes(actorFullName.toLowerCase())) {
+      toast({
+        title: "Cannot save task completion",
+        description: "Your staff profile must have a valid full name before recording task activity.",
+        variant: "destructive",
+      });
+      return;
+    }
 
     setSaving(true);
     try {
@@ -669,7 +680,7 @@ export function TaskCompletionDialog({
                 activity_type: "task_created",
                 activity_category: "task",
                 user_id: user?.id || null,
-                user_name: profile?.full_name?.trim() || "System",
+                user_name: actorFullName,
                 title: `Follow-up Task Created: ${newTask.title}`,
                 metadata: {
                   task_id: newTask.id,
