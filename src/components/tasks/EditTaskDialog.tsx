@@ -36,6 +36,7 @@ import { useTasks } from "@/hooks/useTasks";
 import { useSubtasks } from "@/hooks/useSubtasks";
 import { useLogActivity } from "@/hooks/useActivityLog";
 import { useAuth } from "@/contexts/AuthContext";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
 import { supabase } from "@/integrations/supabase/client";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import { SubtasksSection } from "./form/SubtasksSection";
@@ -77,7 +78,7 @@ interface EditTaskDialogProps {
 
 export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentClassName, overlayClassName }: EditTaskDialogProps) {
   const { toast } = useToast();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const { updateTask, snoozeTask, toggleStar } = useTasks();
   const { subtasks, addSubtask, updateSubtask, deleteSubtask, refetch: refetchSubtasks } = useSubtasks(taskData?.id);
   const { staffMembers, loading: staffLoading } = useActiveStaff();
@@ -345,6 +346,10 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
     const oldDueDateStr = taskData.due_date ? format(new Date(taskData.due_date), 'yyyy-MM-dd') : null;
     const newDueDateStr = formData.dueDate ? format(formData.dueDate, 'yyyy-MM-dd') : null;
     const dueDateChanged = oldDueDateStr !== newDueDateStr;
+    const oldDueTime = taskData.due_time ?? null;
+    const newDueTime = formData.dueTime || null;
+    const dueTimeChanged = oldDueTime !== newDueTime;
+    const scheduleChanged = dueDateChanged || dueTimeChanged;
 
     if (dueDateChanged && !rescheduleReason.trim()) {
       toast({
@@ -363,6 +368,16 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
       toast({
         title: "Assignee could not be resolved",
         description: "The selected assignee does not match an active staff member, so the task cannot be saved with a raw email or account id.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null);
+    if (!actorFullName || ["system", "staff"].includes(actorFullName.toLowerCase())) {
+      toast({
+        title: "Cannot save task",
+        description: "Your staff profile must have a valid full name before updating a task.",
         variant: "destructive",
       });
       return;
@@ -397,6 +412,11 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
         related_entity_id: selectedEntity?.id || null,
       };
 
+      if (scheduleChanged) {
+        updatedData.custom_reminder_at = null;
+        updatedData.snoozed_until = null;
+      }
+
       // If due date changed, add reschedule fields
       if (dueDateChanged) {
         updatedData.reschedule_count = (taskData.reschedule_count ?? 0) + 1;
@@ -412,7 +432,7 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
             task_id: taskData.id,
             event_type: "rescheduled",
             user_id: user?.id || null,
-            user_name: user?.email?.split("@")[0] || "System",
+            user_name: actorFullName,
             metadata: {
               old_value: { due_date: oldDueDateStr, due_time: taskData.due_time },
               new_value: { due_date: newDueDateStr, due_time: formData.dueTime || null },
