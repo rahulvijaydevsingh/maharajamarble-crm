@@ -22,6 +22,13 @@ import {
   normalizePhone,
 } from "@/lib/professionalResolver";
 import { fetchAllPages } from "@/lib/supabasePagination";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
+import { formatIstDateAndTime, getIstTodayDateString } from "@/lib/dateRange";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
+import { buildNextRecurringTaskPayload } from "@/lib/taskRecurrence";
+import { runSnoozeReminderFallback } from "@/lib/taskSnooze";
+
+const recurringInstanceInFlight = new Set<string>();
 
 interface TaskCompletionUpdates {
   completion_outcome?: string;
@@ -563,16 +570,13 @@ function useTasksStore() {
         return resolved;
       };
 
-      const actorFullName = profile?.full_name?.trim() || "";
-      const rawCreatedBy =
-        task.created_by && task.created_by !== "Current User"
-          ? task.created_by
-          : actorFullName;
-      const canonicalCreatedBy = await resolveStaffFullName(
-        rawCreatedBy,
-        actorFullName || "Staff",
-        "created_by"
-      );
+      const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null);
+      if (!actorFullName || ["system", "staff"].includes(actorFullName.toLowerCase())) {
+        throw new Error("Your staff profile must have a valid full name before creating a task.");
+      }
+      // New tasks are authored by the signed-in staff member, never by a
+      // copied email, UUID, or legacy creator value from another row.
+      const canonicalCreatedBy = actorFullName;
 
       const requestedAssignee = task.assigned_to?.trim() || "";
       const safeAssigneeFallback =
@@ -592,6 +596,7 @@ function useTasksStore() {
         related_entity_id: relatedEntityId,
         assigned_to: canonicalAssignee,
         created_by: canonicalCreatedBy,
+        updated_by: actorFullName,
         original_due_date: task.original_due_date || task.due_date,
       };
 
@@ -712,9 +717,14 @@ function useTasksStore() {
         updates = { ...updates, completed_at: new Date().toISOString() };
       }
 
+      const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null);
+      if (!actorFullName || ["system", "staff"].includes(actorFullName.toLowerCase())) {
+        throw new Error("Your staff profile must have a valid full name before updating a task.");
+      }
+
       const { data, error } = await supabase
         .from("tasks")
-        .update({ ...updates, updated_by: profile?.full_name ?? null })
+        .update({ ...updates, updated_by: actorFullName })
         .eq("id", id)
         .select(`
           *,
@@ -895,7 +905,10 @@ function useTasksStore() {
     const failedTaskIds: string[] = [...missingTaskIds];
 
     const { eligible, skippedTerminal } = partitionBulkRescheduleTasks(selectedTasks);
-    const actorFullName = profile?.full_name?.trim() || "System";
+    const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null);
+    if (!actorFullName || ["system", "staff"].includes(actorFullName.toLowerCase())) {
+      throw new Error("Your staff profile must have a valid full name before bulk rescheduling tasks.");
+    }
     const planEntries = eligible.map((task) => ({
       task,
       plan: buildBulkReschedulePlanItem(task, normalizedInput, actorFullName, true),
@@ -1090,87 +1103,17 @@ function useTasksStore() {
 
   const completeRecurringTask = async (id: string) => {
     const task = tasks.find((t) => t.id === id);
-    if (!task || !task.is_recurring) {
-      return updateTask(id, { status: "Completed" });
-    }
-
+    if (!task || isTerminalTaskStatus(task.status)) return;
     try {
-      // Mark current task as completed
       await updateTask(id, { status: "Completed" });
+      if (!task.is_recurring) return;
 
-      // Check if we should generate next instance
-      if (task.recurrence_end_type === "after_occurrences" && task.recurrence_occurrences_limit) {
-        if (task.recurrence_occurrences_count + 1 >= task.recurrence_occurrences_limit) {
-          toast({ title: "Recurring task series completed" });
-          return;
-        }
-      }
-
-      if (task.recurrence_end_type === "on_date" && task.recurrence_end_date) {
-        const endDate = new Date(task.recurrence_end_date);
-        if (new Date() >= endDate) {
-          toast({ title: "Recurring task series ended" });
-          return;
-        }
-      }
-
-      // Calculate next due date
-      const baseDate = task.recurrence_reset_from_completion 
-        ? new Date().toISOString().split("T")[0]
-        : task.due_date;
-
-      const nextDueDate = calculateNextDueDate(
-        baseDate,
-        task.recurrence_frequency || "daily",
-        task.recurrence_interval || 1,
-        task.recurrence_days_of_week
-      );
-
-      // Create next instance
-      const nextTask: TaskInsert = {
-        title: task.title,
-        description: task.description,
-        type: task.type,
-        priority: task.priority,
-        status: "Pending",
-        assigned_to: task.assigned_to,
-        due_date: nextDueDate,
-        due_time: task.due_time,
-        lead_id: task.lead_id,
-        reminder: task.reminder,
-        reminder_time: task.reminder_time,
-        created_by: task.created_by,
-        is_starred: task.is_starred,
-        related_entity_type: task.related_entity_type,
-        related_entity_id: task.related_entity_id,
-        is_recurring: true,
-        recurrence_frequency: task.recurrence_frequency,
-        recurrence_interval: task.recurrence_interval,
-        recurrence_days_of_week: task.recurrence_days_of_week,
-        recurrence_day_of_month: task.recurrence_day_of_month,
-        recurrence_month: task.recurrence_month,
-        recurrence_reset_from_completion: task.recurrence_reset_from_completion,
-        recurrence_end_type: task.recurrence_end_type,
-        recurrence_end_date: task.recurrence_end_date,
-        recurrence_occurrences_limit: task.recurrence_occurrences_limit,
-        parent_task_id: task.parent_task_id || task.id,
-        original_due_date: task.original_due_date,
-      };
-
-      // Update occurrences count on parent or create new
-      if (task.parent_task_id) {
-        await supabase
-          .from("tasks")
-          .update({ recurrence_occurrences_count: task.recurrence_occurrences_count + 1 })
-          .eq("id", task.parent_task_id);
-      }
-
-      await addTask(nextTask);
-      toast({ title: "Next recurring task created" });
+      const next = await createNextRecurringInstance(id);
+      if (next) toast({ title: "Next recurring task created" });
     } catch (error: any) {
       toast({
         title: "Error completing recurring task",
-        description: error.message,
+        description: error?.message || "The recurring task could not be completed.",
         variant: "destructive",
       });
       throw error;
@@ -1178,16 +1121,15 @@ function useTasksStore() {
   };
 
   /**
-   * Compute (without persisting) what the next occurrence's due_date would be for a recurring task.
-   * Returns null if the series has ended or the task isn't recurring.
-   * When `fromNow` is true, base is today (used when recurrence_reset_from_completion is true).
+   * Compute the next due date without persisting it. Reset-from-completion
+   * uses the current Asia/Kolkata calendar day, not the host timezone day.
    */
   const previewNextRecurringDueDate = (
     id: string,
     fromNow?: boolean
   ): string | null => {
     const task = tasks.find((t) => t.id === id);
-    if (!task || !task.is_recurring) return null;
+    if (!task || !task.is_recurring || isTerminalTaskStatus(task.status)) return null;
 
     if (task.recurrence_end_type === "after_occurrences" && task.recurrence_occurrences_limit) {
       if (task.recurrence_occurrences_count + 1 >= task.recurrence_occurrences_limit) return null;
@@ -1197,10 +1139,7 @@ function useTasksStore() {
     }
 
     const useFromNow = fromNow ?? !!task.recurrence_reset_from_completion;
-    const baseDate = useFromNow
-      ? new Date().toISOString().split("T")[0]
-      : task.due_date;
-
+    const baseDate = useFromNow ? getIstTodayDateString() : task.due_date;
     return calculateNextDueDate(
       baseDate,
       task.recurrence_frequency || "daily",
@@ -1210,15 +1149,14 @@ function useTasksStore() {
   };
 
   /**
-   * Create ONLY the next occurrence of a recurring task (without changing the current task's status).
-   * Used by the Task Completion flow, which has already handled the status update itself.
-   * No-op if series is finished or task is not recurring.
+   * Create only the next occurrence. Both the in-flight guard and the partial
+   * unique index make duplicate completion attempts safe across renders/tabs.
    */
   const createNextRecurringInstance = async (id: string): Promise<any | null> => {
     const task = tasks.find((t) => t.id === id);
-    if (!task || !task.is_recurring) return null;
+    if (!task || !task.is_recurring || isTerminalTaskStatus(task.status)) return null;
+    if (recurringInstanceInFlight.has(id)) return null;
 
-    // End conditions
     if (task.recurrence_end_type === "after_occurrences" && task.recurrence_occurrences_limit) {
       if (task.recurrence_occurrences_count + 1 >= task.recurrence_occurrences_limit) return null;
     }
@@ -1226,58 +1164,48 @@ function useTasksStore() {
       if (new Date() >= new Date(task.recurrence_end_date)) return null;
     }
 
-    const baseDate = task.recurrence_reset_from_completion
-      ? new Date().toISOString().split("T")[0]
-      : task.due_date;
-    const nextDueDate = calculateNextDueDate(
-      baseDate,
-      task.recurrence_frequency || "daily",
-      task.recurrence_interval || 1,
-      task.recurrence_days_of_week
-    );
+    const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null);
+    if (!actorFullName || ["system", "staff"].includes(actorFullName.toLowerCase())) {
+      throw new Error("Your staff profile must have a valid full name before creating a recurring task.");
+    }
 
-    const nextTask: TaskInsert = {
-      title: task.title,
-      description: task.description,
-      type: task.type,
-      priority: task.priority,
-      status: "Pending",
-      assigned_to: task.assigned_to,
-      due_date: nextDueDate,
-      due_time: task.due_time,
-      lead_id: task.lead_id,
-      reminder: task.reminder,
-      reminder_time: task.reminder_time,
-      created_by: task.created_by,
-      is_starred: task.is_starred,
-      related_entity_type: task.related_entity_type,
-      related_entity_id: task.related_entity_id,
-      is_recurring: true,
-      recurrence_frequency: task.recurrence_frequency,
-      recurrence_interval: task.recurrence_interval,
-      recurrence_days_of_week: task.recurrence_days_of_week,
-      recurrence_day_of_month: task.recurrence_day_of_month,
-      recurrence_month: task.recurrence_month,
-      recurrence_reset_from_completion: task.recurrence_reset_from_completion,
-      recurrence_end_type: task.recurrence_end_type,
-      recurrence_end_date: task.recurrence_end_date,
-      recurrence_occurrences_limit: task.recurrence_occurrences_limit,
-      parent_task_id: task.parent_task_id || task.id,
-      original_due_date: task.original_due_date,
-    };
+    recurringInstanceInFlight.add(id);
+    try {
+      const baseDate = task.recurrence_reset_from_completion
+        ? getIstTodayDateString()
+        : task.due_date;
+      const nextDueDate = calculateNextDueDate(
+        baseDate,
+        task.recurrence_frequency || "daily",
+        task.recurrence_interval || 1,
+        task.recurrence_days_of_week
+      );
+      const nextTask = buildNextRecurringTaskPayload(task, nextDueDate, actorFullName);
+      const created = await addTask(nextTask);
 
-    const nextOccurrenceCount = (task.recurrence_occurrences_count || 0) + 1;
-    nextTask.recurrence_occurrences_count = nextOccurrenceCount;
+      if (created) {
+        const nextOccurrenceCount = (task.recurrence_occurrences_count || 0) + 1;
+        const rootId = task.parent_task_id || task.id;
+        const { error: countError } = await supabase
+          .from("tasks")
+          .update({ recurrence_occurrences_count: nextOccurrenceCount })
+          .eq("id", rootId);
+        if (countError) {
+          console.warn("[useTasks] Next recurring task exists, but parent occurrence count could not be updated.", countError);
+        }
+      }
 
-    const rootId = task.parent_task_id || task.id;
-    await supabase
-      .from("tasks")
-      .update({ recurrence_occurrences_count: nextOccurrenceCount })
-      .eq("id", rootId);
-
-    return await addTask(nextTask);
+      return created ?? null;
+    } catch (error: any) {
+      if (error?.code === "23505") {
+        // Another request has already inserted the active occurrence.
+        return null;
+      }
+      throw error;
+    } finally {
+      recurringInstanceInFlight.delete(id);
+    }
   };
-
 
 
   const snoozeTask = async (
@@ -1288,6 +1216,16 @@ function useTasksStore() {
     const task = tasks.find((t) => t.id === id);
     if (!task) return;
 
+    const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null);
+    if (!actorFullName || ["system", "staff"].includes(actorFullName.toLowerCase())) {
+      toast({
+        title: "Cannot snooze task",
+        description: "Your staff profile must have a valid full name before snoozing a task.",
+        variant: "destructive",
+      });
+      throw new Error("A valid staff profile full name is required to snooze a task.");
+    }
+
     try {
       const snoozedUntil = new Date(Date.now() + hoursToAdd * 60 * 60 * 1000);
       if (options?.preserveTaskTime && task.due_time) {
@@ -1296,70 +1234,71 @@ function useTasksStore() {
           snoozedUntil.setHours(hours, minutes, 0, 0);
         }
       }
-      const newDueDate = snoozedUntil.toISOString().split("T")[0];
-      const newDueTime = snoozedUntil.toTimeString().slice(0, 5);
+      const { dueDate, dueTime } = formatIstDateAndTime(snoozedUntil);
 
-      // Atomic snooze: snooze_history + tasks update + task_activity_log + activity_log all in one TX
-      const { data: updatedRow, error: rpcError } = await supabase.rpc('snooze_task', {
+      // Keep the full legacy argument shape while old tabs are open. SQL v2
+      // ignores all client context/date fields and derives them server-side.
+      const { data: updatedRow, error: rpcError } = await supabase.rpc("snooze_task", {
         p_task_id: id,
         p_snoozed_until: snoozedUntil.toISOString(),
-        p_due_date: newDueDate,
-        p_due_time: newDueTime,
+        p_due_date: dueDate,
+        p_due_time: dueTime,
         p_hours_added: hoursToAdd,
-        p_user_id: user?.id || null,
-        p_user_name: profile?.full_name?.trim() || "System",
-        p_lead_id: task.lead_id || null,
-        p_related_entity_type: task.related_entity_type || null,
-        p_related_entity_id: task.related_entity_id || null,
-        p_task_title: task.title,
+        p_user_id: null,
+        p_user_name: null,
+        p_lead_id: null,
+        p_related_entity_type: null,
+        p_related_entity_id: null,
+        p_task_title: null,
       });
 
       if (rpcError) throw rpcError;
+      if (!updatedRow) throw new Error("The snooze operation returned no updated task.");
 
-      // Update local state to reflect new due date/time
       if (updatedRow) {
         setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...updatedRow } as Task : t)));
       }
 
-      // Sync follow-up dates for linked lead
+      // SQL v2 sets reminder=true atomically. Retain a bridge for pre-v2
+      // Production while the frontend rolls out, but make zero extra writes
+      // when the RPC already returned the re-armed task.
+      const didRunFallback = await runSnoozeReminderFallback(
+        updatedRow as { reminder?: boolean | null },
+        async () => {
+          const { data, error } = await supabase
+            .from("tasks")
+            .update({
+              reminder: true,
+              reminder_time: task.reminder_time ?? "0",
+              updated_by: actorFullName,
+            })
+            .eq("id", id)
+            .select("id")
+            .maybeSingle();
+          if (error) throw error;
+          if (!data) throw new Error("The task was not updated while re-arming its reminder.");
+        },
+      );
+
+      if (didRunFallback) {
+        setTasks((prev) => prev.map((t) =>
+          t.id === id ? { ...t, reminder: true, reminder_time: t.reminder_time ?? "0" } as Task : t
+        ));
+      }
+
       if (task.lead_id) void syncLeadFollowUpDates(task.lead_id);
-      if (task.related_entity_type === 'lead' && task.related_entity_id && task.related_entity_id !== task.lead_id) {
+      if (task.related_entity_type === "lead" && task.related_entity_id && task.related_entity_id !== task.lead_id) {
         void syncLeadFollowUpDates(task.related_entity_id);
       }
-      // Sync follow-up dates for linked customer
-      if (task.related_entity_type === 'customer' && task.related_entity_id) {
+      if (task.related_entity_type === "customer" && task.related_entity_id) {
         void syncCustomerFollowUpDates(task.related_entity_id);
       }
-
-      // RESURRECTION: Snoozing is explicit consent to be reminded again.
-      // Even if the user previously dismissed the bell (is_dismissed=true) or
-      // toggled tasks.reminder OFF, snooze must re-arm the alarm track so the
-      // lead can't go silent. See plan Task 2.
-      try {
-        const { error: rearmError } = await supabase
-          .from("tasks")
-          .update({
-            reminder: true,
-            reminder_time: task.reminder_time ?? '0',
-            updated_by: profile?.full_name?.trim() || "System",
-          })
-          .eq("id", id);
-        if (rearmError) throw rearmError;
-        // Reflect locally so the EditTask dialog toggle shows ON immediately
-        setTasks((prev) => prev.map((t) =>
-          t.id === id ? { ...t, reminder: true, reminder_time: t.reminder_time ?? '0' } as Task : t
-        ));
-      } catch (e: any) {
-        console.warn("[useTasks/snoozeTask] Failed to re-arm task reminder flag:", e?.message || e);
-      }
-
-      // The task row update above is mirrored by the Postgres task trigger.
 
       toast({ title: "Task snoozed" });
     } catch (error: any) {
       toast({
         title: "Error snoozing task",
-        description: error.message,
+        description: error?.message || "The task could not be snoozed.",
         variant: "destructive",
       });
       throw error;
