@@ -10,6 +10,8 @@ DECLARE
   v_user_id uuid;
   v_staff_name text;
   v_other_name text;
+  v_lead_id uuid;
+  v_lead_task_id uuid;
   v_forged_user_id uuid := gen_random_uuid();
   v_forged_lead_id uuid := gen_random_uuid();
   v_unauthorized_task_id uuid;
@@ -253,6 +255,49 @@ BEGIN
         OR title = 'Task Snoozed: Forged Title'
   ) THEN
     RAISE EXCEPTION 'TEST 3 FAILED: forged lead/title parameters were used';
+  END IF;
+
+  -- 3b. When the locked task has a lead, the lead activity is written from
+  -- that row (not the forged p_lead_id / p_task_title client parameters).
+  INSERT INTO public.leads (
+    name, phone, assigned_to, created_by, updated_by
+  ) VALUES (
+    'PR158 lead activity fixture',
+    '9' || lpad((floor(random() * 999999999))::bigint::text, 9, '0'),
+    v_staff_name, v_staff_name, v_staff_name
+  )
+  RETURNING id INTO v_lead_id;
+
+  INSERT INTO public.tasks (
+    title, status, assigned_to, created_by, updated_by, due_date,
+    due_time, lead_id, related_entity_type, related_entity_id, reminder
+  ) VALUES (
+    'PR158 lead-linked snooze fixture', 'Pending',
+    v_staff_name, v_staff_name, v_staff_name,
+    (now() AT TIME ZONE 'Asia/Kolkata')::date, '10:00',
+    v_lead_id, 'lead', v_lead_id, false
+  )
+  RETURNING id INTO v_lead_task_id;
+
+  PERFORM public.snooze_task(
+    v_lead_task_id, now() + interval '2 hours',
+    NULL, NULL, 2, NULL, 'Forged Caller',
+    v_forged_lead_id, 'customer', gen_random_uuid(), 'Forged Title'
+  );
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.activity_log
+     WHERE lead_id = v_lead_id
+       AND activity_type = 'task_snoozed'
+       AND activity_category = 'task'
+       AND user_id = v_user_id::text
+       AND user_name = v_staff_name
+       AND title LIKE 'Task Snoozed: PR158 lead-linked snooze fixture — until %'
+       AND metadata->>'task_id' = v_lead_task_id::text
+       AND related_entity_type = 'lead'
+       AND related_entity_id = v_lead_id
+  ) THEN
+    RAISE EXCEPTION 'TEST 3b FAILED: lead activity did not use locked task context and canonical actor';
   END IF;
 
   -- 4. A forward reschedule defers an already-overdue manual reminder but
