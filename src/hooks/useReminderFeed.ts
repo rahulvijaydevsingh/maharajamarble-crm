@@ -120,8 +120,9 @@ export function useReminderFeed() {
       lastFetchAtRef.current = now;
 
       const gen = ++requestGenRef.current;
-      // NEW-18: page through the scoped reminders (ascending only) instead of
-      // a hard `.limit(500)` so newer reminders are never silently dropped.
+      // NEW-18: page through RLS-visible open reminders (ascending only)
+      // instead of a hard `.limit(500)`; the normalized assignee check below
+      // applies the same case-insensitive rule as realtime updates.
       const fetchPaged = () =>
         fetchAllPages<Reminder>(
           async (from, to) => {
