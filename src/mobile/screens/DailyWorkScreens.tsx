@@ -1991,6 +1991,7 @@ export const TaskDetailSheet: React.FC<{
         due_date: dateStr,
         due_time: timeStr,
         snoozed_until: null,
+        custom_reminder_at: null,
         reminder: reminderOn,
         reschedule_reason: rescheduleReason.trim(),
         reschedule_count: (liveTask.reschedule_count ?? 0) + 1,
