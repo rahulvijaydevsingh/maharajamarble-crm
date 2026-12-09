@@ -27,6 +27,7 @@ import { useWhatsAppLibrary } from "@/hooks/useWhatsAppLibrary";
 import { useAuth } from "@/contexts/AuthContext";
 import {
   mapLibraryRowToMediaRef,
+  prepareWhatsAppMediaFile,
   removeUnsentStagingObject,
   toEnqueueMediaAttachment,
   uploadWhatsAppStagingMedia,
@@ -34,6 +35,7 @@ import {
   type WhatsAppMediaRef,
   type WhatsAppStagingMediaRef,
 } from "@/lib/whatsappMedia";
+import { isRejectedAttachment } from "@/lib/attachmentPreparation";
 
 interface SendWhatsAppDialogProps {
   open: boolean;
@@ -241,9 +243,19 @@ export function SendWhatsAppDialog({
     setMediaUploading(true);
     setError(null);
     try {
+      // The picked photo is compressed (1600px / 500 KiB) and a HEIC photo is
+      // transcoded to JPEG before it is staged, so the slab veining stays
+      // crisp and the upload stays small.
+      const prepared = await prepareWhatsAppMediaFile(file);
+      if (session !== sessionRef.current) return;
+      if (isRejectedAttachment(prepared)) {
+        setError(prepared.message);
+        return;
+      }
+
       const uploaded = await uploadWhatsAppStagingMedia({
-        blob: file,
-        fileName: file.name,
+        blob: prepared.file,
+        fileName: prepared.file.name,
         userId: auth.user.id,
       });
       if (session !== sessionRef.current) {
@@ -385,7 +397,7 @@ export function SendWhatsAppDialog({
             <Label className="flex items-center gap-2"><Paperclip className="h-4 w-4" />Attachment (optional)</Label>
             <Input
               type="file"
-              accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+              accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
               disabled={mediaUploading}
               onChange={(event) => {
                 void handleMediaFile(event.target.files?.[0]);

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { 
@@ -31,9 +31,42 @@ import { MANUAL_ACTIVITY_TYPES } from "@/constants/activityLogConstants";
 import { useActivityLog } from "@/hooks/useActivityLog";
 import { Input } from "@/components/ui/input";
 import { supabase } from "@/integrations/supabase/client";
+import { useAuth } from "@/contexts/AuthContext";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
 import { AttachmentEntityType } from "@/hooks/useEntityAttachments";
+import {
+  isRejectedAttachment,
+  normalizeCanonicalMimeType,
+  prepareAttachmentFile,
+} from "@/lib/attachmentPreparation";
 
 const ATTACHMENT_BUCKET = "crm-attachments";
+
+/** The maximum size of one activity attachment (5 MiB). */
+const ACTIVITY_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
+
+/** The canonical MIME types an activity attachment may use. */
+const ACTIVITY_ATTACHMENT_ALLOWED_MIMES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "application/pdf",
+] as const;
+
+/** The document/image extensions an activity attachment may use. */
+const ACTIVITY_ATTACHMENT_ALLOWED_EXTENSIONS = [
+  "pdf",
+  "doc",
+  "docx",
+  "xls",
+  "xlsx",
+  "jpg",
+  "jpeg",
+  "png",
+  "gif",
+  "webp",
+] as const;
 
 function buildActivityFilePath(entityType: AttachmentEntityType, entityId: string, file: File) {
   const safeName = (file.name.replace(/\s+/g, "-").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 120)) || "file";
@@ -57,39 +90,73 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
   );
   const [description, setDescription] = useState<string>('');
   const [attachments, setAttachments] = useState<File[]>([]);
+  const attachmentsRef = useRef<File[]>([]);
+  const [isPreparingAttachments, setIsPreparingAttachments] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const { profile } = useAuth();
   
   const { toast } = useToast();
   const { createActivity } = useActivityLog(leadId, customerId, professionalId);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    const validFiles = files.filter(file => {
-      if (file.size > 5 * 1024 * 1024) {
+    e.target.value = "";
+    if (files.length === 0) return;
+
+    setIsPreparingAttachments(true);
+    try {
+      const validFiles: File[] = [];
+      for (const file of files) {
+        const prepared = await prepareAttachmentFile(file, {
+          allowedMimes: ACTIVITY_ATTACHMENT_ALLOWED_MIMES,
+          allowedExtensions: ACTIVITY_ATTACHMENT_ALLOWED_EXTENSIONS,
+          maxBytes: ACTIVITY_ATTACHMENT_MAX_BYTES,
+          compressionPreset: "standard",
+          verifyPdfMagicBytes: true,
+        });
+        if (isRejectedAttachment(prepared)) {
+          toast({
+            title: "File skipped",
+            description: `${file.name}: ${prepared.message}`,
+            variant: "destructive",
+          });
+          continue;
+        }
+        validFiles.push(prepared.file);
+      }
+
+      if (attachmentsRef.current.length + validFiles.length > 10) {
         toast({
-          title: "File too large",
-          description: `${file.name} exceeds the 5MB limit.`,
+          title: "Too many files",
+          description: "Maximum 10 files allowed.",
           variant: "destructive",
         });
-        return false;
+        return;
       }
-      return true;
-    });
-    
-    if (attachments.length + validFiles.length > 10) {
+
+      setAttachments((prev) => {
+        const next = [...prev, ...validFiles];
+        attachmentsRef.current = next;
+        return next;
+      });
+    } catch (error) {
       toast({
-        title: "Too many files",
-        description: "Maximum 10 files allowed.",
+        title: "File preparation failed",
+        description: error instanceof Error ? error.message : "The selected files could not be prepared.",
         variant: "destructive",
       });
-      return;
+    } finally {
+      setIsPreparingAttachments(false);
     }
-    
-    setAttachments(prev => [...prev, ...validFiles]);
   };
 
   const removeAttachment = (index: number) => {
-    setAttachments(prev => prev.filter((_, i) => i !== index));
+    setAttachments((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      attachmentsRef.current = next;
+      return next;
+    });
   };
 
   const handleSubmit = async () => {
@@ -126,6 +193,16 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
       return;
     }
 
+    const uploadedBy = resolveSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null);
+    if (attachmentsRef.current.length > 0 && !uploadedBy) {
+      toast({
+        title: "Upload failed",
+        description: "Your staff profile needs a valid full name before files can be uploaded.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -135,10 +212,11 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
       const uploaded: { id: string; file_path: string; file_name: string; mime_type: string | null; file_size: number }[] = [];
 
       try {
-        for (const file of attachments) {
+        for (const file of attachmentsRef.current) {
           const filePath = buildActivityFilePath(entityType, entityId, file);
+          const canonicalMime = normalizeCanonicalMimeType(file.type, file.name);
           const { error: uploadError } = await supabase.storage.from(ATTACHMENT_BUCKET).upload(filePath, file, {
-            contentType: file.type || undefined,
+            contentType: canonicalMime || undefined,
             upsert: false,
           });
           if (uploadError) throw uploadError;
@@ -150,11 +228,12 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
               entity_id: entityId,
               file_name: file.name,
               file_path: filePath,
-              mime_type: file.type || null,
+              mime_type: canonicalMime || null,
               file_size: file.size,
               source_type: "activity",
               source_id: activityId,
               source_label: `Via activity: ${activityLabel}`,
+              uploaded_by: uploadedBy as string,
               storage_missing: false,
             })
             .select("id, file_path, file_name, mime_type, file_size")
@@ -202,6 +281,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
       setActivityDate(new Date());
       setActivityTime(format(new Date(), 'HH:mm'));
       setDescription('');
+      attachmentsRef.current = [];
       setAttachments([]);
       onOpenChange(false);
     } catch (error) {
@@ -314,9 +394,12 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
                 type="file"
                 id="file-upload"
                 multiple
-                onChange={handleFileChange}
+                disabled={isPreparingAttachments || isSubmitting}
+                onChange={(event) => {
+                  void handleFileChange(event);
+                }}
                 className="hidden"
-                accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.gif"
+                accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.gif,.webp,.heic,.heif,image/heic,image/heif"
               />
               <label
                 htmlFor="file-upload"
@@ -362,7 +445,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button onClick={handleSubmit} disabled={isSubmitting}>
+          <Button onClick={handleSubmit} disabled={isSubmitting || isPreparingAttachments}>
             {isSubmitting ? "Adding..." : "Add Activity"}
           </Button>
         </DialogFooter>

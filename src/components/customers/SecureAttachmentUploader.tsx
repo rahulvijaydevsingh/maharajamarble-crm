@@ -11,6 +11,7 @@ import {
   uploadCustomerAttachment,
 } from "@/lib/customerAttachmentsApi";
 import { addStagedFile, getPreviewKind } from "@/lib/customerAttachmentFiles";
+import { isRejectedAttachment, prepareAttachmentFile } from "@/lib/attachmentPreparation";
 
 type SecureAttachmentUploaderProps =
   | {
@@ -107,6 +108,8 @@ function StagedFileRow({
 
 export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const stagedFilesRef = useRef(props.mode === "stage" ? props.files : []);
+  stagedFilesRef.current = props.mode === "stage" ? props.files : [];
 
   // Only used when the file is uploaded straight away (the customer's Attachments tab): the file picked
   // but not yet confirmed.
@@ -114,6 +117,7 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [isPreparing, setIsPreparing] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   const previewKind = selectedFile ? getPreviewKind(selectedFile) : "none";
@@ -137,49 +141,56 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
     return () => URL.revokeObjectURL(created);
   }, [selectedFile, previewKind]);
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setSuccessMessage(null);
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > CUSTOMER_ATTACHMENT_MAX_BYTES) {
-      setValidationError("This file is larger than 10 MB.");
-      setSelectedFile(null);
-      setPreviewUrl(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
-    }
+    setSuccessMessage(null);
+    setSelectedFile(null);
+    setIsPreparing(true);
+    try {
 
-    // When the browser reports a type it must be an allowed one; when it reports none, use the extension.
-    const extension = file.name.includes(".")
-      ? (file.name.split(".").pop() ?? "").toLowerCase()
-      : "";
-    const typeIsAllowed = file.type
-      ? CUSTOMER_ATTACHMENT_ALLOWED_MIME_TYPES.includes(file.type.toLowerCase())
-      : CUSTOMER_ATTACHMENT_ALLOWED_EXTENSIONS.includes(extension);
+      // Every picked file is prepared in ONE place: the MIME type becomes
+      // canonical, a raster image is compressed and a HEIC photo is transcoded
+      // to JPEG BEFORE it reaches the encrypted customer-attachments function.
+      const prepared = await prepareAttachmentFile(file, {
+        allowedMimes: CUSTOMER_ATTACHMENT_ALLOWED_MIME_TYPES,
+        allowedExtensions: CUSTOMER_ATTACHMENT_ALLOWED_EXTENSIONS,
+        maxBytes: CUSTOMER_ATTACHMENT_MAX_BYTES,
+        compressionPreset: "standard",
+        verifyPdfMagicBytes: true,
+      });
 
-    if (!typeIsAllowed) {
-      setValidationError("Only PDF, JPG, PNG and WebP files are allowed.");
-      setSelectedFile(null);
-      setPreviewUrl(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
-    }
-
-    if (props.mode === "stage") {
-      // New-customer form: the file goes straight into the list that is uploaded when the customer is saved.
-      // Pressing Save is the confirmation, so there is nothing to forget to confirm.
-      const result = addStagedFile(props.files, file);
-      setValidationError(result.error);
-      if (!result.error) {
-        props.onFilesChange(result.files);
+      if (isRejectedAttachment(prepared)) {
+        setValidationError(prepared.message);
+        setPreviewUrl(null);
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        return;
       }
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      return;
-    }
 
-    setValidationError(null);
-    setSelectedFile(file);
+      const preparedFile = prepared.file;
+
+      if (props.mode === "stage") {
+        // The ref always points at the latest staged list, even across rapid picks.
+        const result = addStagedFile(stagedFilesRef.current, preparedFile);
+        setValidationError(result.error);
+        if (!result.error) {
+          stagedFilesRef.current = result.files;
+          props.onFilesChange(result.files);
+        }
+        if (fileInputRef.current) fileInputRef.current.value = "";
+        return;
+      }
+
+      setValidationError(null);
+      setSelectedFile(preparedFile);
+    } catch (error) {
+      setValidationError(error instanceof Error ? error.message : "The selected file could not be prepared.");
+      setPreviewUrl(null);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    } finally {
+      setIsPreparing(false);
+    }
   };
 
   const handleConfirmUpload = async () => {
@@ -218,10 +229,12 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
       <input
         ref={fileInputRef}
         type="file"
-        accept={CUSTOMER_ATTACHMENT_ACCEPT}
+        accept={`${CUSTOMER_ATTACHMENT_ACCEPT},.heic,.heif,image/heic,image/heif`}
         className="hidden"
-        onChange={handleFileChange}
-        disabled={props.disabled || isUploading}
+        onChange={(event) => {
+          void handleFileChange(event);
+        }}
+        disabled={props.disabled || isUploading || isPreparing}
       />
 
       {successMessage && (
@@ -242,7 +255,7 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
             type="button"
             variant="outline"
             size="sm"
-            disabled={props.disabled || isUploading}
+            disabled={props.disabled || isUploading || isPreparing}
             onClick={() => fileInputRef.current?.click()}
           >
             <Upload className="h-4 w-4 mr-2" />
@@ -291,7 +304,7 @@ export function SecureAttachmentUploader(props: SecureAttachmentUploaderProps) {
             <Button
               type="button"
               size="sm"
-              disabled={props.disabled || isUploading}
+              disabled={props.disabled || isUploading || isPreparing}
               onClick={handleConfirmUpload}
             >
               {isUploading ? (

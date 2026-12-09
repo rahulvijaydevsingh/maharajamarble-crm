@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import {
+  prepareWhatsAppMediaFile,
   sanitizeStorageFileName,
   validateWhatsAppMediaFile,
   WHATSAPP_MAX_IMAGE_BYTES,
   WHATSAPP_MAX_PDF_BYTES,
 } from "./whatsappMedia";
+import { isPreparedAttachment } from "./attachmentPreparation";
 import { buildQuotationPdfBlob } from "./quotationPdf";
 import {
   fetchSignedMediaBuffer,
@@ -31,6 +33,38 @@ describe("Slice 1B Media & Quotation PDF Verification", () => {
     const executable = new Blob([new Uint8Array(100)], { type: "application/x-msdownload" });
     expect(validateWhatsAppMediaFile(executable, "malware.exe").valid).toBe(false);
     expect(validateWhatsAppMediaFile(new Blob([], { type: "application/pdf" }), "empty.pdf").valid).toBe(false);
+  });
+
+  it("normalizes the Android image/jpg type so a direct caller never rejects a valid JPEG", () => {
+    const androidJpeg = new Blob([new Uint8Array(128)], { type: "image/jpg" });
+    expect(validateWhatsAppMediaFile(androidJpeg, "slab.jpg")).toMatchObject({
+      valid: true,
+      mimeType: "image/jpeg",
+      messageType: "image",
+    });
+  });
+
+  it("prepares a WhatsApp photo with the canonical MIME type", async () => {
+    const photo = new File([new Uint8Array(128)], "slab.jpg", { type: "image/jpg" });
+    const prepared = await prepareWhatsAppMediaFile(photo);
+    expect(isPreparedAttachment(prepared)).toBe(true);
+    if (!isPreparedAttachment(prepared)) return;
+    expect(prepared.canonicalMime).toBe("image/jpeg");
+    expect(prepared.file.type).toBe("image/jpeg");
+  });
+
+  it("keeps a real PDF untouched and refuses a spoofed one", async () => {
+    const pdf = new File(["%PDF-1.7\nbody"], "quote.pdf", { type: "application/pdf" });
+    const prepared = await prepareWhatsAppMediaFile(pdf);
+    expect(isPreparedAttachment(prepared)).toBe(true);
+    if (!isPreparedAttachment(prepared)) return;
+    expect(prepared.canonicalMime).toBe("application/pdf");
+    expect(prepared.wasCompressed).toBe(false);
+
+    const spoofed = await prepareWhatsAppMediaFile(
+      new File(["<html>not a pdf</html>"], "quote.pdf", { type: "application/pdf" }),
+    );
+    expect(isPreparedAttachment(spoofed)).toBe(false);
   });
 
   it("sanitizes untrusted filenames while replacing path separators and unsafe punctuation", () => {

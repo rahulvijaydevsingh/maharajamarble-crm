@@ -5,6 +5,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import { useRemindersChannel, RemindersRealtimePayload } from '@/contexts/RemindersContext';
 import { realtimeRegistry } from "@/lib/realtimeRegistry";
+import { resolveReminderAttribution } from "@/lib/staffAttribution";
 
 export interface Reminder {
   id: string;
@@ -150,7 +151,7 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [loading, setLoading] = useState(true);
   const { toast } = useToast();
-  const { user, loading: authLoading } = useAuth();
+  const { user, profile, loading: authLoading } = useAuth();
   const remindersChannel = useRemindersChannel();
 
   // `assignedTo` is frequently an inline array, so it is normalised into a
@@ -250,12 +251,33 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
   }, [applyAssigneeFilter, entityId, entityType, toast]);
 
   const addReminder = async (reminder: ReminderInsert) => {
+    let attributionBlocked = false;
     try {
-      // Don't pass created_by — let DB default handle it
-      const { created_by: _cb, ...reminderWithoutCb } = reminder;
+      // INVARIANT-04: `created_by` and `assigned_to` store a canonical staff
+      // full name. The database default writes the signed-in user's EMAIL
+      // address, so the attribution is resolved here instead — a manual
+      // reminder never carries an email or a UUID.
+      const attribution = resolveReminderAttribution({
+        candidateCreatedBy: reminder.created_by,
+        candidateAssignedTo: reminder.assigned_to,
+        profileFullName: profile?.full_name ?? null,
+      });
+      if (!attribution) {
+        attributionBlocked = true;
+        const message = "Your staff profile needs a valid full name before reminders can be created.";
+        toast({ title: "Unable to create reminder", description: message, variant: "destructive" });
+        throw new Error(message);
+      }
+      const { created_by: _cb, assigned_to: _ab, ...reminderWithoutAttribution } = reminder;
       const { data, error } = await supabase
         .from("reminders")
-        .insert([reminderWithoutCb])
+        .insert([
+          {
+            ...reminderWithoutAttribution,
+            created_by: attribution.created_by,
+            assigned_to: attribution.assigned_to,
+          },
+        ])
         .select()
         .single();
 
@@ -285,11 +307,13 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
       } catch (_) {}
       return data;
     } catch (error: any) {
-      toast({
-        title: "Error adding reminder",
-        description: error.message,
-        variant: "destructive",
-      });
+      if (!attributionBlocked) {
+        toast({
+          title: "Error adding reminder",
+          description: error.message,
+          variant: "destructive",
+        });
+      }
       throw error;
     }
   };

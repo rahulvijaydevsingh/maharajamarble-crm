@@ -19,6 +19,8 @@ import { useWhatsAppLibrary } from "@/hooks/useWhatsAppLibrary";
 import { useWhatsAppSettings } from "@/hooks/useWhatsAppSettings";
 import { useAuth } from "@/contexts/AuthContext";
 import type { WhatsAppLibraryCategory, WhatsAppLibraryItemRow } from "@/lib/whatsappMedia";
+import { prepareWhatsAppMediaFile } from "@/lib/whatsappMedia";
+import { isRejectedAttachment } from "@/lib/attachmentPreparation";
 
 const categoryLabels: Record<WhatsAppLibraryCategory, string> = {
   catalogue: "Catalogue",
@@ -52,6 +54,7 @@ export function WhatsAppLibraryManager() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState<WhatsAppLibraryCategory>("catalogue");
+  const [isPreparing, setIsPreparing] = useState(false);
 
   const usedBytes = useMemo(
     () => items.filter((item) => item.active).reduce((sum, item) => sum + Number(item.size_bytes ?? 0), 0),
@@ -63,8 +66,26 @@ export function WhatsAppLibraryManager() {
       toast({ title: "Choose a file", description: "Select a PDF or image to upload.", variant: "destructive" });
       return;
     }
+    setIsPreparing(true);
     try {
-      await upload({ file, title: title.trim() || file.name, description, category });
+      // A photo is compressed and a HEIC photo is transcoded to JPEG before it
+      // reaches the library; a PDF keeps its bytes and its 16 MiB limit.
+      const prepared = await prepareWhatsAppMediaFile(file);
+      if (isRejectedAttachment(prepared)) {
+        toast({
+          title: "File not accepted",
+          description: prepared.message,
+          variant: "destructive",
+        });
+        return;
+      }
+
+      await upload({
+        file: prepared.file,
+        title: title.trim() || prepared.file.name,
+        description,
+        category,
+      });
       setFile(null);
       setTitle("");
       setDescription("");
@@ -72,6 +93,8 @@ export function WhatsAppLibraryManager() {
       if (picker) picker.value = "";
     } catch {
       // The hook reports the error through a toast.
+    } finally {
+      setIsPreparing(false);
     }
   };
 
@@ -136,8 +159,9 @@ export function WhatsAppLibraryManager() {
             <Input
               id="wa-library-file"
               type="file"
-              accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+              accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/jpeg,image/png,image/webp,image/heic,image/heif"
               onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+              disabled={isPreparing || mutating}
             />
             {file && <p className="text-xs text-muted-foreground">{file.name} · {formatBytes(file.size)}</p>}
           </div>
@@ -174,7 +198,7 @@ export function WhatsAppLibraryManager() {
             />
           </div>
           <div className="md:col-span-2 flex justify-end">
-            <Button onClick={() => void submit()} disabled={mutating || !file}>
+            <Button onClick={() => void submit()} disabled={isPreparing || mutating || !file}>
               {mutating ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}
               Upload to library
             </Button>

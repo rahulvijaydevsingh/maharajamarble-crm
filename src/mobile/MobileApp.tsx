@@ -38,7 +38,7 @@ import {
 } from '@/mobile/lib/notificationAlerts';
 import { toMobileCustomer, toMobileLead, toMobileProfessional } from '@/mobile/lib/mappers';
 import { ClockInOutModal } from '@/components/hr/ClockInOutModal';
-import { AttendancePromptGuard } from '@/mobile/components/AttendancePromptGuard';
+import { MobileClockInReminderBanner } from '@/mobile/components/MobileClockInReminderBanner';
 import { formatPhoneDisplay } from '@/mobile/lib/format';
 import {
   getAttendanceDateKey,
@@ -706,7 +706,7 @@ const MobileWorkspaceController: React.FC = () => {
               snoozeReminder={feedSnoozeReminder}
               pendingIds={feedPendingIds}
               attendanceBanner={(
-                <AttendancePromptGuard
+                <MobileClockInReminderBanner
                   attendanceStatus={attendanceState.status}
                   onClockSuccess={refreshAttendance}
                 />

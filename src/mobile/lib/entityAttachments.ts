@@ -2,8 +2,8 @@ import { supabase } from '@/integrations/supabase/client';
 import {
   hasPdfMagicBytes,
   isPdfAttachment,
-  resolveCanonicalUploadMimeType,
 } from '@/mobile/lib/mobileAttachmentActions';
+import { normalizeCanonicalMimeType } from '@/lib/attachmentPreparation';
 import { resolveSafeStaffName } from '@/mobile/lib/staffAttribution';
 
 export type MobileUploadEntityType = 'lead' | 'professional';
@@ -14,6 +14,19 @@ export interface MobileEntityAttachmentUploadResult {
 }
 
 export const ATTACHMENT_BUCKET = 'crm-attachments';
+
+/**
+ * The canonical MIME types the mobile uploader accepts.
+ *
+ * The list is identical to the Desktop allowlist, so a file uploaded on the
+ * phone can always be previewed on the desktop.
+ */
+const MOBILE_UPLOAD_ALLOWED_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'application/pdf',
+]);
 
 /**
  * Turns an arbitrary picked file name into a safe Storage object name.
@@ -119,10 +132,15 @@ export async function uploadMobileEntityAttachmentFile({
   if (file.size <= 0) {
     throw new Error('This file is empty and cannot be uploaded.');
   }
-  // The stored MIME type is canonical, so the preview gate and the Storage
-  // content type always agree with each other.
-  const canonicalMime = resolveCanonicalUploadMimeType(file);
-  if (!canonicalMime) {
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('Files must be 10 MB or smaller.');
+  }
+  // The stored MIME type is canonical — the shared normalizer turns the
+  // Android "image/jpg" and an empty "application/octet-stream" into the same
+  // value the Desktop preview gate expects, so the preview gate and the
+  // Storage content type always agree with each other.
+  const canonicalMime = normalizeCanonicalMimeType(file.type, file.name);
+  if (!MOBILE_UPLOAD_ALLOWED_MIMES.has(canonicalMime)) {
     throw new Error('Unsupported file format.');
   }
   const staffName = await resolveUploadedBy(uploadedBy);

@@ -1537,6 +1537,9 @@ export const MobileLeadForm: React.FC<{
         lead_id: task.lead_id,
         created_by: task.created_by,
         reminder: task.reminder,
+        // The trigger needs the offset to fire the reminder before the
+        // follow-up — it is the single writer of the task reminder.
+        reminder_time: task.reminder_time ?? null,
         ...(task.related_entity_type && task.related_entity_id
           ? {
               related_entity_type: task.related_entity_type,
@@ -1545,6 +1548,17 @@ export const MobileLeadForm: React.FC<{
           : {}),
       });
       return created ? { id: created.id } : null;
+    },
+    dismissLeadFollowUpReminder: async (leadId: string) => {
+      const { error } = await supabase
+        .from('reminders')
+        .update({ is_dismissed: true })
+        .eq('entity_type', 'lead')
+        .eq('entity_id', leadId)
+        .eq('is_dismissed', false)
+        .eq('is_auto_task_reminder', false)
+        .ilike('title', 'Follow-up:%');
+      if (error) throw error;
     },
     addReminder: async (reminder) => {
       await addReminder({

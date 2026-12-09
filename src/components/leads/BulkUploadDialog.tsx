@@ -65,6 +65,7 @@ import {
 import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 import { useSystemSettings } from "@/hooks/useSystemSettings";
 import { extractGPSFromExif, coordinatesToPlusCode } from "@/lib/plusCode";
+import { isRejectedAttachment, prepareAttachmentFile } from "@/lib/attachmentPreparation";
 import { ConstructionStage, LeadSource, FollowUpPriority } from "@/types/lead";
 import {
   Tooltip,
@@ -181,6 +182,15 @@ const PRIORITY_OPTIONS = [
 ];
 const SOURCE_OPTIONS_FALLBACK = LEAD_SOURCES.map(s => s.label);
 
+/** The maximum number of photos one bulk batch may contain. */
+const MAX_BULK_PHOTOS = 50;
+
+/** The maximum size of one photo (10 MiB), as advertised by the picker. */
+const BULK_PHOTO_MAX_BYTES = 10 * 1024 * 1024;
+
+/** The canonical MIME types a bulk site photo may use. */
+const BULK_PHOTO_ALLOWED_MIMES = ["image/jpeg", "image/png", "image/webp"] as const;
+
 export function BulkUploadDialog({
   open,
   onOpenChange,
@@ -231,6 +241,15 @@ export function BulkUploadDialog({
 
   // Photo upload state
   const [photoLeads, setPhotoLeads] = useState<PhotoLeadData[]>([]);
+  const photoPreviewUrlsRef = useRef<Set<string>>(new Set());
+  const revokePhotoPreviewUrl = useCallback((url: string) => {
+    URL.revokeObjectURL(url);
+    photoPreviewUrlsRef.current.delete(url);
+  }, []);
+  const revokeAllPhotoPreviewUrls = useCallback(() => {
+    photoPreviewUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    photoPreviewUrlsRef.current.clear();
+  }, []);
   const [currentPhotoIndex, setCurrentPhotoIndex] = useState(0);
   const [isExtractingGPS, setIsExtractingGPS] = useState(false);
   const [extractGPSEnabled, setExtractGPSEnabled] = useState(true);
@@ -280,6 +299,8 @@ export function BulkUploadDialog({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, step, activeTab, currentPhotoIndex]);
 
+  useEffect(() => () => revokeAllPhotoPreviewUrls(), [revokeAllPhotoPreviewUrls]);
+
   // Auto-save every 30 seconds
   useEffect(() => {
     if (step !== "validate" || activeTab !== "photo" || photoLeads.length === 0) return;
@@ -292,6 +313,7 @@ export function BulkUploadDialog({
   }, [step, activeTab, photoLeads]);
 
   const resetState = () => {
+    revokeAllPhotoPreviewUrls();
     setStep("upload");
     setExcelFile(null);
     setRawExcelRows([]);
@@ -985,12 +1007,56 @@ export function BulkUploadDialog({
   const handlePhotoSelection = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    // The file list is copied BEFORE the input is reset — resetting the value
+    // empties the live FileList in some browsers.
+    const selectedFiles = Array.from(files);
+    e.target.value = "";
+
+    // Replacing the photo batch releases every previous preview before the
+    // new batch creates and registers its own object URLs.
+    revokeAllPhotoPreviewUrls();
+    setPhotoLeads([]);
+    setCurrentPhotoIndex(0);
+
+    // The picker advertises "up to 50 photos, max 10MB each" — both limits
+    // are enforced here, and every photo is compressed before it is staged.
+    const cappedFiles = selectedFiles.slice(0, MAX_BULK_PHOTOS);
+    const skipped: string[] = [];
 
     const newPhotoLeads: PhotoLeadData[] = [];
 
-    for (let i = 0; i < files.length; i++) {
-      const file = files[i];
+    for (let i = 0; i < cappedFiles.length; i++) {
+      const originalFile = cappedFiles[i];
+
+      // The canvas round-trip drops the EXIF block, so the GPS coordinates are
+      // read from the ORIGINAL photo before it is compressed.
+      let sitePlusCode: string | null = null;
+      if (extractGPSEnabled) {
+        try {
+          const gpsData = await extractGPSFromExif(originalFile);
+          if (gpsData) {
+            sitePlusCode = coordinatesToPlusCode(gpsData.latitude, gpsData.longitude);
+          }
+        } catch (error) {
+          console.error("GPS extraction failed for", originalFile.name);
+        }
+      }
+
+      const prepared = await prepareAttachmentFile(originalFile, {
+        allowedMimes: BULK_PHOTO_ALLOWED_MIMES,
+        maxBytes: BULK_PHOTO_MAX_BYTES,
+        compressionPreset: "standard",
+        verifyPdfMagicBytes: false,
+      });
+      if (isRejectedAttachment(prepared)) {
+        // A photo that cannot be converted (an undecodable HEIC, for example)
+        // is skipped on its own — the rest of the batch still goes through.
+        skipped.push(`${originalFile.name} — ${prepared.message}`);
+        continue;
+      }
+      const file = prepared.file;
       const previewUrl = URL.createObjectURL(file);
+      photoPreviewUrlsRef.current.add(previewUrl);
       
       newPhotoLeads.push({
         id: `photo_${Date.now()}_${i}_${Math.random().toString(36).substr(2, 9)}`,
@@ -1003,7 +1069,7 @@ export function BulkUploadDialog({
         email: "",
         firmName: "",
         siteLocation: "",
-        sitePlusCode: null,
+        sitePlusCode,
         constructionStage: "plastering",
         estimatedQuantity: null,
         materialInterests: [],
@@ -1019,11 +1085,30 @@ export function BulkUploadDialog({
       });
     }
 
+    if (selectedFiles.length > MAX_BULK_PHOTOS) {
+      toast({
+        title: "Photo limit reached",
+        description: `Only the first ${MAX_BULK_PHOTOS} photos were added — the limit is ${MAX_BULK_PHOTOS} photos per batch.`,
+        variant: "destructive",
+      });
+    }
+    if (skipped.length > 0) {
+      toast({
+        title: skipped.length === 1 ? "A photo was skipped" : `${skipped.length} photos were skipped`,
+        description:
+          skipped.slice(0, 3).join(" · ") + (skipped.length > 3 ? ` · +${skipped.length - 3} more` : ""),
+        variant: "destructive",
+      });
+    }
+    if (newPhotoLeads.length === 0) return;
+
     setPhotoLeads(newPhotoLeads);
     setStep("select-photos");
   };
 
   const removePhotoFromBatch = (index: number) => {
+    const removed = photoLeads[index];
+    if (removed) revokePhotoPreviewUrl(removed.previewUrl);
     const updated = photoLeads.filter((_, i) => i !== index);
     setPhotoLeads(updated);
     if (updated.length === 0) {

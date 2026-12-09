@@ -288,9 +288,25 @@ const Leads = () => {
         }
       }
 
+      // How many minutes before the follow-up the reminder fires.
+      const parsedReminderOffset = parseInt(formData.reminderTime || "30", 10);
+      const reminderOffsetMinutes = Number.isFinite(parsedReminderOffset)
+        ? Math.max(0, parsedReminderOffset)
+        : 30;
+
+      // SmartLeadForm can supply either a YYYY-MM-DD string or a Date.
+      // Never call date-fns format on an invalid Date object.
+      const nextActionDateValue = formData.nextActionDate;
+      const nextActionDateString =
+        typeof nextActionDateValue === "string"
+          ? nextActionDateValue
+          : nextActionDateValue instanceof Date && !Number.isNaN(nextActionDateValue.getTime())
+            ? format(nextActionDateValue, "yyyy-MM-dd")
+            : "";
+
       // Create associated task
-      let createdTaskId: string | undefined;
-      if (generatedTask && newLead) {
+      let followUpTaskCreated = false;
+      if (generatedTask && newLead && nextActionDateString) {
         const createdTask = await addTask({
           title: generatedTask.title,
           description: generatedTask.description,
@@ -298,35 +314,60 @@ const Leads = () => {
           priority: generatedTask.priority === "high" ? "High" : generatedTask.priority === "medium" ? "Medium" : "Low",
           status: "Pending",
           assigned_to: generatedTaskAssignedToName,
-          due_date: format(formData.nextActionDate, "yyyy-MM-dd"),
+          due_date: nextActionDateString,
           due_time: formData.nextActionTime,
           lead_id: newLead.id,
           created_by: staffFullName,
+          // The follow-up task is the SINGLE writer of the follow-up reminder:
+          // the Postgres trigger turns these two fields into exactly one
+          // "Reminder: <task title>" row.
+          reminder: Boolean(formData.reminderEnabled),
+          reminder_time: String(reminderOffsetMinutes),
           ...(primaryProfessionalId
             ? { related_entity_type: "professional", related_entity_id: primaryProfessionalId }
             : {}),
         });
-        createdTaskId = createdTask?.id;
+        followUpTaskCreated = Boolean(createdTask?.id);
+      } else if (generatedTask && newLead && !nextActionDateString) {
+        toast({
+          title: "Follow-up task skipped",
+          description: "The follow-up date is invalid, so the task was not created.",
+          variant: "destructive",
+        });
       }
 
-      // Create reminder if requested
-      if (formData.reminderEnabled && newLead) {
+      // Create a standalone reminder ONLY when no follow-up task was created.
+      // When the task exists, trg_sync_task_reminders_on_task_change owns the
+      // reminder row — a second, hand-written entity_type "task" reminder
+      // would show up twice in the bell.
+      if (formData.reminderEnabled && newLead && !followUpTaskCreated) {
         try {
           const [rHours, rMinutes] = (formData.nextActionTime || "09:00").split(":").map(Number);
-          const actionDate = new Date(formData.nextActionDate);
-          actionDate.setHours(rHours, rMinutes, 0, 0);
-          const offsetMs = parseInt(formData.reminderTime || "30") * 60 * 1000;
-          const reminderDatetime = new Date(actionDate.getTime() - offsetMs);
-          await addReminder({
-            title: `Follow-up: ${formData.fullName || formData.primaryPhone}`,
-            description: `Lead: ${formData.fullName || formData.primaryPhone}`,
-            reminder_datetime: reminderDatetime.toISOString(),
-            entity_type: createdTaskId ? "task" : "lead",
-            entity_id: createdTaskId || newLead.id,
-            assigned_to: assignedToName,
-          });
+          const isoDate = nextActionDateString;
+          const isoBase = `${isoDate}T${String(rHours).padStart(2, "0")}:${String(rMinutes).padStart(2, "0")}:00+05:30`;
+          const actionMs = Date.parse(isoBase);
+          if (!Number.isFinite(actionMs)) {
+            toast({
+              title: "Reminder skipped",
+              description: "The follow-up date or time is invalid, so no standalone reminder was created.",
+            });
+          } else {
+            const reminderDatetime = new Date(actionMs - reminderOffsetMinutes * 60 * 1000);
+            await addReminder({
+              title: `Follow-up: ${formData.fullName || formData.primaryPhone}`,
+              description: `Lead: ${formData.fullName || formData.primaryPhone}`,
+              reminder_datetime: reminderDatetime.toISOString(),
+              entity_type: "lead",
+              entity_id: newLead.id,
+              assigned_to: assignedToName,
+            });
+          }
         } catch (reminderErr) {
-          console.error("Failed to create reminder for new lead:", reminderErr);
+          toast({
+            title: "Reminder creation failed",
+            description: reminderErr instanceof Error ? reminderErr.message : "The standalone follow-up reminder could not be created.",
+            variant: "destructive",
+          });
         }
       }
 

@@ -83,16 +83,29 @@ export interface LeadCreateTaskPayload {
   created_by: string;
   /** Mirrors the "Set Reminder Alarm" checkbox. */
   reminder: boolean;
+  /**
+   * The minutes before the follow-up the reminder fires.
+   *
+   * The task row is the SINGLE writer of the follow-up reminder: the Postgres
+   * trigger `trg_sync_task_reminders_on_task_change` turns `reminder` and
+   * `reminder_time` into exactly one reminder row.
+   */
+  reminder_time?: string | null;
   related_entity_type?: string | null;
   related_entity_id?: string | null;
 }
 
-/** The `reminders` row the desktop writes for a new lead. */
+/**
+ * The `reminders` row for a lead WITHOUT a follow-up task.
+ *
+ * A lead that has a follow-up task never gets a hand-written reminder: the
+ * task row owns it, and the Postgres trigger writes it exactly once.
+ */
 export interface LeadCreateReminderPayload {
   title: string;
   description: string;
   reminder_datetime: string;
-  entity_type: 'task' | 'lead';
+  entity_type: 'lead';
   entity_id: string;
   /** The staff full name of the assignee. */
   assigned_to: string;
@@ -190,6 +203,8 @@ export interface LeadCreateEffectsDeps {
   linkReferral: (leadId: string) => Promise<void>;
   /** Creates the follow-up task and returns the created row. */
   addTask: (task: LeadCreateTaskPayload) => Promise<{ id?: string } | null | undefined>;
+  /** Best-effort cleanup of a prior lead-scoped fallback reminder after task creation succeeds. */
+  dismissLeadFollowUpReminder?: (leadId: string) => Promise<void>;
   /** Creates the reminder for the follow-up task. */
   addReminder: (reminder: LeadCreateReminderPayload) => Promise<void>;
   /** Sends the assignee notification. */
@@ -237,12 +252,45 @@ export function computeReminderDatetime(
   dueDate: string,
   dueTime: string,
   offsetMinutes: number = 30,
-): string {
-  const time = /^\d{2}:\d{2}/.test(dueTime ?? '') ? dueTime : '09:00';
-  const action = new Date(`${dueDate}T${time}:00`);
-  if (Number.isNaN(action.getTime())) return new Date().toISOString();
+): string | null {
+  const normalizedTime = typeof dueTime === 'string' ? dueTime.trim() : '';
+  const effectiveTime = normalizedTime === '' ? '09:00' : normalizedTime;
+  const timeMatch = effectiveTime.match(/^(\d{2}):(\d{2})(?::([0-5]\d))?$/);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate) || !timeMatch) {
+    return null;
+  }
+
+  const [year, month, day] = dueDate.split('-').map(Number);
+  const hours = Number(timeMatch[1]);
+  const minutes = Number(timeMatch[2]);
+  const seconds = Number(timeMatch[3] ?? '0');
+  const calendarDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarDate.getUTCFullYear() !== year ||
+    calendarDate.getUTCMonth() !== month - 1 ||
+    calendarDate.getUTCDate() !== day ||
+    hours > 23 ||
+    minutes > 59 ||
+    seconds > 59
+  ) {
+    return null;
+  }
+
+  const isoTime = `${timeMatch[1]}:${timeMatch[2]}:${String(seconds).padStart(2, '0')}`;
+  const actionMs = Date.parse(`${dueDate}T${isoTime}+05:30`);
+  if (!Number.isFinite(actionMs)) return null;
   const offset = Number.isFinite(offsetMinutes) ? offsetMinutes : 30;
-  return new Date(action.getTime() - offset * 60 * 1000).toISOString();
+  return new Date(actionMs - offset * 60 * 1000).toISOString();
+}
+
+/**
+ * The reminder offset in whole minutes.
+ *
+ * The default is 30 minutes — the same default the desktop uses.
+ */
+export function normalizeReminderOffsetMinutes(offsetMinutes?: number | null): number {
+  if (typeof offsetMinutes !== 'number' || !Number.isFinite(offsetMinutes)) return 30;
+  return Math.max(0, Math.round(offsetMinutes));
 }
 
 /** The `tasks` payload for the follow-up task of a new lead. */
@@ -261,6 +309,7 @@ export function buildFirstFollowUpTask(
     lead_id: input.leadId,
     created_by: input.actorName,
     reminder: input.reminderEnabled,
+    reminder_time: String(normalizeReminderOffsetMinutes(input.reminderOffsetMinutes)),
   };
   if (input.relatedEntityType && input.relatedEntityId) {
     task.related_entity_type = input.relatedEntityType;
@@ -269,22 +318,28 @@ export function buildFirstFollowUpTask(
   return task;
 }
 
-/** The `reminders` payload for the follow-up task of a new lead. */
+/**
+ * The `reminders` payload for a lead WITHOUT a follow-up task.
+ *
+ * It is never attached to a task: a task that carries the reminder fields
+ * already owns its reminder through the Postgres trigger.
+ */
 export function buildFirstFollowUpReminder(
   input: LeadCreateEffectsInput,
-  taskId?: string,
-): LeadCreateReminderPayload {
-  const attachedToTask = Boolean(taskId);
+): LeadCreateReminderPayload | null {
+  const reminderDatetime = computeReminderDatetime(
+    input.dueDate,
+    input.dueTime,
+    input.reminderOffsetMinutes,
+  );
+  if (!reminderDatetime) return null;
+
   return {
     title: buildFirstFollowUpReminderTitle(input.leadName),
     description: `Lead: ${input.leadName}`,
-    reminder_datetime: computeReminderDatetime(
-      input.dueDate,
-      input.dueTime,
-      input.reminderOffsetMinutes,
-    ),
-    entity_type: attachedToTask ? 'task' : 'lead',
-    entity_id: attachedToTask ? (taskId as string) : input.leadId,
+    reminder_datetime: reminderDatetime,
+    entity_type: 'lead',
+    entity_id: input.leadId,
     assigned_to: input.assignedTo,
   };
 }
@@ -337,13 +392,27 @@ async function runStep(
       return undefined;
     case 'follow_up_task': {
       const created = await deps.addTask(buildFirstFollowUpTask(input));
+      if (created?.id) {
+        try {
+          await deps.dismissLeadFollowUpReminder?.(input.leadId);
+        } catch {
+          // A failed cleanup must not invalidate the newly-created task.
+        }
+      }
       return created?.id ?? undefined;
     }
     case 'reminder': {
       // No reminder without the "Set Reminder Alarm" checkbox.
       if (!input.reminderEnabled) return undefined;
       const taskId = createdTaskId ?? input.taskId;
-      await deps.addReminder(buildFirstFollowUpReminder(input, taskId));
+      // The follow-up task is the SINGLE writer of the task reminder: the
+      // Postgres trigger creates exactly one row from the task fields. A
+      // second, hand-written entity_type "task" reminder would duplicate it
+      // in the bell — so only a lead WITHOUT a follow-up task gets one here.
+      if (taskId) return undefined;
+      const reminder = buildFirstFollowUpReminder(input);
+      if (!reminder) return undefined;
+      await deps.addReminder(reminder);
       return undefined;
     }
     case 'notification': {
