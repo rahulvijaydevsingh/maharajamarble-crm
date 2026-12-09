@@ -135,18 +135,17 @@ export function AddCalendarEventDialog({
     try {
       setSaving(true);
 
-      const actorName = resolveSafeStaffName(null, profile?.full_name ?? null);
-      if (!actorName || ["system", "staff"].includes(actorName.toLowerCase())) {
-        toast.error("Your staff profile must have a valid full name before creating this task.");
-        return;
-      }
-
       if (data.setReminder && !data.createTask) {
         toast.error("Enable 'Create task in Tasks module' to attach this reminder to a real task.");
         return;
       }
 
       if (data.createTask) {
+        const actorName = resolveSafeStaffName(null, profile?.full_name ?? null);
+        if (!actorName || ["system", "staff"].includes(actorName.toLowerCase())) {
+          toast.error("Your staff profile must have a valid full name before creating this task.");
+          return;
+        }
         const selectedStaff = staffMembers.find(
           (staff) => staff.name === data.assignedTo || staff.email === data.assignedTo,
         );
