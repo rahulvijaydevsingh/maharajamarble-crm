@@ -92,10 +92,6 @@ export function formatDateOnlyLocal(date: Date): string {
 }
 
 /**
- * Returns the YYYY-MM-DD calendar date in Asia/Kolkata (IST, UTC+05:30),
- * regardless of the host/server timezone.
- */
-/**
  * Formats an absolute instant as an Asia/Kolkata wall-clock date and time.
  * This is independent of the host process/browser timezone.
  */
