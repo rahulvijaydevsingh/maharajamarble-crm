@@ -109,7 +109,7 @@ export function TaskCompletionDialog({
 }: TaskCompletionDialogProps) {
   const { toast } = useToast();
   const { user, profile } = useAuth();
-  const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null);
+  const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null) ?? "";
   const { defaultRemindersEnabled } = useSystemSettings();
   const { templates, hasTemplates, loading: templatesLoading } = useTaskCompletionTemplates(task?.type || null);
   const { staffMembers, loading: staffLoading } = useActiveStaff();
