@@ -47,9 +47,9 @@ function getQueryErrorMessage(error: unknown): string {
  * The single personal reminder feed shared by the mobile shell (TodayPage,
  * PersistentTopBar, NotificationsDrawer) and the Desktop notification dropdown.
  *
- * - The query is scoped to every alias of the signed-in user (profile.full_name,
- *   email, auth id) so reminders assigned by email or UUID are still picked up,
- *   while the feed can never widen to another user's reminders.
+ * - The database SELECT policy scopes rows to the signed-in user's assigned
+ *   or created reminders (or admin-visible rows); the client then matches
+ *   trimmed, case-insensitive assigned_to aliases consistently with realtime.
  * - `loading` stays true and `ready` stays false until the first successful
  *   scoped query lands, so downstream alert watchers can never mistake an
  *   empty feed for "no reminders" and chime-storm when real data arrives.
