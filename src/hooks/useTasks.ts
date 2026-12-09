@@ -1294,7 +1294,7 @@ function useTasksStore() {
             .from("tasks")
             .update({
               reminder: true,
-              reminder_time: task.reminder_time ?? "0",
+              reminder_time: task.reminder_time?.trim() || "0",
               updated_by: actorFullName,
             })
             .eq("id", id)
