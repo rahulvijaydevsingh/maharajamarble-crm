@@ -123,8 +123,10 @@ export async function completeTaskWithRecurrence(
     let createdNextInstance = false;
     if (task.is_recurring && deps.createNextRecurringInstance) {
       try {
-        await deps.createNextRecurringInstance(task.id);
-        createdNextInstance = true;
+        const created = await deps.createNextRecurringInstance(task.id);
+        // Null is the explicit duplicate/index-conflict no-op; undefined is
+        // tolerated for older integrations whose callbacks return void.
+        createdNextInstance = created !== null && created !== false;
       } catch (error) {
         // The partial unique index is the cross-tab/database idempotency gate.
         // A duplicate child is an already-satisfied no-op, not a user error.
