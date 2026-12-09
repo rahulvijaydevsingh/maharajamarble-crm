@@ -7,5 +7,9 @@ export function isCompletedTaskStatus(status: string | null | undefined): boolea
 }
 
 export function isTerminalTaskStatus(status: string | null | undefined): boolean {
-  return isCancelledTaskStatus(status) || isCompletedTaskStatus(status);
+  return (
+    isCancelledTaskStatus(status) ||
+    isCompletedTaskStatus(status) ||
+    (status ?? "").trim().toLowerCase() === "suspended"
+  );
 }
