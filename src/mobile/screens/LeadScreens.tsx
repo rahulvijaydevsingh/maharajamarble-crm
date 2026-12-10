@@ -1837,7 +1837,7 @@ export const MobileLeadForm: React.FC<{
       // outbox as soon as the connection is back. The user is told what
       // happened instead of being shown a failure.
       if (!isOnline) {
-        enqueue({
+        const queued = enqueue({
           kind: mode === 'create' ? 'create_lead' : 'update_lead',
           label: mode === 'create' ? `New lead · ${formInput.full_name}` : `Lead update · ${formInput.full_name}`,
           payload:
@@ -1845,6 +1845,12 @@ export const MobileLeadForm: React.FC<{
               ? { lead: { ...payload, status: 'new' } }
               : { leadId: editingLead?.id, updates: updatePayload ?? payload },
         });
+        // A refused mutation was never stored — the outbox already showed the
+        // destructive "queue full" toast. The form stays open with its draft.
+        if (queued.status === 'full') {
+          forceSaveRef.current = false;
+          return;
+        }
         toast({
           title: 'Saved offline',
           description: 'This lead is stored on the device and will sync automatically.',

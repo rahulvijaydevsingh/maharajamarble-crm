@@ -43,6 +43,7 @@ import {
 } from '@/hooks/useNotifications';
 import type { Notification } from '@/types/automation';
 import { MobileAddActivitySheet } from '@/mobile/components/MobileAddActivitySheet';
+import { MobileLogVisitSheet } from '@/mobile/components/MobileLogVisitSheet';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/use-toast';
@@ -553,6 +554,9 @@ export const QuickAddSheet: React.FC<{
   const [noteContent, setNoteContent] = useState('');
   const [formError, setFormError] = useState('');
   const [activitySheetOpen, setActivitySheetOpen] = useState(false);
+  const [logVisitOpen, setLogVisitOpen] = useState(false);
+  /** True once the audited sheet actually logged the visit. */
+  const logVisitLoggedRef = useRef(false);
 
   const { hasPermission } = usePermissions();
   const canCreateRecords = hasPermission('tasks.create');
@@ -610,6 +614,39 @@ export const QuickAddSheet: React.FC<{
   const effectiveEntityKey = selectedEntityKey || preselectedKey;
   const resolvedChoice =
     entityChoices.find((choice) => choice.key === effectiveEntityKey && !choice.disabled) ?? null;
+
+  /**
+   * The entity the audited Log Visit sheet may be opened for.
+   *
+   * A site visit is only auditable against a lead or a professional - a
+   * customer row carries no site plus code - so the shortcut is offered for
+   * those two entity kinds only. A customer falls back to the normal activity
+   * sheet, which no longer offers `site_visit` at all.
+   */
+  const logVisitEntity = useMemo(() => {
+    if (!resolvedChoice) return null;
+    if (resolvedChoice.entityType === 'lead') {
+      const lead = leads.find((item) => item.id === resolvedChoice.entityId);
+      if (!lead) return null;
+      return {
+        entityType: 'lead' as const,
+        entityId: lead.id,
+        entityName: lead.name,
+        existingPlusCode: lead.site_plus_code ?? null,
+      };
+    }
+    if (resolvedChoice.entityType === 'professional') {
+      const professional = professionals.find((item) => item.id === resolvedChoice.entityId);
+      if (!professional) return null;
+      return {
+        entityType: 'professional' as const,
+        entityId: professional.id,
+        entityName: professional.name,
+        existingPlusCode: professional.site_plus_code ?? null,
+      };
+    }
+    return null;
+  }, [resolvedChoice, leads, professionals]);
   const entityError = resolveQuickAddEntityError(entityChoices, effectiveEntityKey, preselectedEntity);
 
   const visibleEntityChoices = useMemo(
@@ -742,11 +779,17 @@ export const QuickAddSheet: React.FC<{
       );
 
       if (!isOnline) {
-        enqueue({
+        const queued = enqueue({
           kind: 'create_task',
           label: `New task · ${title.trim()}`,
           payload: { task: insert },
         });
+        // A refused mutation was never stored. The outbox already showed the
+        // destructive "queue full" toast, so the draft stays untouched.
+        if (queued.status === 'full') {
+          setFormError('The offline queue is full. Reconnect and sync before adding more.');
+          return;
+        }
         toast({
           title: 'Saved offline',
           description: 'This task is stored on the device and will sync automatically.',
@@ -785,11 +828,16 @@ export const QuickAddSheet: React.FC<{
       content: noteContent.trim(),
     };
     try {
-      enqueue({
+      const queued = enqueue({
         kind: 'add_note',
         label: `Note · ${choice.label}`,
         payload: notePayload,
       });
+      // A refused mutation was never stored — the note would be lost silently.
+      if (queued.status === 'full') {
+        setFormError('The offline queue is full. Reconnect and sync before adding more.');
+        return;
+      }
       toast({
         title: 'Saved offline',
         description: 'This note is stored on the device and will sync automatically.',
@@ -828,11 +876,16 @@ export const QuickAddSheet: React.FC<{
     };
     try {
       if (!isOnline) {
-        enqueue({
+        const queued = enqueue({
           kind: 'add_reminder',
           label: `Reminder · ${title.trim()}`,
           payload: { reminder: reminderPayload },
         });
+        // A refused mutation was never stored — the alarm would be lost silently.
+        if (queued.status === 'full') {
+          setFormError('The offline queue is full. Reconnect and sync before adding more.');
+          return;
+        }
         toast({
           title: 'Saved offline',
           description: 'This alarm is stored on the device and will sync automatically.',
@@ -1207,8 +1260,41 @@ export const QuickAddSheet: React.FC<{
           entityId={resolvedChoice.entityId}
           entityName={resolvedChoice.label}
           onOpenChange={setActivitySheetOpen}
+          onSwitchToLogVisit={
+            logVisitEntity
+              ? () => {
+                  // The audited sheet replaces the plain activity sheet: it
+                  // captures the live GPS fix and the watermarked photo.
+                  logVisitLoggedRef.current = false;
+                  setActivitySheetOpen(false);
+                  setLogVisitOpen(true);
+                }
+              : undefined
+          }
           onLogged={() => {
             setActivitySheetOpen(false);
+            onClose();
+          }}
+        />
+      ) : null}
+      {logVisitEntity ? (
+        <MobileLogVisitSheet
+          open={logVisitOpen}
+          entityType={logVisitEntity.entityType}
+          entityId={logVisitEntity.entityId}
+          entityName={logVisitEntity.entityName}
+          existingPlusCode={logVisitEntity.existingPlusCode}
+          onOpenChange={(open) => {
+            setLogVisitOpen(open);
+            // Dismissing the audited sheet without logging returns to the
+            // activity sheet the user came from.
+            if (open === false && logVisitLoggedRef.current === false) {
+              setActivitySheetOpen(true);
+            }
+          }}
+          onLogged={() => {
+            logVisitLoggedRef.current = true;
+            setLogVisitOpen(false);
             onClose();
           }}
         />
@@ -1351,13 +1437,16 @@ export const NotificationsDrawer: React.FC<{
     // so snoozing a still-future reminder never fires it early.
     const snoozeUntil = computeSnoozeUntil(reminder);
     if (!isOnline) {
-      markOfflineQueued(`snooze:${reminder.id}`);
-      enqueue({
+      const queued = enqueue({
         kind: 'snooze_reminder',
         clientMutationId: `snooze:${reminder.id}:${snoozeUntil.toISOString()}`,
         label: `Snooze · ${reminder.title}`,
         payload: { reminderId: reminder.id, snoozeUntil: snoozeUntil.toISOString() },
       });
+      // A refused mutation was never stored — the outbox already showed the
+      // destructive "queue full" toast.
+      if (queued.status === 'full') return;
+      markOfflineQueued(`snooze:${reminder.id}`);
       toast({
         title: 'Saved offline',
         description: 'This alarm is stored on the device and will sync automatically.',
@@ -1371,13 +1460,16 @@ export const NotificationsDrawer: React.FC<{
     event.stopPropagation();
     if (pendingIds.has(reminder.id) || offlineQueuedIds.has(`done:${reminder.id}`)) return;
     if (!isOnline) {
-      markOfflineQueued(`done:${reminder.id}`);
-      enqueue({
+      const queued = enqueue({
         kind: 'done_reminder',
         clientMutationId: `done:${reminder.id}`,
         label: `Done · ${reminder.title}`,
         payload: { reminderId: reminder.id },
       });
+      // A refused mutation was never stored — the outbox already showed the
+      // destructive "queue full" toast.
+      if (queued.status === 'full') return;
+      markOfflineQueued(`done:${reminder.id}`);
       toast({
         title: 'Saved offline',
         description: 'This alarm is stored on the device and will sync automatically.',
@@ -1806,21 +1898,25 @@ export const PendingOutboxDrawer: React.FC<{
                   <p className="text-xs font-medium text-[#DC2626]">{item.conflictMessage}</p>
                 )}
                 {item.status === 'needs_review' && (
-                  <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className={"grid gap-2 pt-1 " + (item.conflictReason === 'duplicate_db' ? 'grid-cols-1' : 'grid-cols-2')}>
                     <button
                       type="button"
                       onClick={() => void resolveOutboxConflict(item.id, 'merge_discard')}
                       className="min-h-[44px] rounded-[10px] border border-[#E2E8F0] bg-white text-xs font-semibold text-[#1A1A2E]"
                     >
-                      Discard Duplicate
+                      {item.conflictReason === 'duplicate_db' ? 'Discard (blocked by the database)' : 'Discard Duplicate'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => void resolveOutboxConflict(item.id, 'force_create')}
-                      className="min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold"
-                    >
-                      Keep Anyway
-                    </button>
+                    {item.conflictReason === 'duplicate_db' ? null : (
+                      // A database block can never be forced through: the unique
+                      // index rejects the write, so "keep anyway" would fail.
+                      <button
+                        type="button"
+                        onClick={() => void resolveOutboxConflict(item.id, 'force_create')}
+                        className="min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold"
+                      >
+                        Keep Anyway
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

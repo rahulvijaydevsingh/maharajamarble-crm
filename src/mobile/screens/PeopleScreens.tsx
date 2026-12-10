@@ -683,18 +683,40 @@ export const EntityProfilePage: React.FC<{
   /** The file awaiting an explicit in-app delete confirmation. */
   const [pendingDeleteAttachment, setPendingDeleteAttachment] = useState<PendingDeleteAttachment | null>(null);
 
+  /** The blob URL of the preview that is currently open. */
+  const previewBlobUrlRef = useRef<string | null>(null);
+
+  /**
+   * Revokes a preview blob URL.
+   *
+   * Only a `blob:` URL is revoked — the preview may still hold a remote URL
+   * that the browser owns.
+   */
+  const revokePreviewBlobUrl = useCallback((url: string | null | undefined) => {
+    if (!url || !url.startsWith('blob:')) return;
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // The URL was already revoked.
+    }
+  }, []);
+
   const handleCloseAttachmentPreview = useCallback(() => {
     previewRequestIdRef.current += 1;
+    revokePreviewBlobUrl(previewBlobUrlRef.current);
+    previewBlobUrlRef.current = null;
     setAttachmentPreview(null);
-  }, []);
+  }, [revokePreviewBlobUrl]);
 
   // Unmounting the profile invalidates every in-flight preview request, so a
   // late blob response never opens a sheet over an unmounted screen.
   useEffect(() => {
     return () => {
       previewRequestIdRef.current += 1;
+      revokePreviewBlobUrl(previewBlobUrlRef.current);
+      previewBlobUrlRef.current = null;
     };
-  }, []);
+  }, [revokePreviewBlobUrl]);
   /** The lead lifecycle sheets — both are mounted for a lead profile. */
   const [markLostOpen, setMarkLostOpen] = useState(false);
   const [convertOpen, setConvertOpen] = useState(false);
@@ -1232,6 +1254,7 @@ export const EntityProfilePage: React.FC<{
     const verified = await resolveVerifiedPreviewPayload(fileName, mimeType, blob);
     if (previewRequestIdRef.current !== requestId) return;
     const blobUrl = URL.createObjectURL(verified.blob);
+    previewBlobUrlRef.current = blobUrl;
     setAttachmentPreview({
       fileName,
       mimeType: verified.mimeType,
@@ -2178,6 +2201,18 @@ export const EntityProfilePage: React.FC<{
                   const locationAudit = (metadata.location_audit || {}) as Record<string, any>;
                   const isSiteVisit = activity.activity_type === 'site_visit';
                   const auditFlagged = locationAudit.audit_flagged === true;
+                  // "Verified on site" is only earned by a real audited visit:
+                  // a location_audit object with audit_flagged === false AND a
+                  // non-empty Plus Code. A desktop manual entry or a legacy
+                  // row carries neither and must never be presented as verified.
+                  const auditPayload = metadata.location_audit;
+                  const hasAuditPayload = Boolean(auditPayload) && typeof auditPayload === 'object' && !Array.isArray(auditPayload);
+                  const auditPlusCode = hasAuditPayload && typeof (auditPayload as Record<string, any>).plus_code === 'string'
+                    ? (auditPayload as Record<string, any>).plus_code.trim()
+                    : '';
+                  const isVerifiedOnSite = hasAuditPayload
+                    && (auditPayload as Record<string, any>).audit_flagged === false
+                    && auditPlusCode.length > 0;
                   const plusCode = typeof locationAudit.plus_code === 'string'
                     ? locationAudit.plus_code
                     : typeof metadata.plus_code === 'string' ? metadata.plus_code : '';
@@ -2240,7 +2275,7 @@ export const EntityProfilePage: React.FC<{
                             ))}
                           </div>
                         </div>
-                      ) : isSiteVisit && locationAudit.audit_flagged === false ? (
+                      ) : isSiteVisit && isVerifiedOnSite ? (
                         <span className="ml-6 inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
                           Verified on site
                         </span>
