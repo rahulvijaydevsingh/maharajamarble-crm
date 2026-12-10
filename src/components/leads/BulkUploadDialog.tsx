@@ -655,7 +655,7 @@ export function BulkUploadDialog({
         const isProfessionalRow = isCanonicalProfessionalDesignation(designation);
         if (phone10.length === 10) {
           const duplicateOutcome = await checkActiveLeadPhoneDuplicate(phone10, designation);
-          if (!duplicateOutcome.ok) {
+          if (duplicateOutcome.ok === false) {
             errors.push("Active lead duplicate verification failed. Retry validation before importing this row.");
           } else if (duplicateOutcome.result.blocked) {
             isDuplicate = true;
@@ -892,6 +892,11 @@ export function BulkUploadDialog({
     const seenBatchOwnerPhones = new Set<string>();
     const seenBatchAnyPhones = new Set<string>();
     let duplicateRowsSkipped = 0;
+    /**
+     * Rows the authoritative duplicate check could NOT answer. They are not
+     * duplicates — they are unverified, and they are reported separately.
+     */
+    let verificationFailedCount = 0;
 
     for (let i = 0; i < validLeads.length; i++) {
       const lead = validLeads[i];
@@ -907,9 +912,15 @@ export function BulkUploadDialog({
         );
         if (phone10.length === 10) {
           const duplicateOutcome = await checkActiveLeadPhoneDuplicate(phone10, lead.designation);
-          if (!duplicateOutcome.ok || duplicateOutcome.result.blocked || batchConflict) {
-            duplicateRowsSkipped += 1;
+          if (duplicateOutcome.ok === false) {
+            // The authoritative check did not answer. The row is UNVERIFIED,
+            // not a duplicate, and it must be reported as such.
+            verificationFailedCount += 1;
             errors += 1;
+            continue;
+          }
+          if (duplicateOutcome.result.blocked || batchConflict) {
+            duplicateRowsSkipped += 1;
             continue;
           }
         }
@@ -943,8 +954,9 @@ export function BulkUploadDialog({
 
         if (error) {
           if (isDuplicateLeadDbError(error)) {
+            // A duplicate is a skip, not an error — counting it twice inflated
+            // both the "Skipped" and the "Errors" tile.
             duplicateRowsSkipped += 1;
-            errors += 1;
           } else {
             errors++;
             console.error("Insert error:", error);
@@ -1070,10 +1082,17 @@ export function BulkUploadDialog({
         variant: "destructive",
       });
     }
+    if (verificationFailedCount > 0) {
+      toast({
+        title: "Duplicate verification failed",
+        description: `${verificationFailedCount} row(s) could not be verified and were not imported`,
+        variant: "destructive",
+      });
+    }
 
     const skipped = parsedLeads.filter(
       (lead) => lead.errors.length > 0 || (skipDuplicates && lead.isDuplicate) || lead.excluded
-    ).length + duplicateRowsSkipped;
+    ).length + duplicateRowsSkipped + verificationFailedCount;
 
     setImportedCount(imported);
     setSkippedCount(skipped);
@@ -1323,7 +1342,7 @@ export function BulkUploadDialog({
 
     // Recheck against every active lead across staff before uploading or saving.
     const duplicateOutcome = await checkActiveLeadPhoneDuplicate(lead.phone, lead.designation);
-    if (!duplicateOutcome.ok) {
+    if (duplicateOutcome.ok === false) {
       toast({ title: "Duplicate check unavailable", description: "The phone could not be verified. Retry before saving.", variant: "destructive" });
       return;
     }
@@ -1399,7 +1418,8 @@ export function BulkUploadDialog({
         created_by: createdBy,
         notes: lead.initialNote ? `${lead.initialNote}${lead.referredBy ? ` | Referred by: ${lead.referredBy}` : ''}` : (lead.referredBy ? `Referred by: ${lead.referredBy}` : null),
         next_follow_up: `${format(lead.nextActionDate, "yyyy-MM-dd")}T${lead.nextActionTime || '10:00'}:00`,
-        // created_by omitted - database default get_current_user_email() handles it for RLS compliance
+        // created_by is the canonical staff full name resolved for this import
+        // (INVARIANT-04). The database default is never used for it.
         })
         .select("id")
         .single();

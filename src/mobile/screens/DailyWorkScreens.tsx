@@ -1154,8 +1154,7 @@ export const TodayPage: React.FC<{
                         // reminder's trigger — a future reminder never fires early.
                         const snoozeUntil = computeSnoozeUntil(reminder);
                         if (!isOnline) {
-                          markOfflineQueued(`snooze:${reminder.id}`);
-                          enqueue({
+                          const queued = enqueue({
                             kind: 'snooze_reminder',
                             clientMutationId: `snooze:${reminder.id}:${snoozeUntil.toISOString()}`,
                             label: `Snooze · ${reminder.title}`,
@@ -1164,6 +1163,10 @@ export const TodayPage: React.FC<{
                               snoozeUntil: snoozeUntil.toISOString(),
                             },
                           });
+                          // A refused mutation was never stored — the outbox
+                          // already showed the destructive "queue full" toast.
+                          if (queued.status === 'full') return;
+                          markOfflineQueued(`snooze:${reminder.id}`);
                           toast({
                             title: 'Saved offline',
                             description:
@@ -1185,13 +1188,16 @@ export const TodayPage: React.FC<{
                         event.stopPropagation();
                         if (actedPending || doneQueued) return;
                         if (!isOnline) {
-                          markOfflineQueued(`done:${reminder.id}`);
-                          enqueue({
+                          const queued = enqueue({
                             kind: 'done_reminder',
                             clientMutationId: `done:${reminder.id}`,
                             label: `Dismiss · ${reminder.title}`,
                             payload: { reminderId: reminder.id },
                           });
+                          // A refused mutation was never stored — the outbox
+                          // already showed the destructive "queue full" toast.
+                          if (queued.status === 'full') return;
+                          markOfflineQueued(`done:${reminder.id}`);
                           toast({
                             title: 'Saved offline',
                             description:
@@ -2003,11 +2009,16 @@ export const TaskDetailSheet: React.FC<{
       }
       if (!isOnline) {
         // The device is offline — the write is parked and replayed later.
-        enqueue({
+        const queued = enqueue({
           kind: 'task_action',
           label: `Reschedule task · ${task.title}`,
           payload: { taskId: task.id, updates },
         });
+        // A refused mutation was never stored — the update would be lost.
+        if (queued.status === 'full') {
+          setActionError('The offline queue is full. Reconnect and sync before adding more.');
+          return;
+        }
         toast({
           title: 'Saved offline',
           description: 'This update is stored on the device and will sync automatically.',
@@ -2038,11 +2049,16 @@ export const TaskDetailSheet: React.FC<{
     setBusy(true);
     try {
       if (!isOnline) {
-        enqueue({
+        const queued = enqueue({
           kind: 'task_action',
           label: `Update task · ${task.title}`,
           payload: { taskId: task.id, updates: { status } },
         });
+        // A refused mutation was never stored — the update would be lost.
+        if (queued.status === 'full') {
+          setActionError('The offline queue is full. Reconnect and sync before adding more.');
+          return;
+        }
         toast({
           title: 'Saved offline',
           description: 'This update is stored on the device and will sync automatically.',
