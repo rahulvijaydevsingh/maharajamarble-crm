@@ -84,6 +84,7 @@ const entityIcons: Record<EntityType, React.ReactNode> = {
   kit: <HeartHandshake className="h-4 w-4" />,
   staff_activity: <Activity className="h-4 w-4" />,
   performance: <Activity className="h-4 w-4" />,
+  activity: <Activity className="h-4 w-4" />,
 };
 
 const triggerIcons: Record<TriggerType, React.ReactNode> = {

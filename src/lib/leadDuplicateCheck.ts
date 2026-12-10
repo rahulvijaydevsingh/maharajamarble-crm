@@ -16,6 +16,13 @@ export interface LeadPhoneDuplicateResult {
   status: string | null;
 }
 
+/**
+ * The outcome of the authoritative duplicate check.
+ *
+ * NOTE: `tsconfig.app.json` runs with `strict: false`, so TypeScript cannot
+ * narrow this union through a truthiness check (`!outcome.ok`). Every caller
+ * therefore compares the discriminant explicitly (`outcome.ok === false`).
+ */
 export type LeadPhoneDuplicateCheckOutcome =
   | { ok: true; result: LeadPhoneDuplicateResult }
   | { ok: false; error: string };
@@ -102,6 +109,31 @@ export async function checkActiveLeadPhoneDuplicate(
     const message = err instanceof Error ? err.message : 'Unable to verify duplicate phone number. Please retry.';
     return { ok: false, error: message };
   }
+}
+
+export type LeadSaveDuplicateGateDecision =
+  | { action: "allow" }
+  | { action: "blocked"; message: string }
+  | { action: "unavailable"; message: string };
+
+/**
+ * The submit-time duplicate gate of a lead save.
+ *
+ * `outcome` is `null` when the authoritative RPC could not be consulted
+ * because the device is offline. The gate is then DEFERRED, not failed: the
+ * write is parked in the outbox and the same gate runs again when the queued
+ * mutation is replayed. Failing the save here would make offline capture
+ * impossible.
+ */
+export function evaluateLeadSaveDuplicateGate(
+  outcome: LeadPhoneDuplicateCheckOutcome | null,
+): LeadSaveDuplicateGateDecision {
+  if (outcome === null) return { action: "allow" };
+  if (outcome.ok === false) return { action: "unavailable", message: outcome.error };
+  if (outcome.result.blocked) {
+    return { action: "blocked", message: formatDuplicateLeadBlockMessage(outcome.result) };
+  }
+  return { action: "allow" };
 }
 
 export function isDuplicateLeadDbError(error: unknown): boolean {

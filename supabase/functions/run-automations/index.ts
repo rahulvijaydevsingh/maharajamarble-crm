@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { toAuditFlaggedBoolean } from "../_shared/siteVisitAudit.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -266,7 +267,7 @@ function enrichSiteVisitActivityRecord(record: Record<string, unknown>): Record<
 
   return {
     ...record,
-    audit_flagged: Boolean(audit.audit_flagged),
+    audit_flagged: toAuditFlaggedBoolean(audit.audit_flagged),
     audit_severity: String(audit.audit_severity ?? "clean"),
     audit_reasons: Array.isArray(audit.audit_reasons) ? audit.audit_reasons.join(", ") : "",
     distance_from_site_m: typeof audit.distance_from_site_m === "number" ? audit.distance_from_site_m : null,

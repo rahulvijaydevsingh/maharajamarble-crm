@@ -138,7 +138,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
       setRemoteDuplicateState("checking");
       const outcome = await checkActiveLeadPhoneDuplicate(primaryPhone10, primaryDesignation, lead.id);
       if (requestId !== dupCheckRequestIdRef.current) return;
-      if (!outcome.ok) {
+      if (outcome.ok === false) {
         setRemoteDuplicateState("error");
         setRemoteDuplicateMessage(outcome.error);
       } else if (outcome.result.blocked) {
@@ -302,7 +302,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
       primaryContact?.designation || lead.designation || "owner",
       lead.id,
     );
-    if (!duplicateCheck.ok) {
+    if (duplicateCheck.ok === false) {
       setRemoteDuplicateState("error");
       setRemoteDuplicateMessage(duplicateCheck.error);
       toast({ title: "Duplicate check unavailable", description: "Retry the phone verification before saving.", variant: "destructive" });

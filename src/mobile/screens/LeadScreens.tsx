@@ -93,6 +93,7 @@ import {
 import { uploadLeadAttachmentFiles } from '@/mobile/lib/leadAttachments';
 import {
   checkActiveLeadPhoneDuplicate,
+  evaluateLeadSaveDuplicateGate,
   formatDuplicateLeadBlockMessage,
   formatDuplicateLeadInfoMessage,
   isDuplicateLeadDbError,
@@ -691,6 +692,15 @@ export const MobileLeadForm: React.FC<{
       return;
     }
 
+    // Offline there is no authoritative answer: the RPC cannot run. The
+    // submit-time gate is deferred to the outbox replay instead of failing
+    // here, so the field must not be reported as an error offline.
+    if (!isOnline) {
+      setRemoteDuplicateState('idle');
+      setRemoteDuplicateMessage('');
+      return;
+    }
+
     const timer = window.setTimeout(async () => {
       setRemoteDuplicateState('checking');
       const outcome = await checkActiveLeadPhoneDuplicate(
@@ -699,7 +709,7 @@ export const MobileLeadForm: React.FC<{
         editingLead?.id ?? null,
       );
       if (requestId !== dupCheckRequestIdRef.current) return;
-      if (!outcome.ok) {
+      if (outcome.ok === false) {
         setRemoteDuplicateState('error');
         setRemoteDuplicateMessage(outcome.error);
         return;
@@ -724,7 +734,7 @@ export const MobileLeadForm: React.FC<{
         dupCheckRequestIdRef.current += 1;
       }
     };
-  }, [normalizedPrimaryPhone, designation, editingLead?.id, duplicateCheckRetry]);
+  }, [normalizedPrimaryPhone, designation, editingLead?.id, duplicateCheckRetry, isOnline]);
 
   const linkedProfessional = useMemo(
     () => professionalCandidates.find((p) => p.id === professionalId) ?? null,
@@ -1737,14 +1747,21 @@ export const MobileLeadForm: React.FC<{
 
     // Recheck at submit time; this is authoritative even when local RLS data
     // cannot see another staff member's lead. Save Anyway never bypasses this gate.
-    const liveDuplicateCheck = await checkActiveLeadPhoneDuplicate(
-      normalizePhone10(formInput.phone) || "",
-      formInput.designation,
-      editingLead?.id ?? null,
-    );
-    if (!liveDuplicateCheck.ok) {
+    //
+    // Offline the RPC cannot run at all, so the gate is DEFERRED, not failed:
+    // the write is parked in the outbox and the same gate runs again when the
+    // queued mutation is replayed (useLeads.addLead / useLeads.updateLead).
+    const liveDuplicateCheck = isOnline
+      ? await checkActiveLeadPhoneDuplicate(
+          normalizePhone10(formInput.phone) || "",
+          formInput.designation,
+          editingLead?.id ?? null,
+        )
+      : null;
+    const duplicateGate = evaluateLeadSaveDuplicateGate(liveDuplicateCheck);
+    if (duplicateGate.action === 'unavailable') {
       setRemoteDuplicateState('error');
-      setRemoteDuplicateMessage(liveDuplicateCheck.error);
+      setRemoteDuplicateMessage(duplicateGate.message);
       toast({
         title: 'Duplicate check unavailable',
         description: 'The phone number could not be verified. Retry before saving.',
@@ -1753,8 +1770,8 @@ export const MobileLeadForm: React.FC<{
       forceSaveRef.current = false;
       return;
     }
-    if (liveDuplicateCheck.result.blocked) {
-      const message = formatDuplicateLeadBlockMessage(liveDuplicateCheck.result);
+    if (duplicateGate.action === 'blocked') {
+      const message = duplicateGate.message;
       setRemoteDuplicateState('blocked');
       setRemoteDuplicateMessage(message);
       setErrors((prev) => ({ ...prev, phone: message }));
@@ -1762,7 +1779,7 @@ export const MobileLeadForm: React.FC<{
       forceSaveRef.current = false;
       return;
     }
-    if (liveDuplicateCheck.result.reason === 'professional_multi_site_allowed') {
+    if (liveDuplicateCheck && liveDuplicateCheck.ok === true && liveDuplicateCheck.result.reason === 'professional_multi_site_allowed') {
       setRemoteDuplicateState('allowed_pro');
       setRemoteDuplicateMessage(formatDuplicateLeadInfoMessage(liveDuplicateCheck.result));
     } else {

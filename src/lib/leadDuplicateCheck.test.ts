@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   checkActiveLeadPhoneDuplicate,
+  evaluateLeadSaveDuplicateGate,
   formatDuplicateLeadBlockMessage,
   formatDuplicateLeadInfoMessage,
   isDuplicateLeadDbError,
   parseLeadPhoneDuplicateResponse,
+  type LeadPhoneDuplicateCheckOutcome,
 } from '@/lib/leadDuplicateCheck';
 
 const blockedOwner = {
@@ -116,8 +118,56 @@ describe('checkActiveLeadPhoneDuplicate', () => {
     const client = rpcClient(null);
     const outcome = await checkActiveLeadPhoneDuplicate('9999000123', 'owner', null, client);
     expect(outcome.ok).toBe(false);
-    if (!outcome.ok) expect(outcome.error).toContain('Unexpected duplicate check response shape');
+    if (outcome.ok === false) expect(outcome.error).toContain('Unexpected duplicate check response shape');
     expect(() => parseLeadPhoneDuplicateResponse([])).toThrow('Unexpected duplicate check response shape');
+  });
+});
+
+describe('evaluateLeadSaveDuplicateGate', () => {
+  it('defers the gate when the check could not run (offline)', () => {
+    // Offline the authoritative RPC has no answer, so the gate is deferred to
+    // the outbox replay instead of failing the save.
+    expect(evaluateLeadSaveDuplicateGate(null)).toEqual({ action: 'allow' });
+  });
+
+  it('fails closed when the duplicate check is unavailable', () => {
+    expect(evaluateLeadSaveDuplicateGate({ ok: false, error: 'Authentication required' })).toEqual({
+      action: 'unavailable',
+      message: 'Authentication required',
+    });
+  });
+
+  it('blocks an active owner collision and keeps the assignee hint', () => {
+    const outcome: LeadPhoneDuplicateCheckOutcome = {
+      ok: true,
+      result: {
+        blocked: true,
+        reason: 'active_owner_exists',
+        matchCount: 1,
+        existingDesignation: 'owner',
+        assignedTo: 'Nipun Tantia',
+        status: 'in-progress',
+      },
+    };
+    expect(evaluateLeadSaveDuplicateGate(outcome)).toEqual({
+      action: 'blocked',
+      message: expect.stringContaining('Assigned to: Nipun Tantia'),
+    });
+  });
+
+  it('allows a clean result', () => {
+    const outcome: LeadPhoneDuplicateCheckOutcome = {
+      ok: true,
+      result: {
+        blocked: false,
+        reason: null,
+        matchCount: 0,
+        existingDesignation: null,
+        assignedTo: null,
+        status: null,
+      },
+    };
+    expect(evaluateLeadSaveDuplicateGate(outcome)).toEqual({ action: 'allow' });
   });
 });
 

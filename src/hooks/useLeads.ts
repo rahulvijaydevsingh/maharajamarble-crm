@@ -124,7 +124,7 @@ function useLeadsStore(): LeadsStore {
         throw new Error("Your staff profile needs a valid full name before a lead can be created.");
       }
       const duplicateCheck = await checkActiveLeadPhoneDuplicate(lead.phone, lead.designation || "owner");
-      if (!duplicateCheck.ok) throw new Error(duplicateCheck.error);
+      if (duplicateCheck.ok === false) throw new Error(duplicateCheck.error);
       if (duplicateCheck.result.blocked) {
         throw Object.assign(new Error(formatDuplicateLeadBlockMessage(duplicateCheck.result)), {
           code: "23505",
@@ -167,7 +167,7 @@ function useLeadsStore(): LeadsStore {
           updates.designation ?? prevLead?.designation ?? "owner",
           id,
         );
-        if (!duplicateCheck.ok) throw new Error(duplicateCheck.error);
+        if (duplicateCheck.ok === false) throw new Error(duplicateCheck.error);
         if (duplicateCheck.result.blocked) {
           throw Object.assign(new Error(formatDuplicateLeadBlockMessage(duplicateCheck.result)), {
             code: "23505",

@@ -199,8 +199,13 @@ export function MobileLogVisitSheet({
   };
 
   if (!open) return null;
-  const gpsOk = Boolean(location && location.ok);
-  const gpsFailure = location && !location.ok ? location : null;
+  // The GPS result is a discriminated union. `tsconfig.app.json` runs with
+  // `strict: false`, so TypeScript cannot narrow it through a truthiness
+  // check — the discriminant is compared explicitly and the narrowed value is
+  // kept in its own variable.
+  const gpsLocked = location && location.ok === true ? location : null;
+  const gpsFailure = location && location.ok === false ? location : null;
+  const gpsOk = Boolean(gpsLocked);
 
   return (
     <div className="fixed inset-0 z-[85] flex items-end justify-center bg-black/60">
@@ -219,7 +224,7 @@ export function MobileLogVisitSheet({
             {isCapturingGps ? "Acquiring GPS lock…" : gpsOk ? "GPS Locked" : gpsFailure ? "GPS verification blocked" : "GPS not acquired"}
           </div>
           {gpsOk ? (
-            <p className="mt-1 text-xs text-emerald-800">{location.plusCode} (±{Math.round(location.bestSample.accuracy)}m){location.singleSample ? " · single sample" : " · two samples"}</p>
+            <p className="mt-1 text-xs text-emerald-800">{gpsLocked.plusCode} (±{Math.round(gpsLocked.bestSample.accuracy)}m){gpsLocked.singleSample ? " · single sample" : " · two samples"}</p>
           ) : gpsFailure ? (
             <p className="mt-1 text-xs text-red-800">{gpsFailure.message}</p>
           ) : null}

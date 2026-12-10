@@ -360,6 +360,9 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
             title: (payload.title as string) ?? 'Call logged',
             description: (payload.note as string) ?? undefined,
             metadata: buildActivityMetadata(mutation),
+            // Without this the insert error is swallowed and the mutation is
+            // treated as applied, so the queued call would be lost silently.
+            throwOnError: true,
           });
           return { ok: true };
         }
@@ -378,6 +381,9 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
               title: (payload.title as string) ?? 'Note added',
               description: (payload.content as string) ?? undefined,
               metadata: buildActivityMetadata(mutation),
+              // Without this the insert error is swallowed and the mutation is
+              // treated as applied, so the queued note would be lost silently.
+              throwOnError: true,
             });
           }
 

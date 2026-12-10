@@ -14,7 +14,9 @@ export function useQuotations() {
 
   const mirrorQuotationActivity = async (
     activityType: 'quotation_created' | 'quotation_updated' | 'quotation_deleted',
-    quotation: Partial<Quotation> & { id?: string; client_id?: string; client_type?: string; client_name?: string; quotation_number?: string; total?: number },
+    // `items` is widened: a persisted quotation carries item ids while an
+    // update payload does not. The mirror only reads the scalar fields.
+    quotation: Omit<Partial<Quotation>, 'items'> & { items?: Array<Omit<QuotationItem, 'id'> | QuotationItem>; id?: string; client_id?: string; client_type?: string; client_name?: string; quotation_number?: string; total?: number },
   ) => {
     try {
       const entityType = quotation.client_type || 'lead';

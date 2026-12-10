@@ -16,6 +16,16 @@ interface LeadNotesTabProps {
   lead: Lead;
 }
 
+/**
+ * The persisted metadata of a note is a JSON object. Anything else (a string,
+ * a number, an array) is ignored so the UI never renders a non-object.
+ */
+function toNoteMetadata(value: unknown, fallback: Record<string, unknown> = {}): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : fallback;
+}
+
 interface Note {
   id: string;
   content: string;
@@ -38,18 +48,18 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
     setLoading(true);
     try {
       const { data, error } = await supabase
-        .from('activity_log' as any)
+        .from('activity_log')
         .select('id, description, user_name, activity_timestamp, metadata')
         .eq('lead_id', lead.id)
         .eq('activity_type', 'custom_note')
         .order('activity_timestamp', { ascending: false });
       if (error) throw error;
-      const savedNotes: Note[] = (data || []).map((row: any) => ({
+      const savedNotes: Note[] = (data || []).map((row) => ({
         id: row.id,
         content: row.description || '',
         createdBy: row.user_name || 'Original staff member',
         createdAt: row.activity_timestamp || new Date().toISOString(),
-        metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {},
+        metadata: toNoteMetadata(row.metadata),
       }));
       setNotes(savedNotes);
     } catch (error) {
@@ -79,7 +89,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         profileFullName: profile?.full_name,
       });
       const { data, error } = await supabase
-        .from('activity_log' as any)
+        .from('activity_log')
         .insert({
           lead_id: lead.id,
           activity_type: 'custom_note',
@@ -100,7 +110,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         content: data.description || content,
         createdBy: data.user_name || userName,
         createdAt: data.activity_timestamp || new Date().toISOString(),
-        metadata: data.metadata && typeof data.metadata === 'object' ? data.metadata : { pinned: false },
+        metadata: toNoteMetadata(data.metadata, { pinned: false }),
       };
       setNotes((previous) => sortLeadActivityNotes([saved, ...previous]));
       setNewNote('');
