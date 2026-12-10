@@ -42,7 +42,7 @@ import {
   useUnreadNotificationCount,
 } from '@/hooks/useNotifications';
 import type { Notification } from '@/types/automation';
-import { useLogActivity } from '@/hooks/useActivityLog';
+import { MobileAddActivitySheet } from '@/mobile/components/MobileAddActivitySheet';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useToast } from '@/hooks/use-toast';
@@ -530,7 +530,6 @@ export const QuickAddSheet: React.FC<{
   const { professionals } = useProfessionals();
   const { addTask } = useTasks();
   const { addReminder } = useReminders();
-  const { logActivity } = useLogActivity();
   const { getFieldOptions } = useMobileControlPanel();
   const { defaultRemindersEnabled } = useSystemSettings();
   const { profile } = useAuth();
@@ -553,6 +552,7 @@ export const QuickAddSheet: React.FC<{
   const [reminderEnabled, setReminderEnabled] = useState(defaultRemindersEnabled);
   const [noteContent, setNoteContent] = useState('');
   const [formError, setFormError] = useState('');
+  const [activitySheetOpen, setActivitySheetOpen] = useState(false);
 
   const { hasPermission } = usePermissions();
   const canCreateRecords = hasPermission('tasks.create');
@@ -763,6 +763,11 @@ export const QuickAddSheet: React.FC<{
   };
 
   const handleAddNote = async () => {
+    if (isOnline) {
+      const choice = requireSelection();
+      if (choice) setActivitySheetOpen(true);
+      return;
+    }
     if (!noteContent.trim()) {
       setFormError('Please enter note text');
       return;
@@ -780,29 +785,14 @@ export const QuickAddSheet: React.FC<{
       content: noteContent.trim(),
     };
     try {
-      if (!isOnline) {
-        enqueue({
-          kind: 'add_note',
-          label: `Note · ${choice.label}`,
-          payload: notePayload,
-        });
-        toast({
-          title: 'Saved offline',
-          description: 'This note is stored on the device and will sync automatically.',
-        });
-        onClose();
-        return;
-      }
-
-      await logActivity({
-        lead_id: notePayload.leadId,
-        customer_id: notePayload.customerId,
-        related_entity_type: notePayload.relatedEntityType,
-        related_entity_id: notePayload.relatedEntityId,
-        activity_type: 'custom_note',
-        activity_category: 'note',
-        title: notePayload.title,
-        description: notePayload.content,
+      enqueue({
+        kind: 'add_note',
+        label: `Note · ${choice.label}`,
+        payload: notePayload,
+      });
+      toast({
+        title: 'Saved offline',
+        description: 'This note is stored on the device and will sync automatically.',
       });
       onClose();
     } catch {
@@ -868,7 +858,7 @@ export const QuickAddSheet: React.FC<{
       >
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-bold text-[#1A1A2E]">
-            {mode === 'menu' ? 'Quick Add' : mode === 'task' ? 'New Task' : mode === 'note' ? 'Add Note' : 'New Reminder'}
+            {mode === 'menu' ? 'Quick Add' : mode === 'task' ? 'New Task' : mode === 'note' ? (isOnline ? 'Log Activity' : 'Add Note') : 'New Reminder'}
           </h2>
           <button
             type="button"
@@ -1045,22 +1035,41 @@ export const QuickAddSheet: React.FC<{
             </div>
 
             {mode === 'note' ? (
-              <div>
-                <label
-                  htmlFor="quick-note-text"
-                  className="block text-xs font-semibold text-[#1A1A2E] mb-1"
-                >
-                  Note *
-                </label>
-                <textarea
-                  id="quick-note-text"
-                  rows={4}
-                  value={noteContent}
-                  onChange={(event) => setNoteContent(event.target.value)}
-                  placeholder="Enter site update, slab preference, or client feedback..."
-                  className="w-full p-3 rounded-[12px] border border-[#E2E8F0] bg-white text-base text-[#191C1D]"
-                />
-              </div>
+              isOnline ? (
+                <div className="rounded-[12px] border border-[#E2E8F0] bg-[#F8F9FA] p-3 space-y-2">
+                  <p className="text-xs text-[#475569]">
+                    Choose an activity type, add notes and attach files. The activity will be written to both activity logs.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={!canCreateRecords || !resolvedChoice}
+                    onClick={() => {
+                      const choice = requireSelection();
+                      if (choice) setActivitySheetOpen(true);
+                    }}
+                    className="w-full min-h-[48px] rounded-[10px] bg-[#1A1A2E] text-white text-sm font-semibold"
+                  >
+                    Log Activity
+                  </button>
+                </div>
+              ) : (
+                <div>
+                  <label
+                    htmlFor="quick-note-text"
+                    className="block text-xs font-semibold text-[#1A1A2E] mb-1"
+                  >
+                    Offline Note *
+                  </label>
+                  <textarea
+                    id="quick-note-text"
+                    rows={4}
+                    value={noteContent}
+                    onChange={(event) => setNoteContent(event.target.value)}
+                    placeholder="Enter site update, slab preference, or client feedback..."
+                    className="w-full p-3 rounded-[12px] border border-[#E2E8F0] bg-white text-base text-[#191C1D]"
+                  />
+                </div>
+              )
             ) : (
               <>
                 <div>
@@ -1168,27 +1177,42 @@ export const QuickAddSheet: React.FC<{
               </>
             )}
 
-            <button
-              type="button"
-              disabled={!canCreateRecords || !resolvedChoice}
-              onClick={
-                mode === 'task'
-                  ? handleCreateTask
+            {!(mode === 'note' && isOnline) ? (
+              <button
+                type="button"
+                disabled={!canCreateRecords || !resolvedChoice}
+                onClick={
+                  mode === 'task'
+                    ? handleCreateTask
+                    : mode === 'note'
+                      ? handleAddNote
+                      : handleAddReminder
+                }
+                className="w-full min-h-[48px] rounded-[12px] bg-[#C9A84C] text-[#1A1A2E] font-semibold text-base disabled:opacity-50"
+              >
+                {mode === 'task'
+                  ? 'Save Task'
                   : mode === 'note'
-                    ? handleAddNote
-                    : handleAddReminder
-              }
-              className="w-full min-h-[48px] rounded-[12px] bg-[#C9A84C] text-[#1A1A2E] font-semibold text-base disabled:opacity-50"
-            >
-              {mode === 'task'
-                ? 'Save Task'
-                : mode === 'note'
-                  ? 'Save Note'
-                  : 'Set Reminder Alarm'}
-            </button>
+                    ? 'Save Offline Note'
+                    : 'Set Reminder Alarm'}
+              </button>
+            ) : null}
           </div>
         )}
       </div>
+      {activitySheetOpen && resolvedChoice ? (
+        <MobileAddActivitySheet
+          open={activitySheetOpen}
+          entityType={resolvedChoice.entityType}
+          entityId={resolvedChoice.entityId}
+          entityName={resolvedChoice.label}
+          onOpenChange={setActivitySheetOpen}
+          onLogged={() => {
+            setActivitySheetOpen(false);
+            onClose();
+          }}
+        />
+      ) : null}
     </div>
   );
 };

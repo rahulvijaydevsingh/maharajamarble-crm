@@ -7,11 +7,18 @@ const INVALID_ACTORS = new Set(["system", "staff", "unknown", "unassigned"]);
 export function normalizeCanonicalActivityActorName(
   value: string | null | undefined,
   userEmail?: string | null,
+  options: { rejectEmailPrefix?: boolean } = {},
 ): string | null {
   if (typeof value !== "string") return null;
   const candidate = value.trim().replace(ROLE_PREFIX, "").trim();
   const emailPrefix = userEmail?.split("@")[0]?.trim().toLowerCase();
-  if (!candidate || candidate.includes("@") || candidate.toLowerCase() === emailPrefix || UUID_LIKE.test(candidate) || INVALID_ACTORS.has(candidate.toLowerCase())) {
+  if (
+    !candidate ||
+    candidate.includes("@") ||
+    (options.rejectEmailPrefix === true && candidate.toLowerCase() === emailPrefix) ||
+    UUID_LIKE.test(candidate) ||
+    INVALID_ACTORS.has(candidate.toLowerCase())
+  ) {
     return null;
   }
   return candidate;
@@ -25,7 +32,7 @@ export async function resolveCanonicalActivityActorName(input: {
   profileFullName?: string | null;
   explicitName?: string | null;
 }): Promise<string> {
-  const explicitName = normalizeCanonicalActivityActorName(input.explicitName, input.userEmail);
+  const explicitName = normalizeCanonicalActivityActorName(input.explicitName, input.userEmail, { rejectEmailPrefix: true });
   if (explicitName) return explicitName;
 
   const profileName = normalizeCanonicalActivityActorName(input.profileFullName, input.userEmail);

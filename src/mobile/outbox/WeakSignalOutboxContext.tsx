@@ -13,6 +13,7 @@ import { useLeads } from '@/hooks/useLeads';
 import { useTasks } from '@/hooks/useTasks';
 import { useReminders } from '@/hooks/useReminders';
 import { useLogActivity } from '@/hooks/useActivityLog';
+import { logToStaffActivity } from '@/lib/staffActivityLogger';
 import { useToast } from '@/hooks/use-toast';
 import { normalizePhone10 } from '@/lib/phone';
 import { supabase } from '@/integrations/supabase/client';
@@ -363,18 +364,55 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
           return { ok: true };
         }
         case 'add_note': {
-          if (await activityMutationExists(mutation.client_mutation_id)) return { ok: true };
-          await logActivity({
-            lead_id: (payload.leadId as string) ?? undefined,
-            customer_id: (payload.customerId as string) ?? undefined,
-            related_entity_type: (payload.relatedEntityType as string) ?? undefined,
-            related_entity_id: (payload.relatedEntityId as string) ?? undefined,
-            activity_type: 'custom_note',
-            activity_category: 'note',
-            title: (payload.title as string) ?? 'Note added',
-            description: (payload.content as string) ?? undefined,
-            metadata: buildActivityMetadata(mutation),
-          });
+          const alreadyLogged = await activityMutationExists(mutation.client_mutation_id);
+          if (!alreadyLogged) {
+            // useLogActivity resolves the authoritative profiles.full_name before
+            // writing activity_log; the same queue id guards the staff mirror.
+            await logActivity({
+              lead_id: (payload.leadId as string) ?? undefined,
+              customer_id: (payload.customerId as string) ?? undefined,
+              related_entity_type: (payload.relatedEntityType as string) ?? undefined,
+              related_entity_id: (payload.relatedEntityId as string) ?? undefined,
+              activity_type: 'custom_note',
+              activity_category: 'note',
+              title: (payload.title as string) ?? 'Note added',
+              description: (payload.content as string) ?? undefined,
+              metadata: buildActivityMetadata(mutation),
+            });
+          }
+
+          if (mutation.client_mutation_id && user?.id) {
+            const { data: mirroredRows, error: mirrorLookupError } = await supabase
+              .from('staff_activity_log')
+              .select('id')
+              .eq('metadata->>client_mutation_id', mutation.client_mutation_id)
+              .limit(1);
+            if (mirrorLookupError) throw mirrorLookupError;
+            if (!mirroredRows?.length) {
+              try {
+                await logToStaffActivity(
+                  'log_activity',
+                  user.email || '',
+                  user.id,
+                  'Offline note: ' + String(payload.content || ''),
+                  String(payload.relatedEntityType || 'lead'),
+                  String(payload.relatedEntityId || ''),
+                  { client_mutation_id: mutation.client_mutation_id, source: 'mobile_outbox_replay' },
+                );
+                const { data: verifiedMirror, error: verifyMirrorError } = await supabase
+                  .from('staff_activity_log')
+                  .select('id')
+                  .eq('metadata->>client_mutation_id', mutation.client_mutation_id)
+                  .limit(1);
+                if (verifyMirrorError) throw verifyMirrorError;
+                if (!verifiedMirror?.length) {
+                  throw new Error('Offline note staff-activity mirror was not persisted.');
+                }
+              } catch (mirrorError) {
+                console.warn('[mobile outbox] Staff activity mirror failed for offline note.', mirrorError);
+              }
+            }
+          }
           return { ok: true };
         }
         case 'add_reminder': {

@@ -28,50 +28,9 @@ import { format } from "date-fns";
 import { Calendar as CalendarIcon, Clock, Paperclip, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { MANUAL_ACTIVITY_TYPES } from "@/constants/activityLogConstants";
-import { useActivityLog } from "@/hooks/useActivityLog";
 import { Input } from "@/components/ui/input";
-import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
-import { resolveSafeStaffName } from "@/lib/staffAttribution";
-import { AttachmentEntityType } from "@/hooks/useEntityAttachments";
-import {
-  isRejectedAttachment,
-  normalizeCanonicalMimeType,
-  prepareAttachmentFile,
-} from "@/lib/attachmentPreparation";
-
-const ATTACHMENT_BUCKET = "crm-attachments";
-
-/** The maximum size of one activity attachment (5 MiB). */
-const ACTIVITY_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
-
-/** The canonical MIME types an activity attachment may use. */
-const ACTIVITY_ATTACHMENT_ALLOWED_MIMES = [
-  "image/jpeg",
-  "image/png",
-  "image/webp",
-  "image/gif",
-  "application/pdf",
-] as const;
-
-/** The document/image extensions an activity attachment may use. */
-const ACTIVITY_ATTACHMENT_ALLOWED_EXTENSIONS = [
-  "pdf",
-  "doc",
-  "docx",
-  "xls",
-  "xlsx",
-  "jpg",
-  "jpeg",
-  "png",
-  "gif",
-  "webp",
-] as const;
-
-function buildActivityFilePath(entityType: AttachmentEntityType, entityId: string, file: File) {
-  const safeName = (file.name.replace(/\s+/g, "-").replace(/[^a-zA-Z0-9._-]/g, "").slice(0, 120)) || "file";
-  return `${entityType}/${entityId}/${crypto.randomUUID()}-${safeName}`;
-}
+import { submitManualActivity, validateManualActivityInput } from "@/lib/manualActivityService";
 
 interface AddManualActivityDialogProps {
   open: boolean;
@@ -91,64 +50,29 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
   const [description, setDescription] = useState<string>('');
   const [attachments, setAttachments] = useState<File[]>([]);
   const attachmentsRef = useRef<File[]>([]);
-  const [isPreparingAttachments, setIsPreparingAttachments] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const { profile } = useAuth();
+  const { user, profile } = useAuth();
   
   const { toast } = useToast();
-  const { createActivity } = useActivityLog(leadId, customerId, professionalId);
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
     e.target.value = "";
-    if (files.length === 0) return;
+    if (!files.length) return;
 
-    setIsPreparingAttachments(true);
-    try {
-      const validFiles: File[] = [];
-      for (const file of files) {
-        const prepared = await prepareAttachmentFile(file, {
-          allowedMimes: ACTIVITY_ATTACHMENT_ALLOWED_MIMES,
-          allowedExtensions: ACTIVITY_ATTACHMENT_ALLOWED_EXTENSIONS,
-          maxBytes: ACTIVITY_ATTACHMENT_MAX_BYTES,
-          compressionPreset: "standard",
-          verifyPdfMagicBytes: true,
-        });
-        if (isRejectedAttachment(prepared)) {
-          toast({
-            title: "File skipped",
-            description: `${file.name}: ${prepared.message}`,
-            variant: "destructive",
-          });
-          continue;
-        }
-        validFiles.push(prepared.file);
-      }
-
-      if (attachmentsRef.current.length + validFiles.length > 10) {
-        toast({
-          title: "Too many files",
-          description: "Maximum 10 files allowed.",
-          variant: "destructive",
-        });
-        return;
-      }
-
-      setAttachments((prev) => {
-        const next = [...prev, ...validFiles];
-        attachmentsRef.current = next;
-        return next;
-      });
-    } catch (error) {
+    if (attachmentsRef.current.length + files.length > 10) {
       toast({
-        title: "File preparation failed",
-        description: error instanceof Error ? error.message : "The selected files could not be prepared.",
+        title: "Too many files",
+        description: "Maximum 10 files allowed.",
         variant: "destructive",
       });
-    } finally {
-      setIsPreparingAttachments(false);
+      return;
     }
+
+    const next = [...attachmentsRef.current, ...files];
+    attachmentsRef.current = next;
+    setAttachments(next);
   };
 
   const removeAttachment = (index: number) => {
@@ -160,123 +84,47 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
   };
 
   const handleSubmit = async () => {
-    // Validation
-    if (!activityType) {
-      toast({
-        title: "Error",
-        description: "Please select an activity type.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    if (!description || description.trim().length < 10) {
-      toast({
-        title: "Error",
-        description: "Description must be at least 10 characters.",
-        variant: "destructive",
-      });
-      return;
-    }
-
-    // Check if date is not in the future
     const selectedDateTime = new Date(activityDate);
     const [hours, minutes] = activityTime.split(':');
-    selectedDateTime.setHours(parseInt(hours), parseInt(minutes));
-    
-    if (selectedDateTime > new Date()) {
-      toast({
-        title: "Error",
-        description: "Activity date/time cannot be in the future.",
-        variant: "destructive",
-      });
-      return;
-    }
+    selectedDateTime.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
 
-    const uploadedBy = resolveSafeStaffName(profile?.full_name ?? null, profile?.full_name ?? null);
-    if (attachmentsRef.current.length > 0 && !uploadedBy) {
+    const validation = validateManualActivityInput({
+      activityType,
+      description,
+      activityTimestamp: selectedDateTime.toISOString(),
+      attachments,
+    });
+    if (!validation.valid) {
       toast({
-        title: "Upload failed",
-        description: "Your staff profile needs a valid full name before files can be uploaded.",
+        title: "Cannot add activity",
+        description: validation.message || "Check the activity details and try again.",
         variant: "destructive",
       });
       return;
     }
 
     setIsSubmitting(true);
-
     try {
-      const activityLabel = MANUAL_ACTIVITY_TYPES.find(t => t.value === activityType)?.label || activityType;
-      const activityId = crypto.randomUUID();
-      const entityType: AttachmentEntityType = leadId ? "lead" : customerId ? "customer" : "professional";
-      const uploaded: { id: string; file_path: string; file_name: string; mime_type: string | null; file_size: number }[] = [];
-
-      try {
-        for (const file of attachmentsRef.current) {
-          const filePath = buildActivityFilePath(entityType, entityId, file);
-          const canonicalMime = normalizeCanonicalMimeType(file.type, file.name);
-          const { error: uploadError } = await supabase.storage.from(ATTACHMENT_BUCKET).upload(filePath, file, {
-            contentType: canonicalMime || undefined,
-            upsert: false,
-          });
-          if (uploadError) throw uploadError;
-
-          const { data: attachmentRow, error: attachmentError } = await supabase
-            .from("entity_attachments")
-            .insert({
-              entity_type: entityType,
-              entity_id: entityId,
-              file_name: file.name,
-              file_path: filePath,
-              mime_type: canonicalMime || null,
-              file_size: file.size,
-              source_type: "activity",
-              source_id: activityId,
-              source_label: `Via activity: ${activityLabel}`,
-              uploaded_by: uploadedBy as string,
-              storage_missing: false,
-            })
-            .select("id, file_path, file_name, mime_type, file_size")
-            .single();
-          if (attachmentError) {
-            await supabase.storage.from(ATTACHMENT_BUCKET).remove([filePath]);
-            throw attachmentError;
-          }
-          uploaded.push(attachmentRow);
-        }
-
-        await createActivity({
-          id: activityId,
-        lead_id: leadId || null,
-        customer_id: customerId || null,
-        activity_type: activityType as any,
-        activity_category: 'manual',
-        title: activityLabel,
+      const activityLabel = MANUAL_ACTIVITY_TYPES.find((type) => type.value === activityType)?.label || activityType;
+      const entityType = leadId ? "lead" : customerId ? "customer" : "professional";
+      await submitManualActivity({
+        entityType,
+        entityId,
+        entityName: "",
+        activityType,
         description: description.trim(),
-        metadata: {
-          manual_entry: true,
-        },
-        attachments: uploaded,
-        is_manual: true,
-        activity_timestamp: selectedDateTime.toISOString(),
-        ...(professionalId ? { related_entity_type: 'professional', related_entity_id: professionalId } : {})
-        });
-      } catch (error) {
-        if (uploaded.length) {
-          await Promise.all([
-            supabase.storage.from(ATTACHMENT_BUCKET).remove(uploaded.map((file) => file.file_path)),
-            supabase.from("entity_attachments").delete().in("id", uploaded.map((file) => file.id)),
-          ]);
-        }
-        throw error;
-      }
+        activityTimestamp: selectedDateTime.toISOString(),
+        attachments,
+        userId: user?.id ?? null,
+        userEmail: user?.email ?? null,
+        profileFullName: profile?.full_name ?? null,
+        metadata: { manual_entry: true },
+      });
 
       toast({
         title: "Activity Added",
         description: "Manual activity entry has been recorded.",
       });
-
-      // Reset form
       setActivityType('');
       setActivityDate(new Date());
       setActivityTime(format(new Date(), 'HH:mm'));
@@ -287,7 +135,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
     } catch (error) {
       toast({
         title: "Error",
-        description: "Failed to add activity entry.",
+        description: error instanceof Error ? error.message : "Failed to add activity entry.",
         variant: "destructive",
       });
     } finally {
@@ -394,12 +242,12 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
                 type="file"
                 id="file-upload"
                 multiple
-                disabled={isPreparingAttachments || isSubmitting}
+                disabled={isSubmitting}
                 onChange={(event) => {
                   void handleFileChange(event);
                 }}
                 className="hidden"
-                accept=".pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png,.gif,.webp,.heic,.heif,image/heic,image/heif"
+                accept=".pdf,.jpg,.jpeg,.png,.webp,.heic,.heif,application/pdf,image/*"
               />
               <label
                 htmlFor="file-upload"
@@ -445,7 +293,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button onClick={handleSubmit} disabled={isSubmitting || isPreparingAttachments}>
+          <Button onClick={handleSubmit} disabled={isSubmitting}>
             {isSubmitting ? "Adding..." : "Add Activity"}
           </Button>
         </DialogFooter>

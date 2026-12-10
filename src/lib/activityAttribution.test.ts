@@ -15,10 +15,25 @@ describe("canonical activity actor attribution", () => {
     expect(normalizeCanonicalActivityActorName(
       "nipuntantia",
       "nipuntantia@maharajamarble.com",
+      { rejectEmailPrefix: true },
     )).toBeNull();
 
     await expect(resolveCanonicalActivityActorName({
       userId: "signed-in-user",
+      userEmail: "nipuntantia@maharajamarble.com",
+      explicitName: "nipuntantia",
+      profileFullName: "Nipun Tantia",
+    })).resolves.toBe("Nipun Tantia");
+  });
+
+  it("accepts authoritative one-word profile names while rejecting email-prefix explicit names", async () => {
+    await expect(resolveCanonicalActivityActorName({
+      userId: "single-name-user",
+      userEmail: "meera@maharajacrm.com",
+      profileFullName: "Meera",
+    })).resolves.toBe("Meera");
+    await expect(resolveCanonicalActivityActorName({
+      userId: "explicit-prefix-user",
       userEmail: "nipuntantia@maharajamarble.com",
       explicitName: "nipuntantia",
       profileFullName: "Nipun Tantia",

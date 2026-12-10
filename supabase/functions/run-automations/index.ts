@@ -52,6 +52,7 @@ const TABLE_ENTITY_MAP: Record<string, string> = {};
 for (const [key, val] of Object.entries(ENTITY_TABLE_MAP)) {
   TABLE_ENTITY_MAP[val] = key;
 }
+TABLE_ENTITY_MAP.activity_log = "activity";
 
 function evaluateCondition(
   condition: TriggerCondition,
@@ -67,10 +68,8 @@ function evaluateCondition(
   // Record-created triggers may also carry a field/value filter, used by
   // Site Visit Activity to ignore every activity_log insert except site_visit.
   if (when === "record_created") {
-    if (operation !== "INSERT" || !field) return false;
-    // Preserve the existing create-trigger semantics for every established
-    // entity; only Site Visit Activity treats the selected field as a filter.
-    if (entityType === "activity") {
+    if (operation !== "INSERT") return false;
+    if (entityType === "activity" && field) {
       return compareValues(String(newRow[field] ?? ""), String(cfg.value ?? ""), cfg.operator || "equals");
     }
     return true;
@@ -338,8 +337,25 @@ async function executeAction(
         if (recipients?.includes('all_managers') || recipients?.includes('manager')) {
           roleRecipients.push('manager', 'admin', 'super_admin');
         }
-        if (recipients?.includes('all_admins') || recipients?.includes('admin')) {
+        if (recipients?.includes('admin')) {
           roleRecipients.push('admin', 'super_admin');
+        }
+        if (recipients?.includes("all_admins")) {
+          const { data: adminProfiles, error: adminProfilesError } = await supabase
+            .from("profiles")
+            .select("id, email, user_roles!inner(role)")
+            .in("user_roles.role", ["admin", "super_admin"])
+            .eq("is_active", true);
+          if (adminProfilesError) {
+            console.error("[Automation] Error fetching all-admin recipients:", adminProfilesError);
+          }
+          if (adminProfiles) {
+            for (const profile of adminProfiles) {
+              if (profile.id && profile.email && !resolvedProfiles.some((entry) => entry.id === profile.id)) {
+                resolvedProfiles.push({ id: profile.id, email: profile.email });
+              }
+            }
+          }
         }
         if (recipients?.includes('all_sales_team')) {
           roleRecipients.push('sales_user', 'field_agent');
@@ -366,11 +382,10 @@ async function executeAction(
           }
         }
 
-        // Deduplicate by email
-        const seen = new Set<string>();
-        resolvedProfiles = resolvedProfiles.filter(p => {
-          if (seen.has(p.email)) return false;
-          seen.add(p.email);
+        const seenProfileIds = new Set<string>();
+        resolvedProfiles = resolvedProfiles.filter((profile) => {
+          if (!profile.id || seenProfileIds.has(profile.id)) return false;
+          seenProfileIds.add(profile.id);
           return true;
         });
 

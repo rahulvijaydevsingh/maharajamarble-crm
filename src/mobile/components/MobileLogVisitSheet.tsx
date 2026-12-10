@@ -1,0 +1,256 @@
+import React, { useEffect, useRef, useState } from "react";
+import { Camera, CheckCircle2, Loader2, MapPin, RefreshCw, X } from "lucide-react";
+import { useAuth } from "@/contexts/AuthContext";
+import { useToast } from "@/hooks/use-toast";
+import { resolveCanonicalActivityActorName } from "@/lib/activityAttribution";
+import {
+  captureVerifiedVisitLocation,
+  evaluateSiteVisitAudit,
+  fetchSameDayStaffLocationAnchor,
+  fillMissingEntityPlusCode,
+  validateLiveVisitPhotoRecency,
+  type SiteVisitLocationAudit,
+  type VisitLocationCaptureResult,
+} from "@/lib/visitAudit";
+import { compressAndWatermarkVisitPhoto } from "@/lib/visitWatermark";
+import { submitManualActivity } from "@/lib/manualActivityService";
+import { readExifGps, revokePreviewUrl } from "@/mobile/lib/photoPipeline";
+
+export interface MobileLogVisitSheetProps {
+  open: boolean;
+  entityType: "lead" | "professional";
+  entityId: string;
+  entityName: string;
+  existingPlusCode?: string | null;
+  onOpenChange: (open: boolean) => void;
+  onLogged?: () => void;
+}
+
+export function MobileLogVisitSheet({
+  open,
+  entityType,
+  entityId,
+  entityName,
+  existingPlusCode,
+  onOpenChange,
+  onLogged,
+}: MobileLogVisitSheetProps) {
+  const { user, profile } = useAuth();
+  const { toast } = useToast();
+  const [location, setLocation] = useState<VisitLocationCaptureResult | null>(null);
+  const [isCapturingGps, setIsCapturingGps] = useState(false);
+  const [watermarkedPhoto, setWatermarkedPhoto] = useState<File | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [exifGps, setExifGps] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [note, setNote] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const mountedPreviewUrl = useRef<string | null>(null);
+
+  const releasePreview = () => {
+    if (mountedPreviewUrl.current) revokePreviewUrl(mountedPreviewUrl.current);
+    mountedPreviewUrl.current = null;
+    setPhotoPreviewUrl(null);
+  };
+
+  const acquireGps = async () => {
+    setIsCapturingGps(true);
+    setLocation(null);
+    try {
+      const result = await captureVerifiedVisitLocation();
+      setLocation(result);
+    } finally {
+      setIsCapturingGps(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    setWatermarkedPhoto(null);
+    setExifGps(null);
+    setNote("");
+    setError(null);
+    releasePreview();
+    void acquireGps();
+    return () => releasePreview();
+  }, [open, entityId]);
+
+  const handlePhotoCapture = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const rawFile = event.target.files?.[0];
+    event.target.value = "";
+    if (!rawFile) return;
+    if (!location || !location.ok) {
+      setError("Lock GPS before capturing the visit photo.");
+      return;
+    }
+    setWatermarkedPhoto(null);
+    setExifGps(null);
+    releasePreview();
+    setError(null);
+    try {
+      const exif = await readExifGps(rawFile);
+      const recency = validateLiveVisitPhotoRecency(rawFile.lastModified, null);
+      if (!recency.valid) {
+        setWatermarkedPhoto(null);
+        releasePreview();
+        setError(recency.message || "The photo is too old.");
+        return;
+      }
+      setExifGps(exif ? { latitude: exif.latitude, longitude: exif.longitude } : null);
+      const actorName = await resolveCanonicalActivityActorName({
+        userId: user?.id,
+        userEmail: user?.email,
+        profileFullName: profile?.full_name,
+      });
+      if (!actorName || actorName === "System" || actorName === "Staff" || actorName === "Unknown") {
+        throw new Error("Your staff profile needs a valid full name before a visit can be logged.");
+      }
+      const capturedAt = new Date();
+      const watermarked = await compressAndWatermarkVisitPhoto(rawFile, {
+        plusCode: location.plusCode,
+        staffName: actorName,
+        capturedAt,
+        accuracyM: location.bestSample.accuracy,
+      });
+      releasePreview();
+      const previewUrl = URL.createObjectURL(watermarked);
+      mountedPreviewUrl.current = previewUrl;
+      setPhotoPreviewUrl(previewUrl);
+      setWatermarkedPhoto(watermarked);
+    } catch (photoError) {
+      setError(photoError instanceof Error ? photoError.message : "The visit photo could not be prepared.");
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (!location || !location.ok) {
+      setError("A verified live GPS fix is required before logging this visit.");
+      return;
+    }
+    if (!watermarkedPhoto) {
+      setError("Capture a fresh camera photo to continue.");
+      return;
+    }
+    if (!user?.id) {
+      setError("A signed-in staff account is required to log a site visit.");
+      return;
+    }
+    setIsSubmitting(true);
+    setError(null);
+    const capturedAt = new Date();
+    try {
+      const priorAnchor = await fetchSameDayStaffLocationAnchor(user.id);
+      const audit: SiteVisitLocationAudit = evaluateSiteVisitAudit({
+        sample1: location.sample1,
+        sample2: location.sample2,
+        exifGps,
+        savedPlusCode: existingPlusCode,
+        priorAnchor,
+        capturedAtIso: capturedAt.toISOString(),
+      });
+      const actorName = await resolveCanonicalActivityActorName({
+        userId: user.id,
+        userEmail: user.email,
+        profileFullName: profile?.full_name,
+      });
+      if (!actorName || actorName === "System" || actorName === "Staff" || actorName === "Unknown") {
+        throw new Error("Your staff profile needs a valid full name before a visit can be logged.");
+      }
+      const description = note.trim() || "Site visit logged at " + location.plusCode;
+      await submitManualActivity({
+        entityType,
+        entityId,
+        entityName,
+        activityType: "site_visit",
+        description,
+        activityTimestamp: capturedAt.toISOString(),
+        attachments: [watermarkedPhoto],
+        skipPreparation: true,
+        allowShortDescription: true,
+        userId: user.id,
+        userEmail: user.email ?? null,
+        profileFullName: profile?.full_name ?? null,
+        metadata: {
+          location_audit: audit,
+          entity_name: entityName,
+          visit_source: "mobile_log_visit",
+          plus_code: location.plusCode,
+        },
+      });
+
+      let siteSaved = false;
+      if ((!existingPlusCode || !existingPlusCode.trim()) && audit.audit_severity !== "red") {
+        const fill = await fillMissingEntityPlusCode(entityType, entityId, location.plusCode, actorName, audit.audit_severity);
+        siteSaved = fill.updated;
+      }
+
+      toast({
+        title: "Site visit logged",
+        description: siteSaved ? "Visit saved. Site Plus Code saved." : "Visit saved for " + entityName + ".",
+      });
+      onLogged?.();
+      releasePreview();
+      onOpenChange(false);
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "The site visit could not be saved.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  if (!open) return null;
+  const gpsOk = Boolean(location && location.ok);
+  const gpsFailure = location && !location.ok ? location : null;
+
+  return (
+    <div className="fixed inset-0 z-[85] flex items-end justify-center bg-black/60">
+      <section role="dialog" aria-modal="true" aria-labelledby="mobile-log-visit-title" className="w-full max-h-[96dvh] overflow-y-auto rounded-t-[20px] bg-white p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-4">
+        <header className="flex items-center justify-between gap-3">
+          <div>
+            <h2 id="mobile-log-visit-title" className="text-lg font-bold text-[#1A1A2E]">Log Visit</h2>
+            <p className="text-xs text-[#64748B]">{entityName}</p>
+          </div>
+          <button type="button" onClick={() => onOpenChange(false)} aria-label="Close log visit sheet" className="min-h-[44px] min-w-[44px] rounded-full bg-[#F3F4F5] flex items-center justify-center"><X className="h-5 w-5" /></button>
+        </header>
+
+        <div className={"rounded-[12px] border p-3 " + (gpsOk ? "border-emerald-200 bg-emerald-50" : gpsFailure ? "border-red-200 bg-red-50" : "border-amber-200 bg-amber-50")}>
+          <div className="flex items-center gap-2 text-sm font-bold text-[#1A1A2E]">
+            {isCapturingGps ? <Loader2 className="h-4 w-4 animate-spin" /> : gpsOk ? <CheckCircle2 className="h-4 w-4 text-emerald-700" /> : <MapPin className="h-4 w-4" />}
+            {isCapturingGps ? "Acquiring GPS lock…" : gpsOk ? "GPS Locked" : gpsFailure ? "GPS verification blocked" : "GPS not acquired"}
+          </div>
+          {gpsOk ? (
+            <p className="mt-1 text-xs text-emerald-800">{location.plusCode} (±{Math.round(location.bestSample.accuracy)}m){location.singleSample ? " · single sample" : " · two samples"}</p>
+          ) : gpsFailure ? (
+            <p className="mt-1 text-xs text-red-800">{gpsFailure.message}</p>
+          ) : null}
+          {!gpsOk ? (
+            <button type="button" onClick={() => void acquireGps()} disabled={isCapturingGps} className="mt-2 min-h-[44px] rounded-[10px] bg-[#1A1A2E] px-4 text-sm font-semibold text-white flex items-center gap-2 disabled:opacity-60">
+              <RefreshCw className="h-4 w-4" /> Retry GPS
+            </button>
+          ) : null}
+        </div>
+
+        <div className="space-y-2">
+          <label htmlFor="mobile-visit-camera" className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[12px] bg-[#1A1A2E] px-3 text-sm font-semibold text-white">
+            <Camera className="h-4 w-4 text-[#C9A84C]" />
+            Capture live camera photo
+          </label>
+          <input id="mobile-visit-camera" type="file" accept="image/*" capture="environment" onChange={(event) => void handlePhotoCapture(event)} disabled={!gpsOk} className="sr-only" />
+          {photoPreviewUrl ? <img src={photoPreviewUrl} alt="Watermarked live site visit proof" className="max-h-56 w-full rounded-[12px] bg-[#F3F4F5] object-contain" /> : <p className="text-xs text-[#64748B]">A fresh camera photo is required. Gallery photos older than 10 minutes are rejected.</p>}
+          {watermarkedPhoto ? <p className="text-[11px] font-semibold text-emerald-700">Verified visit photo ready · {(watermarkedPhoto.size / 1024).toFixed(0)} KB</p> : null}
+        </div>
+
+        <div className="space-y-2">
+          <label htmlFor="mobile-visit-note" className="block text-xs font-bold text-[#1A1A2E]">Optional visit notes</label>
+          <textarea id="mobile-visit-note" rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Add measurements, site status or client feedback…" className="w-full rounded-[12px] border border-[#CBD5E1] p-3 text-base" />
+        </div>
+
+        {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-xs font-semibold text-red-700">{error}</p> : null}
+        <button type="button" onClick={() => void handleSubmit()} disabled={!gpsOk || !watermarkedPhoto || isSubmitting} className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[12px] bg-[#C9A84C] text-base font-bold text-[#1A1A2E] disabled:opacity-50">
+          {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <MapPin className="h-4 w-4" />}
+          {isSubmitting ? "Saving verified visit…" : "Log Verified Site Visit"}
+        </button>
+      </section>
+    </div>
+  );
+}

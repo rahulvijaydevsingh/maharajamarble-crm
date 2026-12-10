@@ -1,0 +1,106 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  storageFrom: vi.fn(),
+  from: vi.fn(),
+  upload: vi.fn(),
+  remove: vi.fn(),
+  attachmentInsert: vi.fn(),
+  attachmentSingle: vi.fn(),
+  activityInsert: vi.fn(),
+  activitySingle: vi.fn(),
+  deleteEqId: vi.fn(),
+  deleteEqType: vi.fn(),
+}));
+
+vi.mock("@/integrations/supabase/client", () => ({
+  supabase: {
+    storage: { from: mocks.storageFrom },
+    from: mocks.from,
+  },
+}));
+vi.mock("@/lib/activityAttribution", () => ({
+  resolveCanonicalActivityActorName: vi.fn(async () => "Meera"),
+}));
+vi.mock("@/lib/attachmentPreparation", () => ({
+  isRejectedAttachment: (result: any) => result && result.ok === false,
+  normalizeCanonicalMimeType: (mime: string) => mime,
+  prepareAttachmentFile: vi.fn(async (file: File) => ({ ok: true, file, canonicalMime: file.type })),
+}));
+vi.mock("@/lib/staffActivityLogger", () => ({
+  logToStaffActivity: vi.fn(),
+}));
+
+import { submitManualActivity, validateManualActivityInput, buildManualActivityEntityColumns } from "@/lib/manualActivityService";
+import { logToStaffActivity } from "@/lib/staffActivityLogger";
+
+describe("manual activity service", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal("crypto", { randomUUID: vi.fn().mockReturnValue("fixed-uuid") });
+    mocks.storageFrom.mockReturnValue({ upload: mocks.upload, remove: mocks.remove });
+    mocks.upload.mockResolvedValue({ error: null });
+    mocks.remove.mockResolvedValue({ error: null });
+    mocks.attachmentSingle.mockResolvedValue({
+      data: { id: "attachment-1", file_path: "lead/L1/file.jpg", file_name: "photo.jpg", mime_type: "image/jpeg", file_size: 20 },
+      error: null,
+    });
+    mocks.activitySingle.mockResolvedValue({ data: { id: "activity-1" }, error: null });
+    mocks.deleteEqType.mockResolvedValue({ error: null });
+    mocks.deleteEqId.mockReturnValue({ eq: mocks.deleteEqType });
+    mocks.from.mockImplementation((table: string) => {
+      if (table === "entity_attachments") {
+        return {
+          insert: mocks.attachmentInsert,
+          delete: vi.fn(() => ({ eq: mocks.deleteEqId })),
+        };
+      }
+      return { insert: mocks.activityInsert };
+    });
+    mocks.attachmentInsert.mockReturnValue({ select: vi.fn(() => ({ single: mocks.attachmentSingle })) });
+    mocks.activityInsert.mockReturnValue({ select: vi.fn(() => ({ single: mocks.activitySingle })) });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("validates activity type, description, future time, file count and size", () => {
+    expect(validateManualActivityInput({ activityType: "", description: "long enough" }).valid).toBe(false);
+    expect(validateManualActivityInput({ activityType: "meeting", description: "short" }).valid).toBe(false);
+    expect(validateManualActivityInput({ activityType: "meeting", description: "long enough", activityTimestamp: new Date(10 * 60_000).toISOString(), nowMs: 0 }).valid).toBe(false);
+    expect(validateManualActivityInput({ activityType: "meeting", description: "long enough", attachments: Array.from({ length: 11 }, () => ({ name: "a", type: "image/jpeg", size: 10 })) }).valid).toBe(false);
+    expect(validateManualActivityInput({ activityType: "meeting", description: "long enough", attachments: [{ name: "a", type: "image/jpeg", size: 6 * 1024 * 1024 }] }).valid).toBe(false);
+    expect(validateManualActivityInput({ activityType: "site_visit", description: "x", allowShortDescription: true }).valid).toBe(true);
+  });
+
+  it("maps lead, customer and professional records to the correct activity columns", () => {
+    expect(buildManualActivityEntityColumns("lead", "L1")).toEqual({ lead_id: "L1", customer_id: null, related_entity_type: null, related_entity_id: null });
+    expect(buildManualActivityEntityColumns("customer", "C1")).toEqual({ lead_id: null, customer_id: "C1", related_entity_type: null, related_entity_id: null });
+    expect(buildManualActivityEntityColumns("professional", "P1")).toEqual({ lead_id: null, customer_id: null, related_entity_type: "professional", related_entity_id: "P1" });
+  });
+
+  it("rolls back uploaded objects and attachment rows when activity insert fails", async () => {
+    const file = new File(["photo"], "photo.jpg", { type: "image/jpeg" });
+    mocks.activitySingle.mockResolvedValue({ data: null, error: new Error("activity insert failed") });
+    await expect(submitManualActivity({
+      entityType: "lead", entityId: "L1", entityName: "Lead One", activityType: "meeting",
+      description: "Discussed kitchen counters", attachments: [file], userId: "user-1",
+      userEmail: "meera@example.com", profileFullName: "Meera",
+    })).rejects.toThrow("activity insert failed");
+    expect(mocks.remove).toHaveBeenCalled();
+    expect(mocks.deleteEqType).toHaveBeenCalledWith("source_type", "activity");
+    expect(logToStaffActivity).not.toHaveBeenCalled();
+  });
+
+  it("mirrors successful activity inserts to staff_activity_log", async () => {
+    const file = new File(["photo"], "photo.jpg", { type: "image/jpeg" });
+    await expect(submitManualActivity({
+      entityType: "lead", entityId: "L1", entityName: "Lead One", activityType: "meeting",
+      description: "Discussed kitchen counters", attachments: [file], userId: "user-1",
+      userEmail: "meera@example.com", profileFullName: "Meera",
+    })).resolves.toMatchObject({ id: "activity-1" });
+    expect(logToStaffActivity).toHaveBeenCalledWith("log_activity", "meera@example.com", "user-1", expect.any(String), "lead", "L1", expect.any(Object));
+  });
+});

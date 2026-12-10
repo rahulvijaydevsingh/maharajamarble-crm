@@ -76,7 +76,7 @@ export const AddAutomationRuleDialog = ({
     ...(defaultEntityType === "activity" ? [{
       id: crypto.randomUUID(),
       triggerType: "field_change" as TriggerType,
-      triggerConfig: { when: "field_matches", field: "audit_flagged", operator: "equals", value: true },
+      triggerConfig: { when: "field_matches", field: "audit_flagged", operator: "equals", value: "true" },
     }] : []),
   ]);
   const [conditionLogic, setConditionLogic] = useState<ConditionLogic>("and");
@@ -141,7 +141,7 @@ export const AddAutomationRuleDialog = ({
           {
             id: auditConditionId,
             triggerType: "field_change",
-            triggerConfig: { when: "field_matches", field: "audit_flagged", operator: "equals", value: true },
+            triggerConfig: { when: "field_matches", field: "audit_flagged", operator: "equals", value: "true" },
           },
         ]
       : [{ id: initialConditionId, triggerType: "field_change", triggerConfig: {} }]);
@@ -400,7 +400,7 @@ export const AddAutomationRuleDialog = ({
                         {
                           id: auditConditionId,
                           triggerType: "field_change",
-                          triggerConfig: { when: "field_matches", field: "audit_flagged", operator: "equals", value: true },
+                          triggerConfig: { when: "field_matches", field: "audit_flagged", operator: "equals", value: "true" },
                         },
                       ]
                     : [{ id: siteVisitConditionId, triggerType: "field_change", triggerConfig: {} }];

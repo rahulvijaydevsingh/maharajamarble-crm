@@ -59,6 +59,7 @@ import { useMobileControlPanel } from '@/mobile/lib/controlPanelContext';
 import { useActiveStaff, useActiveStaffOptions } from '@/hooks/useActiveStaff';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { useAuth } from '@/contexts/AuthContext';
+import { logToStaffActivity } from '@/lib/staffActivityLogger';
 import { useToast } from '@/hooks/use-toast';
 import { useLeadConversion } from '@/hooks/useLeadConversion';
 import {
@@ -494,7 +495,7 @@ export const MobileLeadForm: React.FC<{
   const { options: staffOptions } = useActiveStaffOptions();
   const { staffMembers } = useActiveStaff();
   const { hasPermission } = usePermissions();
-  const { profile } = useAuth();
+  const { user, profile } = useAuth();
   const { logActivity } = useLogActivity();
   const { isOnline, enqueue } = useWeakSignalOutbox();
   const { toast } = useToast();
@@ -1919,6 +1920,21 @@ export const MobileLeadForm: React.FC<{
           description: 'The lead was saved, but the activity entry could not be logged.',
           variant: 'destructive',
         });
+      }
+
+      if (mode === 'create' && user?.id) {
+        try {
+          await logToStaffActivity(
+            'create_lead',
+            user?.email || '',
+            user?.id || '',
+            'Created lead: ' + savedLead.name,
+            'leads',
+            savedLead.id,
+          );
+        } catch (staffLogError) {
+          console.warn('[mobile lead] The staff activity mirror failed.', staffLogError);
+        }
       }
 
       // The staged site photos are uploaded through the real attachment

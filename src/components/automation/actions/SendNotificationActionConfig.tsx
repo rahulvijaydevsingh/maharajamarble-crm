@@ -193,7 +193,6 @@ export const SendNotificationActionConfig = ({ entityType, config, onConfigChang
           Max 1000 characters. {entityType === "activity"
             ? "Site visit variables: {{user_name}}, {{entity_name}}, {{audit_severity}}, {{audit_reasons}}, {{distance_from_site_m}}, {{travel_speed_kmh}}, {{plus_code}}, {{title}}, {{description}}."
             : <>Supports variables like {"{{trigger.name}}"}, {"{{trigger.status}}"}, {"{{days_in_stage}}"}</>}
-          }
         </p>
       </div>
 
