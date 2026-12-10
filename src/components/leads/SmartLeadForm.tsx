@@ -89,12 +89,12 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
     },
   ]);
 
-  const primaryPhone10 = normalizePhone10(contacts[0]?.phone || "");
+  const primaryPhone10 = normalizePhone10(contacts[0]?.phone || "") || "";
   const primaryDesignation = contacts[0]?.designation || "owner";
 
   useEffect(() => {
     const requestId = ++dupCheckRequestIdRef.current;
-    if (primaryPhone10.length !== 10) {
+    if (!primaryPhone10 || primaryPhone10.length !== 10) {
       setRemoteDuplicateState("idle");
       setRemoteDuplicateMessage("");
       return;
