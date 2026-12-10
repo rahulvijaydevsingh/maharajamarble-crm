@@ -11,6 +11,15 @@ import {
   isDuplicateLeadDbError,
 } from "@/lib/leadDuplicateCheck";
 
+function duplicateLeadErrorMessage(error: any): string {
+  const message = typeof error?.message === "string" ? error.message : "";
+  const isDetailed = ["Assigned to:", "professional designations", "Duplicate active leads"]
+    .some((marker) => message.includes(marker));
+  return isDetailed
+    ? message
+    : "An active lead already uses this phone number. Verify the phone and designation, then retry.";
+}
+
 export interface Lead {
   id: string;
   created_at: string;
@@ -139,7 +148,7 @@ function useLeadsStore(): LeadsStore {
       toast({
         title: isDuplicateLeadDbError(error) ? "Duplicate lead blocked" : "Error adding lead",
         description: isDuplicateLeadDbError(error)
-          ? "An active lead already uses this phone number. Verify the phone and designation, then retry."
+          ? duplicateLeadErrorMessage(error)
           : error.message,
         variant: "destructive",
       });
@@ -232,7 +241,7 @@ function useLeadsStore(): LeadsStore {
       toast({
         title: isDuplicateLeadDbError(error) ? "Duplicate lead blocked" : "Error updating lead",
         description: isDuplicateLeadDbError(error)
-          ? "An active lead already uses this phone number. Verify the phone and designation, then retry."
+          ? duplicateLeadErrorMessage(error)
           : error.message,
         variant: "destructive",
       });

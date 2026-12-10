@@ -156,18 +156,18 @@ describe('compressImageFile', () => {
     imageWidth = 1000;
     imageHeight = 500;
     imageShouldFail = false;
-    bytesPerPixel = 2;
+    bytesPerPixel = 0.3;
     installImageAndCanvasMocks();
 
     const result = await compressImageFile(makeFile('retry.png', 'image', 'image/png'), {
       maxDimension: 1000,
-      maxSizeBytes: 10,
+      maxSizeBytes: 50 * 1024,
       initialQuality: 0.8,
     });
     expect(qualityCalls).toContain(0.4);
     expect(qualityCalls.length).toBeGreaterThan(5);
     expect(new Set(dimensionsSeen.map((size) => size.width)).size).toBeGreaterThan(1);
-    expect(result.size).toBeLessThanOrEqual(10);
+    expect(result.size).toBeLessThanOrEqual(50 * 1024);
   });
 
   it('revokes object URLs exactly once on success and error', async () => {

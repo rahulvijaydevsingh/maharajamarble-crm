@@ -6,6 +6,7 @@ import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import { useRemindersChannel, RemindersRealtimePayload } from '@/contexts/RemindersContext';
 import { realtimeRegistry } from "@/lib/realtimeRegistry";
 import { resolveReminderAttribution } from "@/lib/staffAttribution";
+import { resolveCanonicalActivityActorName } from "@/lib/activityAttribution";
 
 export interface Reminder {
   id: string;
@@ -250,6 +251,107 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
     }
   }, [applyAssigneeFilter, entityId, entityType, toast]);
 
+  const mirrorReminderActivity = async (
+    activityType: "reminder_created" | "reminder_dismissed" | "reminder_snoozed" | "reminder_deleted",
+    reminder: Reminder,
+  ) => {
+    try {
+      let entityFields: Record<string, string> | null = null;
+      if (reminder.entity_type === "lead") {
+        entityFields = { lead_id: reminder.entity_id };
+      } else if (reminder.entity_type === "customer") {
+        entityFields = { customer_id: reminder.entity_id };
+      } else if (reminder.entity_type === "professional") {
+        entityFields = { related_entity_type: "professional", related_entity_id: reminder.entity_id };
+      } else if (reminder.entity_type === "task") {
+        const { data: task } = await supabase
+          .from("tasks")
+          .select("lead_id, related_entity_type, related_entity_id")
+          .eq("id", reminder.entity_id)
+          .maybeSingle();
+        if (task?.lead_id) entityFields = { lead_id: task.lead_id };
+        else if (task?.related_entity_type === "customer" && task.related_entity_id) {
+          entityFields = { customer_id: task.related_entity_id };
+        } else if (task?.related_entity_type && task.related_entity_id) {
+          entityFields = {
+            related_entity_type: task.related_entity_type,
+            related_entity_id: task.related_entity_id,
+          };
+        }
+      } else if (reminder.entity_type === "quotation") {
+        const { data: quotation } = await supabase
+          .from("quotations")
+          .select("client_type, client_id")
+          .eq("id", reminder.entity_id)
+          .maybeSingle();
+        if (quotation?.client_type === "lead" && quotation.client_id) {
+          entityFields = { lead_id: quotation.client_id };
+        } else if (quotation?.client_type === "customer" && quotation.client_id) {
+          entityFields = { customer_id: quotation.client_id };
+        }
+      }
+      if (!entityFields) return;
+
+      const userName = await resolveCanonicalActivityActorName({
+        userId: user?.id,
+        userEmail: user?.email,
+        profileFullName: profile?.full_name,
+      });
+      const titles: Record<typeof activityType, string> = {
+        reminder_created: "Reminder Created",
+        reminder_dismissed: "Reminder Dismissed",
+        reminder_snoozed: "Reminder Snoozed",
+        reminder_deleted: "Reminder Deleted",
+      };
+      const { error } = await supabase.from("activity_log" as any).insert({
+        ...entityFields,
+        activity_type: activityType,
+        activity_category: "reminder",
+        title: titles[activityType],
+        description: reminder.title,
+        user_id: user?.id ?? null,
+        user_name: userName,
+        metadata: {
+          reminder_id: reminder.id,
+          reminder_entity_type: reminder.entity_type,
+          reminder_entity_id: reminder.entity_id,
+          reminder_datetime: reminder.reminder_datetime,
+          snooze_until: reminder.snooze_until ?? null,
+        },
+      });
+      if (error) throw error;
+    } catch (activityError) {
+      console.warn("[reminders] Activity timeline mirror failed.", activityError);
+    }
+  };
+
+  const mirrorReminderStaffActivity = async (
+    action: "snooze_reminder" | "delete_reminder",
+    reminder: Reminder,
+  ) => {
+    try {
+      if (user) {
+        const actionLabel = action === "snooze_reminder" ? "Snoozed" : "Deleted";
+        await logToStaffActivity(
+          action,
+          user.email || "",
+          user.id,
+          `${actionLabel} reminder: ${reminder.title}`,
+          reminder.entity_type,
+          reminder.entity_id,
+          {
+            reminder_id: reminder.id,
+            reminder_entity_type: reminder.entity_type,
+            reminder_entity_id: reminder.entity_id,
+            reminder_datetime: reminder.reminder_datetime,
+          },
+        );
+      }
+    } catch (staffLogError) {
+      console.warn("[reminders] Staff activity mirror failed.", staffLogError);
+    }
+  };
+
   const addReminder = async (reminder: ReminderInsert) => {
     let attributionBlocked = false;
     try {
@@ -297,6 +399,7 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
       }
 
       toast({ title: "Reminder created" });
+      void mirrorReminderActivity("reminder_created", newReminder);
       // Log to staff activity
       try {
         const session = await supabase.auth.getSession();
@@ -359,6 +462,7 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
       await updateReminder(id, { is_dismissed: true });
       setReminders((prev) => prev.filter((r) => r.id !== id));
       toast({ title: "Reminder dismissed" });
+      if (reminderToDismiss) void mirrorReminderActivity("reminder_dismissed", reminderToDismiss);
       // Log to staff activity
       try {
         const session = await supabase.auth.getSession();
@@ -374,10 +478,19 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
 
   const snoozeReminder = async (id: string, snoozeUntil: Date) => {
     try {
+      const reminderToSnooze = reminders.find((reminder) => reminder.id === id);
       await updateReminder(id, {
         is_snoozed: true,
         snooze_until: snoozeUntil.toISOString(),
       });
+      if (reminderToSnooze) {
+        void mirrorReminderActivity("reminder_snoozed", {
+          ...reminderToSnooze,
+          is_snoozed: true,
+          snooze_until: snoozeUntil.toISOString(),
+        });
+        void mirrorReminderStaffActivity("snooze_reminder", reminderToSnooze);
+      }
       toast({ title: "Reminder snoozed", description: `Until ${snoozeUntil.toLocaleString()}` });
     } catch (error) {
       // Error already handled in updateReminder
@@ -386,9 +499,14 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
 
   const deleteReminder = async (id: string) => {
     try {
+      const reminderToDelete = reminders.find((reminder) => reminder.id === id);
       const { error } = await supabase.from("reminders").delete().eq("id", id);
       if (error) throw error;
       setReminders((prev) => prev.filter((reminder) => reminder.id !== id));
+      if (reminderToDelete) {
+        void mirrorReminderActivity("reminder_deleted", reminderToDelete);
+        void mirrorReminderStaffActivity("delete_reminder", reminderToDelete);
+      }
       toast({ title: "Reminder deleted" });
     } catch (error: any) {
       toast({

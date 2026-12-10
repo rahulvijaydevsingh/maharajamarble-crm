@@ -97,7 +97,7 @@ export const TriggerConditionBlock = ({
           return `${triggerConfig.field}: ${triggerConfig.from_value || "any"} → ${triggerConfig.to_value || "..."}`;
         }
         if (triggerConfig.when === "record_created") {
-          return "Record created";
+          return entityType === "activity" ? "Site Visit Logged" : "Record created";
         }
         if (triggerConfig.when === "field_matches" && triggerConfig.field) {
           return `${triggerConfig.field} ${triggerConfig.operator || "equals"} ${triggerConfig.value || "..."}`;
@@ -239,7 +239,7 @@ export const TriggerConditionBlock = ({
                         <Select
                           value={condition.triggerConfig.field || ""}
                           onValueChange={(v) => onUpdate(condition.id, { 
-                            triggerConfig: { ...condition.triggerConfig, field: v, value: "", operator: condition.triggerConfig.when === "field_matches" ? "equals" : undefined } 
+                            triggerConfig: { ...condition.triggerConfig, field: v, value: "", operator: condition.triggerConfig.when === "field_matches" || condition.triggerConfig.when === "record_created" ? "equals" : undefined } 
                           })}
                         >
                           <SelectTrigger>
@@ -258,7 +258,7 @@ export const TriggerConditionBlock = ({
                         </Select>
                       </div>
 
-                      {condition.triggerConfig.when === "field_matches" && condition.triggerConfig.field && (
+                      {(condition.triggerConfig.when === "field_matches" || condition.triggerConfig.when === "record_created") && condition.triggerConfig.field && (
                         <div className="space-y-2">
                           <Label className="text-xs text-muted-foreground">Operator</Label>
                           <Select

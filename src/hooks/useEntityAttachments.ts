@@ -4,6 +4,8 @@ import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { isRejectedAttachment, prepareAttachmentFile } from "@/lib/attachmentPreparation";
 import { resolveSafeStaffName } from "@/lib/staffAttribution";
+import { resolveCanonicalActivityActorName } from "@/lib/activityAttribution";
+import { logToStaffActivity } from "@/lib/staffActivityLogger";
 
 export type AttachmentEntityType = "lead" | "customer" | "task" | "professional";
 
@@ -79,7 +81,7 @@ export function useEntityAttachments(
   options: { skipFetch?: boolean } = {}
 ) {
   const { toast } = useToast();
-  const { profile } = useAuth();
+  const { user, profile } = useAuth();
   const [rows, setRows] = useState<EntityAttachmentRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -151,8 +153,48 @@ export function useEntityAttachments(
     return rows.map((r) => ({ ...r }));
   }, [rows]);
 
+  const mirrorAttachmentActivity = async (
+    activityType: "attachment_uploaded" | "attachment_deleted",
+    actionType: "upload_attachment" | "delete_attachment",
+    attachment: { id?: string; file_name: string; file_path?: string | null },
+  ) => {
+    if (!entityId || entityType === "task") return;
+    try {
+      const userName = await resolveCanonicalActivityActorName({
+        userId: user?.id,
+        userEmail: user?.email,
+        profileFullName: profile?.full_name,
+      });
+      const entityFields = entityType === "lead"
+        ? { lead_id: entityId }
+        : entityType === "customer"
+          ? { customer_id: entityId }
+          : { related_entity_type: "professional", related_entity_id: entityId };
+      const description = `${activityType === "attachment_uploaded" ? "Uploaded" : "Deleted"} attachment: ${attachment.file_name}`;
+      const { error } = await supabase.from("activity_log" as any).insert({
+        ...entityFields,
+        activity_type: activityType,
+        activity_category: "attachment",
+        title: activityType === "attachment_uploaded" ? "Attachment Uploaded" : "Attachment Deleted",
+        description,
+        user_id: user?.id ?? null,
+        user_name: userName,
+        metadata: { attachment_id: attachment.id ?? null, file_name: attachment.file_name, file_path: attachment.file_path ?? null },
+      });
+      if (error) throw error;
+      if (user) {
+        await logToStaffActivity(actionType, user.email || "", user.id, description, entityType, entityId, {
+          attachment_id: attachment.id ?? null,
+          file_name: attachment.file_name,
+        });
+      }
+    } catch (activityError) {
+      console.warn("[attachments] Activity mirror failed.", activityError);
+    }
+  };
+
   const uploadFiles = useCallback(
-    async (files: File[]) => {
+    async (files: File[], uploadOptions: { logActivity?: boolean } = {}) => {
       if (!entityId) return;
       if (!files.length) return;
 
@@ -198,20 +240,31 @@ export function useEntityAttachments(
           });
           if (uploadError) throw uploadError;
 
-          const { error: insertError } = await supabase.from("entity_attachments").insert({
-            entity_type: entityType,
-            entity_id: entityId,
-            file_name: preparedFile.name,
-            file_path: filePath,
-            mime_type: prepared.canonicalMime,
-            file_size: preparedFile.size,
-            uploaded_by: uploadedBy,
-          });
+          const { data: insertedAttachment, error: insertError } = await supabase
+            .from("entity_attachments")
+            .insert({
+              entity_type: entityType,
+              entity_id: entityId,
+              file_name: preparedFile.name,
+              file_path: filePath,
+              mime_type: prepared.canonicalMime,
+              file_size: preparedFile.size,
+              uploaded_by: uploadedBy,
+            })
+            .select("id")
+            .single();
           if (insertError) {
             await supabase.storage.from(BUCKET).remove([filePath]);
             throw insertError;
           }
           uploaded += 1;
+          if (uploadOptions.logActivity !== false) {
+            void mirrorAttachmentActivity("attachment_uploaded", "upload_attachment", {
+              id: insertedAttachment?.id,
+              file_name: preparedFile.name,
+              file_path: filePath,
+            });
+          }
         }
 
         if (uploaded > 0) {
@@ -232,7 +285,7 @@ export function useEntityAttachments(
         setUploading(false);
       }
     },
-    [entityId, entityType, fetchAttachments, profile?.full_name, toast]
+    [entityId, entityType, fetchAttachments, profile?.full_name, toast, user]
   );
 
   const removeAttachment = useCallback(
@@ -256,6 +309,11 @@ export function useEntityAttachments(
         const { error } = await supabase.from("entity_attachments").delete().eq("id", attachmentId);
         if (error) throw error;
         setRows((prev) => prev.filter((r) => r.id !== attachmentId));
+        void mirrorAttachmentActivity("attachment_deleted", "delete_attachment", {
+          id: attachment.id,
+          file_name: attachment.file_name,
+          file_path: attachment.file_path,
+        });
         toast({ title: "Attachment deleted" });
         return true;
       } catch (e: any) {
@@ -264,7 +322,7 @@ export function useEntityAttachments(
         return false;
       }
     },
-    [rows, toast]
+    [rows, toast, user, profile?.full_name, entityId, entityType]
   );
 
   return {

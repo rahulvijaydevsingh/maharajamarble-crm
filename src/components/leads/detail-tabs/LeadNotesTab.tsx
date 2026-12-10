@@ -1,10 +1,15 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
-import { StickyNote, Plus, Edit, Trash2, Pin } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { StickyNote, Plus, Trash2, Pin } from 'lucide-react';
 import { Lead } from '@/hooks/useLeads';
 import { useAuth } from '@/contexts/AuthContext';
+import { useToast } from '@/hooks/use-toast';
+import { supabase } from '@/integrations/supabase/client';
+import { logToStaffActivity } from '@/lib/staffActivityLogger';
+import { resolveCanonicalActivityActorName, sortLeadActivityNotes } from '@/lib/activityAttribution';
 import { formatDistanceToNow } from 'date-fns';
 
 interface LeadNotesTabProps {
@@ -16,55 +21,181 @@ interface Note {
   content: string;
   createdBy: string;
   createdAt: string;
-  isPinned?: boolean;
+  metadata: Record<string, unknown>;
+  isInitial?: boolean;
 }
 
 export function LeadNotesTab({ lead }: LeadNotesTabProps) {
-  const { profile } = useAuth();
-  const [notes, setNotes] = useState<Note[]>(
-    lead.notes ? [{
-      id: '1',
-      content: lead.notes,
-      createdBy: lead.created_by,
-      createdAt: lead.created_at,
-      isPinned: false,
-    }] : []
-  );
+  const { user, profile } = useAuth();
+  const { toast } = useToast();
+  const [notes, setNotes] = useState<Note[]>([]);
   const [isAdding, setIsAdding] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [newNote, setNewNote] = useState('');
 
-  const handleAddNote = () => {
-    if (!newNote.trim()) return;
-    
-    const note: Note = {
-      id: `note-${Date.now()}`,
-      content: newNote,
-      createdBy: profile?.full_name || 'System',
-      createdAt: new Date().toISOString(),
-      isPinned: false,
+  const loadNotes = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('activity_log' as any)
+        .select('id, description, user_name, activity_timestamp, metadata')
+        .eq('lead_id', lead.id)
+        .eq('activity_type', 'custom_note')
+        .order('activity_timestamp', { ascending: false });
+      if (error) throw error;
+      const savedNotes: Note[] = (data || []).map((row: any) => ({
+        id: row.id,
+        content: row.description || '',
+        createdBy: row.user_name || 'Original staff member',
+        createdAt: row.activity_timestamp || new Date().toISOString(),
+        metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {},
+      }));
+      setNotes(savedNotes);
+    } catch (error) {
+      console.error('[lead notes] Failed to load persisted notes.', error);
+      toast({
+        title: 'Unable to load notes',
+        description: error instanceof Error ? error.message : 'Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [lead.id, toast]);
+
+  useEffect(() => {
+    void loadNotes();
+  }, [loadNotes]);
+
+  const handleAddNote = async () => {
+    const content = newNote.trim();
+    if (!content || isSaving) return;
+    setIsSaving(true);
+    try {
+      const userName = await resolveCanonicalActivityActorName({
+        userId: user?.id,
+        userEmail: user?.email,
+        profileFullName: profile?.full_name,
+      });
+      const { data, error } = await supabase
+        .from('activity_log' as any)
+        .insert({
+          lead_id: lead.id,
+          activity_type: 'custom_note',
+          activity_category: 'note',
+          title: 'Note Added',
+          description: content,
+          is_manual: true,
+          user_id: user?.id ?? null,
+          user_name: userName,
+          metadata: { pinned: false },
+        })
+        .select('id, description, user_name, activity_timestamp, metadata')
+        .single();
+      if (error) throw error;
+
+      const saved: Note = {
+        id: data.id,
+        content: data.description || content,
+        createdBy: data.user_name || userName,
+        createdAt: data.activity_timestamp || new Date().toISOString(),
+        metadata: data.metadata && typeof data.metadata === 'object' ? data.metadata : { pinned: false },
+      };
+      setNotes((previous) => sortLeadActivityNotes([saved, ...previous]));
+      setNewNote('');
+      setIsAdding(false);
+
+      try {
+        if (user) {
+          await logToStaffActivity('add_note', user.email || '', user.id, 'Added a lead note', 'lead', lead.id, {
+            activity_id: saved.id,
+          });
+        }
+      } catch (staffLogError) {
+        console.warn('[lead notes] Staff audit mirror failed.', staffLogError);
+      }
+    } catch (error) {
+      console.error('[lead notes] Failed to save note.', error);
+      toast({
+        title: 'Unable to save note',
+        description: error instanceof Error ? error.message : 'Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDeleteNote = async (note: Note) => {
+    if (note.isInitial) return;
+    try {
+      const { error } = await supabase
+        .from('activity_log' as any)
+        .delete()
+        .eq('id', note.id)
+        .eq('lead_id', lead.id)
+        .eq('activity_type', 'custom_note');
+      if (error) throw error;
+      setNotes((previous) => previous.filter((item) => item.id !== note.id));
+
+      try {
+        if (user) {
+          await logToStaffActivity('delete_note', user.email || '', user.id, 'Deleted a lead note', 'lead', lead.id, {
+            activity_id: note.id,
+          });
+        }
+      } catch (staffLogError) {
+        console.warn('[lead notes] Staff audit mirror failed.', staffLogError);
+      }
+    } catch (error) {
+      console.error('[lead notes] RLS or delete failure.', error);
+      toast({
+        title: 'Unable to delete note',
+        description: error instanceof Error ? error.message : 'You may not have permission to delete this note.',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const handleTogglePin = async (note: Note) => {
+    if (note.isInitial) return;
+    const currentPinned = note.metadata?.pinned === true;
+    const metadata = { ...note.metadata, pinned: !currentPinned };
+    try {
+      const { error } = await supabase
+        .from('activity_log' as any)
+        .update({ metadata })
+        .eq('id', note.id)
+        .eq('lead_id', lead.id)
+        .eq('activity_type', 'custom_note');
+      if (error) throw error;
+      setNotes((previous) => previous.map((item) => item.id === note.id ? { ...item, metadata } : item));
+    } catch (error) {
+      console.error('[lead notes] Failed to update note pin state.', error);
+      toast({
+        title: 'Unable to update note',
+        description: error instanceof Error ? error.message : 'Please try again.',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const initialNote = useMemo<Note | null>(() => {
+    const content = lead.notes?.trim();
+    if (!content) return null;
+    return {
+      id: 'legacy-initial-lead-note',
+      content,
+      createdBy: lead.created_by || 'Original lead record',
+      createdAt: lead.created_at,
+      metadata: { pinned: false },
+      isInitial: true,
     };
-    
-    setNotes([note, ...notes]);
-    setNewNote('');
-    setIsAdding(false);
-  };
+  }, [lead.notes, lead.created_by, lead.created_at]);
 
-  const handleDeleteNote = (id: string) => {
-    setNotes(notes.filter(n => n.id !== id));
-  };
-
-  const handleTogglePin = (id: string) => {
-    setNotes(notes.map(n => 
-      n.id === id ? { ...n, isPinned: !n.isPinned } : n
-    ));
-  };
-
-  // Sort notes - pinned first, then by date
-  const sortedNotes = [...notes].sort((a, b) => {
-    if (a.isPinned && !b.isPinned) return -1;
-    if (!a.isPinned && b.isPinned) return 1;
-    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-  });
+  const sortedNotes = sortLeadActivityNotes(notes);
+  const noteCards = initialNote ? [initialNote, ...sortedNotes] : sortedNotes;
 
   return (
     <div className="space-y-4">
@@ -78,7 +209,6 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         )}
       </div>
 
-      {/* Add Note Form */}
       {isAdding && (
         <div className="border rounded-lg p-4 space-y-3">
           <Textarea
@@ -88,21 +218,22 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
             rows={4}
           />
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => {
+            <Button variant="outline" disabled={isSaving} onClick={() => {
               setIsAdding(false);
               setNewNote('');
             }}>
               Cancel
             </Button>
-            <Button onClick={handleAddNote} disabled={!newNote.trim()}>
-              Save Note
+            <Button onClick={handleAddNote} disabled={!newNote.trim() || isSaving}>
+              {isSaving ? 'Saving…' : 'Save Note'}
             </Button>
           </div>
         </div>
       )}
 
-      {/* Notes List */}
-      {sortedNotes.length === 0 ? (
+      {loading ? (
+        <div className="text-center py-8 text-sm text-muted-foreground">Loading notes…</div>
+      ) : noteCards.length === 0 ? (
         <div className="text-center py-12 text-muted-foreground">
           <StickyNote className="h-12 w-12 mx-auto mb-4 opacity-50" />
           <p>No notes yet.</p>
@@ -110,55 +241,57 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         </div>
       ) : (
         <div className="space-y-3">
-          {sortedNotes.map((note) => (
-            <div
-              key={note.id}
-              className={`border rounded-lg p-4 ${note.isPinned ? 'bg-yellow-50 border-yellow-200' : ''}`}
-            >
-              <div className="flex items-start justify-between">
-                <div className="flex items-start gap-3">
-                  <Avatar className="h-8 w-8">
-                    <AvatarFallback className="text-xs">
-                      {note.createdBy.split(' ').map(n => n[0]).join('').slice(0, 2)}
-                    </AvatarFallback>
-                  </Avatar>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-medium text-sm">{note.createdBy}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {formatDistanceToNow(new Date(note.createdAt), { addSuffix: true })}
-                      </span>
-                      {note.isPinned && (
-                        <Pin className="h-3 w-3 text-yellow-600 fill-yellow-600" />
-                      )}
+          {noteCards.map((note) => {
+            const isPinned = note.metadata?.pinned === true;
+            const initials = note.createdBy.split(' ').map((part) => part[0]).join('').slice(0, 2);
+            return (
+              <div
+                key={note.id}
+                className={`border rounded-lg p-4 ${isPinned ? 'bg-yellow-50 border-yellow-200' : ''}`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <Avatar className="h-8 w-8 shrink-0">
+                      <AvatarFallback className="text-xs">{initials || 'ST'}</AvatarFallback>
+                    </Avatar>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium text-sm">{note.createdBy}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {formatDistanceToNow(new Date(note.createdAt), { addSuffix: true })}
+                        </span>
+                        {note.isInitial && <Badge variant="secondary">Initial Lead Note</Badge>}
+                        {isPinned && <Pin className="h-3 w-3 text-yellow-600 fill-yellow-600" />}
+                      </div>
+                      <p className="text-sm mt-1 whitespace-pre-wrap">{note.content}</p>
                     </div>
-                    <p className="text-sm mt-1 whitespace-pre-wrap">{note.content}</p>
                   </div>
-                </div>
-                <div className="flex items-center gap-1">
-                  <Button 
-                    variant="ghost" 
-                    size="icon" 
-                    className="h-8 w-8"
-                    onClick={() => handleTogglePin(note.id)}
-                  >
-                    <Pin className={`h-4 w-4 ${note.isPinned ? 'fill-current' : ''}`} />
-                  </Button>
-                  <Button variant="ghost" size="icon" className="h-8 w-8">
-                    <Edit className="h-4 w-4" />
-                  </Button>
-                  <Button 
-                    variant="ghost" 
-                    size="icon" 
-                    className="h-8 w-8 text-destructive"
-                    onClick={() => handleDeleteNote(note.id)}
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
+                  {!note.isInitial && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8"
+                        aria-label={isPinned ? 'Unpin note' : 'Pin note'}
+                        onClick={() => void handleTogglePin(note)}
+                      >
+                        <Pin className={`h-4 w-4 ${isPinned ? 'fill-current' : ''}`} />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-destructive"
+                        aria-label="Delete note"
+                        onClick={() => void handleDeleteNote(note)}
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  )}
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

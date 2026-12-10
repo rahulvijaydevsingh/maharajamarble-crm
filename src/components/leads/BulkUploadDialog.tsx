@@ -86,6 +86,7 @@ import {
 } from "@/lib/bulkUploadColumnDetector";
 import { normalizeDropdownValue, normalizeEmail, normalizeIdentityText, normalizePhone, normalizePriorityValue, toSnakeCase } from "@/lib/bulkUploadResolvers";
 import { resolveToFullName } from "@/lib/staffIdentity";
+import { normalizePhone10 } from "@/lib/phone";
 import { isProfessionalDesignation as isCanonicalProfessionalDesignation } from "@/lib/professionalResolver";
 import {
   checkActiveLeadPhoneDuplicate,
@@ -650,7 +651,7 @@ export function BulkUploadDialog({
         const duplicateInfo = leadOrCustomerMatch?.label ?? "";
         if (leadOrCustomerMatch) warnings.push(`Duplicate: ${leadOrCustomerMatch.label}`);
 
-        const phone10 = normalizePhone(phone);
+        const phone10 = normalizePhone10(phoneRaw) || "";
         const isProfessionalRow = isCanonicalProfessionalDesignation(designation);
         if (phone10.length === 10) {
           const duplicateOutcome = await checkActiveLeadPhoneDuplicate(phone10, designation);
@@ -898,7 +899,7 @@ export function BulkUploadDialog({
       try {
         const dueDate = lead.next_action_date || format(addDays(new Date(), 2), "yyyy-MM-dd");
         const dueTime = lead.next_action_time || "10:00";
-        const phone10 = normalizePhone(lead.phone);
+        const phone10 = normalizePhone10(lead.phone) || "";
         const isProfessionalRow = isCanonicalProfessionalDesignation(lead.designation);
         const batchConflict = phone10.length === 10 && (
           (isProfessionalRow && seenBatchOwnerPhones.has(phone10)) ||
@@ -909,15 +910,6 @@ export function BulkUploadDialog({
           if (!duplicateOutcome.ok || duplicateOutcome.result.blocked || batchConflict) {
             duplicateRowsSkipped += 1;
             errors += 1;
-            toast({
-              title: "Duplicate lead skipped",
-              description: !duplicateOutcome.ok
-                ? "The active-lead check could not be completed. This row was not imported."
-                : duplicateOutcome.result.blocked
-                  ? formatDuplicateLeadBlockMessage(duplicateOutcome.result)
-                  : "A conflicting owner/professional phone is already present in this import batch.",
-              variant: "destructive",
-            });
             continue;
           }
         }
@@ -953,11 +945,6 @@ export function BulkUploadDialog({
           if (isDuplicateLeadDbError(error)) {
             duplicateRowsSkipped += 1;
             errors += 1;
-            toast({
-              title: "Duplicate lead skipped",
-              description: "An active lead already uses this phone number. This row was skipped.",
-              variant: "destructive",
-            });
           } else {
             errors++;
             console.error("Insert error:", error);
@@ -1074,6 +1061,14 @@ export function BulkUploadDialog({
       }
 
       setImportProgress(Math.round(((i + 1) / validLeads.length) * 100));
+    }
+
+    if (duplicateRowsSkipped > 0) {
+      toast({
+        title: "Duplicate rows skipped",
+        description: `${duplicateRowsSkipped} duplicate active lead row(s) skipped`,
+        variant: "destructive",
+      });
     }
 
     const skipped = parsedLeads.filter(

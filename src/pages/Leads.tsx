@@ -145,6 +145,24 @@ const Leads = () => {
       if (newLead) {
         logStaffAction('create_lead', `Created lead: ${formData.fullName}`, 'leads', newLead.id);
 
+        // Desktop lead creation also appears on the entity activity timeline.
+        void (async () => {
+          try {
+            const { error: activityError } = await supabase.from("activity_log" as any).insert({
+              lead_id: newLead.id,
+              activity_type: "lead_created",
+              activity_category: "lifecycle",
+              title: "Lead Created",
+              description: `${newLead.name} was added as a lead.`,
+              user_id: user?.id ?? null,
+              user_name: staffFullName,
+            });
+            if (activityError) throw activityError;
+          } catch (activityError) {
+            console.warn("[leads] Lead-created activity mirror failed.", activityError);
+          }
+        })();
+
         const assignedStaff = staffMembers.find(m => m.id === formData.assignedTo);
         if (assignedStaff?.email && user?.id && formData.assignedTo !== user.id) {
           try {

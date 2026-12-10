@@ -30,6 +30,7 @@ import {
   ProfessionalRef,
 } from "@/types/lead";
 import { isProfessionalDesignation, mapDesignationToProfessionalType, normalizePhone } from "@/lib/professionalResolver";
+import { normalizePhone10 } from "@/lib/phone";
 import { buildReferralLinkInsert, getPreservedProfessionalIds } from "@/lib/professionalLeadAssociations";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { resolveToFullName } from "@/lib/staffIdentity";
@@ -66,6 +67,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
   const [remoteDuplicateMessage, setRemoteDuplicateMessage] = useState("");
   const [duplicateCheckRetry, setDuplicateCheckRetry] = useState(0);
   const dupCheckRequestIdRef = useRef(0);
+  const isSubmittingRef = useRef(false);
 
   // Derive initial priority mode from lead data
   const standardPriorities = [1, 3, 5];
@@ -122,7 +124,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
   })();
   const [contacts, setContacts] = useState<ContactPerson[]>(initialContacts);
 
-  const primaryPhone10 = normalizePhone(contacts[0]?.phone || "");
+  const primaryPhone10 = normalizePhone10(contacts[0]?.phone || "") || "";
   const primaryDesignation = contacts[0]?.designation || lead.designation || "owner";
 
   useEffect(() => {
@@ -279,6 +281,11 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
   // Submit handler
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
+
+    try {
 
     if (!validateForm()) {
       toast({
@@ -291,7 +298,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
 
     const primaryContact = contacts[0];
     const duplicateCheck = await checkActiveLeadPhoneDuplicate(
-      primaryContact?.phone || "",
+      normalizePhone10(primaryContact?.phone) || "",
       primaryContact?.designation || lead.designation || "owner",
       lead.id,
     );
@@ -316,9 +323,6 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
       setRemoteDuplicateMessage("");
     }
 
-    setIsSubmitting(true);
-
-    try {
       const assignedMember = staffMembers.find(m => m.id === assignedTo);
       const assignedToName = assignedMember?.name || "";
       if (!assignedToName) throw new Error("Choose an active staff member before saving.");
@@ -536,6 +540,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
         variant: "destructive",
       });
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -716,7 +721,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
             </Button>
             <Button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || remoteDuplicateState === "checking" || remoteDuplicateState === "blocked" || remoteDuplicateState === "error"}
               className="min-w-[120px]"
             >
               {isSubmitting ? (

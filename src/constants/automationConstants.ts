@@ -10,6 +10,7 @@ export const ENTITY_TYPES: { value: EntityType; label: string; icon: string }[] 
   { value: "quotations", label: "Quotations", icon: "FileText" },
   { value: "kit", label: "Keep in Touch", icon: "HeartHandshake" },
   { value: "staff_activity", label: "Staff Activity", icon: "Activity" },
+  { value: "activity", label: "Site Visit Activity", icon: "MapPin" },
   { value: "performance", label: "Performance", icon: "Gauge" },
 ];
 
@@ -150,6 +151,7 @@ export const RECIPIENT_OPTIONS = [
   { value: "trigger.created_by", label: "Created By (from trigger record)" },
   { value: "specific_user", label: "Specific User(s)" },
   { value: "all_managers", label: "All Managers" },
+  { value: "all_admins", label: "All Admins" },
   { value: "all_sales_team", label: "All Sales Team" },
   { value: "custom_email", label: "Custom Email Address(es)" },
 ];
@@ -453,6 +455,30 @@ export const ENTITY_FIELDS: Record<EntityType, EntityField[]> = {
     { name: "action_description", label: "Description", type: "text", editable: false },
     { name: "created_at", label: "Timestamp", type: "datetime", editable: false },
   ],
+  activity: [
+    { name: "activity_type", label: "Activity Type", type: "select", editable: false, options: [
+      { value: "site_visit", label: "Site Visit" },
+    ]},
+    { name: "activity_category", label: "Activity Category", type: "text", editable: false },
+    { name: "title", label: "Title", type: "text", editable: false },
+    { name: "description", label: "Description", type: "text", editable: false },
+    { name: "user_name", label: "Staff Full Name", type: "text", editable: false },
+    { name: "lead_id", label: "Lead ID", type: "text", editable: false },
+    { name: "customer_id", label: "Customer ID", type: "text", editable: false },
+    { name: "related_entity_type", label: "Related Entity Type", type: "text", editable: false },
+    { name: "related_entity_id", label: "Related Entity ID", type: "text", editable: false },
+    { name: "audit_flagged", label: "Audit Flagged", type: "boolean", editable: false },
+    { name: "audit_severity", label: "Audit Severity", type: "select", editable: false, options: [
+      { value: "red", label: "Red" },
+      { value: "amber", label: "Amber" },
+      { value: "clean", label: "Clean" },
+    ]},
+    { name: "audit_reasons", label: "Audit Reasons", type: "text", editable: false },
+    { name: "distance_from_site_m", label: "Distance From Site (m)", type: "number", editable: false },
+    { name: "travel_speed_kmh", label: "Travel Speed (km/h)", type: "number", editable: false },
+    { name: "plus_code", label: "Plus Code", type: "text", editable: false },
+    { name: "entity_name", label: "Entity Name", type: "text", editable: false },
+  ],
   performance: [
     { name: "activity_score", label: "Activity Score", type: "number", editable: false },
     { name: "total_calls", label: "Total Calls", type: "number", editable: false },
@@ -520,6 +546,13 @@ export const TEMPLATE_VARIABLES: TemplateVariable[] = [
   { name: "trigger.created_by", label: "Created By", category: "trigger" },
   { name: "trigger.title", label: "Title (Tasks)", category: "trigger", example: "Follow up call" },
   { name: "trigger.quotation_number", label: "Quotation Number", category: "trigger", example: "QUO-0001" },
+  { name: "user_name", label: "Staff Full Name", category: "trigger" },
+  { name: "entity_name", label: "Entity Name", category: "trigger" },
+  { name: "audit_severity", label: "Audit Severity", category: "trigger" },
+  { name: "audit_reasons", label: "Audit Reasons", category: "trigger" },
+  { name: "distance_from_site_m", label: "Distance From Site (m)", category: "trigger" },
+  { name: "travel_speed_kmh", label: "Travel Speed (km/h)", category: "trigger" },
+  { name: "plus_code", label: "Plus Code", category: "trigger" },
   
   // Related Variables
   { name: "trigger.assigned_to.name", label: "Assigned User Name", category: "related" },

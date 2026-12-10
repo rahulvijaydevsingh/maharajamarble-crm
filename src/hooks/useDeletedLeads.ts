@@ -1,6 +1,8 @@
 import { useState, useEffect } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
+import { resolveCanonicalActivityActorName } from "@/lib/activityAttribution";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import { fetchAllPages } from "@/lib/supabasePagination";
 
@@ -22,6 +24,25 @@ export function useDeletedLeads() {
   const [deletedLeads, setDeletedLeads] = useState<DeletedLead[]>([]);
   const [loading, setLoading] = useState(true);
   const { toast } = useToast();
+  const { user, profile } = useAuth();
+
+  const mirrorLeadLifecycleActivity = async (activityType: "lead_deleted" | "lead_restored", title: string, description: string, leadId: string) => {
+    try {
+      const userName = await resolveCanonicalActivityActorName({ userId: user?.id, userEmail: user?.email, profileFullName: profile?.full_name });
+      const { error } = await supabase.from("activity_log" as any).insert({
+        lead_id: leadId,
+        activity_type: activityType,
+        activity_category: "lifecycle",
+        title,
+        description,
+        user_id: user?.id ?? null,
+        user_name: userName,
+      });
+      if (error) throw error;
+    } catch (activityError) {
+      console.warn("[deleted leads] Activity timeline mirror failed.", activityError);
+    }
+  };
 
   const fetchDeletedLeads = async () => {
     try {
@@ -96,7 +117,12 @@ export function useDeletedLeads() {
           .in("status", ["Pending", "In Progress", "Overdue"]);
       }
 
-      // Log activity
+      void mirrorLeadLifecycleActivity(
+        "lead_deleted",
+        "Lead Deleted",
+        `Moved ${leadName} to the Recycle Bin.`,
+        leadId,
+      );
       try {
         const u = session.data.session?.user;
         if (u) {
@@ -156,7 +182,12 @@ export function useDeletedLeads() {
         .eq("lead_id", leadId)
         .not("suspended_at", "is", null);
 
-      // Log activity
+      void mirrorLeadLifecycleActivity(
+        "lead_restored",
+        "Lead Restored",
+        `Restored ${leadName} to ${restoreStatus}.`,
+        leadId,
+      );
       try {
         const session = await supabase.auth.getSession();
         const u = session.data.session?.user;

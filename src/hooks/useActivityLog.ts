@@ -5,6 +5,7 @@ import { useToast } from '@/hooks/use-toast';
 import { ActivityType, ActivityCategory } from '@/constants/activityLogConstants';
 import { Database, Json } from '@/integrations/supabase/types';
 import { realtimeRegistry } from '@/lib/realtimeRegistry';
+import { resolveCanonicalActivityActorName } from '@/lib/activityAttribution';
 
 export interface ActivityLogEntry {
   id: string;
@@ -76,7 +77,7 @@ export function useActivityLog(leadId?: string, customerId?: string, professiona
   const [loading, setLoading] = useState(true);
   const [hasMore, setHasMore] = useState(true);
   const [page, setPage] = useState(0);
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const { toast } = useToast();
   const PAGE_SIZE = 30;
 
@@ -133,7 +134,7 @@ export function useActivityLog(leadId?: string, customerId?: string, professiona
 
   const createActivity = useCallback(async (params: CreateActivityParams) => {
     try {
-      const userName = params.user_name?.trim() || user?.email?.split('@')[0] || 'System';
+      const userName = await resolveCanonicalActivityActorName({ userId: user?.id, userEmail: user?.email, profileFullName: profile?.full_name, explicitName: params.user_name });
       
       const { data, error } = await supabase
         .from('activity_log')
@@ -169,7 +170,7 @@ export function useActivityLog(leadId?: string, customerId?: string, professiona
       if (params.throwOnError ?? true) throw error;
       return null;
     }
-  }, [leadId, customerId, user]);
+  }, [leadId, customerId, user, profile]);
 
   const updateActivity = useCallback(async (id: string, updates: Partial<ActivityLogEntry>) => {
     try {
@@ -299,11 +300,11 @@ export function useActivityLog(leadId?: string, customerId?: string, professiona
 
 // Helper hook for logging activities from other modules
 export function useLogActivity() {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
 
   const logActivity = useCallback(async (params: CreateActivityParams) => {
     try {
-      const userName = params.user_name?.trim() || user?.email?.split('@')[0] || 'System';
+      const userName = await resolveCanonicalActivityActorName({ userId: user?.id, userEmail: user?.email, profileFullName: profile?.full_name, explicitName: params.user_name });
       
       const { error } = await supabase
         .from('activity_log')
@@ -330,7 +331,7 @@ export function useLogActivity() {
       console.error('Error logging activity:', error);
       if (params.throwOnError) throw error;
     }
-  }, [user]);
+  }, [user, profile]);
 
   return { logActivity };
 }

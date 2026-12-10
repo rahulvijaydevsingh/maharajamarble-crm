@@ -46,6 +46,7 @@ import { useLogActivity } from '@/hooks/useActivityLog';
 import { useMobileControlPanel } from '@/mobile/lib/controlPanelContext';
 import { useWeakSignalOutbox } from '@/mobile/outbox/WeakSignalOutboxContext';
 import { useToast } from '@/hooks/use-toast';
+import { logToStaffActivity } from '@/lib/staffActivityLogger';
 import { useCustomers } from '@/hooks/useCustomers';
 import { useLeads } from '@/hooks/useLeads';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -3031,6 +3032,31 @@ export const CallOutcomeSheet: React.FC<{
           related_entity_type: target.taskId && canEditTasks ? 'task' : target.entityType,
           related_entity_id: target.taskId && canEditTasks ? target.taskId : target.entityId,
         });
+        try {
+          if (user) {
+            const isCallEvent = !(target.taskId && canEditTasks);
+            await logToStaffActivity(
+              'log_call',
+              user.email || '',
+              user.id,
+              isCallEvent
+                ? `Call logged — ${outcomeLabel}`
+                : `Task outcome recorded — ${outcomeLabel}`,
+              target.taskId && canEditTasks ? 'task' : target.entityType,
+              target.taskId && canEditTasks ? target.taskId : target.entityId,
+              {
+                task_id: target.taskId ?? null,
+                lead_id: linkedLeadId ?? (target.entityType === 'lead' ? target.entityId : null),
+                related_entity_type: target.taskId && canEditTasks ? target.entityType : null,
+                related_entity_id: target.taskId && canEditTasks ? target.entityId : null,
+                outcome,
+                task_action: taskAction,
+              },
+            );
+          }
+        } catch (staffLogError) {
+          console.warn('[mobile call outcome] Staff activity mirror failed.', staffLogError);
+        }
         steps.add('log_activity');
       }
 

@@ -11,11 +11,12 @@ import { buildStaffGroups } from "@/lib/staffSelect";
 import { NOTIFICATION_PRIORITIES, RECIPIENT_OPTIONS } from "@/constants/automationConstants";
 
 interface SendNotificationActionConfigProps {
+  entityType?: string;
   config: Record<string, any>;
   onConfigChange: (updates: Record<string, any>) => void;
 }
 
-export const SendNotificationActionConfig = ({ config, onConfigChange }: SendNotificationActionConfigProps) => {
+export const SendNotificationActionConfig = ({ entityType, config, onConfigChange }: SendNotificationActionConfigProps) => {
   const { staffMembers } = useActiveStaff();
   const staffGroups = buildStaffGroups(staffMembers);
 
@@ -189,7 +190,10 @@ export const SendNotificationActionConfig = ({ config, onConfigChange }: SendNot
           maxLength={1000}
         />
         <p className="text-xs text-muted-foreground">
-          Max 1000 characters. Supports variables like {"{{trigger.name}}"}, {"{{trigger.status}}"}, {"{{days_in_stage}}"}
+          Max 1000 characters. {entityType === "activity"
+            ? "Site visit variables: {{user_name}}, {{entity_name}}, {{audit_severity}}, {{audit_reasons}}, {{distance_from_site_m}}, {{travel_speed_kmh}}, {{plus_code}}, {{title}}, {{description}}."
+            : <>Supports variables like {"{{trigger.name}}"}, {"{{trigger.status}}"}, {"{{days_in_stage}}"}</>}
+          }
         </p>
       </div>
 

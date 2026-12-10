@@ -1311,6 +1311,29 @@ function useTasksStore() {
         ));
       }
 
+      try {
+        if (user) {
+          await logToStaffActivity(
+            "snooze_task",
+            user.email || "",
+            user.id,
+            `Snoozed task: ${task.title}`,
+            "task",
+            id,
+            {
+              task_id: id,
+              lead_id: task.lead_id ?? null,
+              related_entity_type: task.related_entity_type ?? null,
+              related_entity_id: task.related_entity_id ?? null,
+              snoozed_until: snoozedUntil.toISOString(),
+              hours_added: hoursToAdd,
+            },
+          );
+        }
+      } catch (staffLogError) {
+        console.warn("[useTasks] Staff snooze audit mirror failed.", staffLogError);
+      }
+
       if (task.lead_id) void syncLeadFollowUpDates(task.lead_id);
       if (task.related_entity_type === "lead" && task.related_entity_id && task.related_entity_id !== task.lead_id) {
         void syncLeadFollowUpDates(task.related_entity_id);

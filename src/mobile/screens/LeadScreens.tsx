@@ -643,6 +643,7 @@ export const MobileLeadForm: React.FC<{
   const [retryingEffects, setRetryingEffects] = useState(false);
   const [savedPostLead, setSavedPostLead] = useState<Lead | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const savingRef = useRef(false);
 
   /** Object URLs created for the staged previews — every one is revoked again. */
   const objectUrlsRef = useRef<string[]>([]);
@@ -1713,6 +1714,10 @@ export const MobileLeadForm: React.FC<{
    * authoritative RPC gate and database uniqueness trigger still apply.
    */
   const runSave = async (forceSave: boolean) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setIsSaving(true);
+    try {
     forceSaveRef.current = forceSave;
     const formInput = buildFormInput(forceSave);
 
@@ -1732,7 +1737,7 @@ export const MobileLeadForm: React.FC<{
     // Recheck at submit time; this is authoritative even when local RLS data
     // cannot see another staff member's lead. Save Anyway never bypasses this gate.
     const liveDuplicateCheck = await checkActiveLeadPhoneDuplicate(
-      formInput.phone,
+      normalizePhone10(formInput.phone) || "",
       formInput.designation,
       editingLead?.id ?? null,
     );
@@ -1777,8 +1782,6 @@ export const MobileLeadForm: React.FC<{
       }
     }
 
-    setIsSaving(true);
-    try {
       const payload = toLeadInsert(formInput, attributionName, actorName);
 
       // On Edit only the **changed** fields are written: `created_by` is never
@@ -1954,6 +1957,7 @@ export const MobileLeadForm: React.FC<{
         variant: 'destructive',
       });
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
       forceSaveRef.current = false;
     }
@@ -2802,7 +2806,7 @@ export const MobileLeadForm: React.FC<{
         <button
           type="button"
           onClick={() => void runSave(forceSaveRef.current)}
-          disabled={isSaving || !canWriteThisLead}
+          disabled={isSaving || !canWriteThisLead || remoteDuplicateState === 'checking' || remoteDuplicateState === 'blocked' || remoteDuplicateState === 'error'}
           className="min-h-[48px] rounded-[12px] bg-[#C9A84C] text-[#1A1A2E] font-semibold text-base shadow-[0_10px_20px_-3px_rgba(201,168,76,0.35)] disabled:opacity-60 flex items-center justify-center gap-2"
         >
           {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}

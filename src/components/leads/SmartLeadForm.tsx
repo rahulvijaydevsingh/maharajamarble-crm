@@ -58,6 +58,7 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   const [remoteDuplicateMessage, setRemoteDuplicateMessage] = useState("");
   const [duplicateCheckRetry, setDuplicateCheckRetry] = useState(0);
   const dupCheckRequestIdRef = useRef(0);
+  const isSubmittingRef = useRef(false);
 
   const professionalTypeValues = useMemo(() => {
     const values = getFieldOptions("professionals", "professional_type").map(o => o.value);
@@ -300,6 +301,11 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   // Submit handler
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
+
+    try {
 
     if (hasDuplicateBlocking) {
       toast({
@@ -341,9 +347,6 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
       setRemoteDuplicateMessage("");
     }
 
-    setIsSubmitting(true);
-
-    try {
       await new Promise(resolve => setTimeout(resolve, 1000));
 
       const generatedTask = generateTask();
@@ -375,6 +378,7 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
         });
       }
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };

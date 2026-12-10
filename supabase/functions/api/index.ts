@@ -153,6 +153,9 @@ async function handleLeads(supabase: any, method: string, pathParts: string[], u
 
   if (method === "PUT" && id) {
     const { data, error } = await supabase.from("leads").update(body).eq("id", id).select().single();
+    if (error?.code === "23505") {
+      return { success: false, error: "An active lead already exists with this phone number.", code: "DUPLICATE_ACTIVE_LEAD_PHONE" };
+    }
     if (error) return { success: false, error: error.message, code: "DB_ERROR" };
     return { success: true, data };
   }
@@ -167,6 +170,9 @@ async function handleLeads(supabase: any, method: string, pathParts: string[], u
   if (method === "PATCH" && id && pathParts[4] === "status") {
     if (!body?.status) return { success: false, error: "status required", code: "VALIDATION" };
     const { data, error } = await supabase.from("leads").update({ status: body.status }).eq("id", id).select().single();
+    if (error?.code === "23505") {
+      return { success: false, error: "An active lead already exists with this phone number.", code: "DUPLICATE_ACTIVE_LEAD_PHONE" };
+    }
     if (error) return { success: false, error: error.message, code: "DB_ERROR" };
     return { success: true, data };
   }
