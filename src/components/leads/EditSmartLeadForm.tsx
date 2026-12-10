@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
@@ -30,11 +30,18 @@ import {
   ProfessionalRef,
 } from "@/types/lead";
 import { isProfessionalDesignation, mapDesignationToProfessionalType, normalizePhone } from "@/lib/professionalResolver";
+import { normalizePhone10 } from "@/lib/phone";
 import { buildReferralLinkInsert, getPreservedProfessionalIds } from "@/lib/professionalLeadAssociations";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { resolveToFullName } from "@/lib/staffIdentity";
 import { useAuth } from "@/contexts/AuthContext";
 import { Lead } from "@/hooks/useLeads";
+import {
+  checkActiveLeadPhoneDuplicate,
+  formatDuplicateLeadBlockMessage,
+  formatDuplicateLeadInfoMessage,
+  isDuplicateLeadDbError,
+} from "@/lib/leadDuplicateCheck";
 
 // Priority levels for manual override
 const PRIORITY_LEVELS = [
@@ -56,6 +63,11 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
   const { staffMembers } = useActiveStaff();
   const { profile } = useAuth();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [remoteDuplicateState, setRemoteDuplicateState] = useState<"idle" | "checking" | "blocked" | "allowed_pro" | "error">("idle");
+  const [remoteDuplicateMessage, setRemoteDuplicateMessage] = useState("");
+  const [duplicateCheckRetry, setDuplicateCheckRetry] = useState(0);
+  const dupCheckRequestIdRef = useRef(0);
+  const isSubmittingRef = useRef(false);
 
   // Derive initial priority mode from lead data
   const standardPriorities = [1, 3, 5];
@@ -111,6 +123,40 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
     return [primary, ...extras];
   })();
   const [contacts, setContacts] = useState<ContactPerson[]>(initialContacts);
+
+  const primaryPhone10 = normalizePhone10(contacts[0]?.phone || "") || "";
+  const primaryDesignation = contacts[0]?.designation || lead.designation || "owner";
+
+  useEffect(() => {
+    const requestId = ++dupCheckRequestIdRef.current;
+    if (primaryPhone10.length !== 10) {
+      setRemoteDuplicateState("idle");
+      setRemoteDuplicateMessage("");
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      setRemoteDuplicateState("checking");
+      const outcome = await checkActiveLeadPhoneDuplicate(primaryPhone10, primaryDesignation, lead.id);
+      if (requestId !== dupCheckRequestIdRef.current) return;
+      if (outcome.ok === false) {
+        setRemoteDuplicateState("error");
+        setRemoteDuplicateMessage(outcome.error);
+      } else if (outcome.result.blocked) {
+        setRemoteDuplicateState("blocked");
+        setRemoteDuplicateMessage(formatDuplicateLeadBlockMessage(outcome.result));
+      } else if (outcome.result.reason === "professional_multi_site_allowed") {
+        setRemoteDuplicateState("allowed_pro");
+        setRemoteDuplicateMessage(formatDuplicateLeadInfoMessage(outcome.result));
+      } else {
+        setRemoteDuplicateState("idle");
+        setRemoteDuplicateMessage("");
+      }
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      if (dupCheckRequestIdRef.current === requestId) dupCheckRequestIdRef.current += 1;
+    };
+  }, [primaryPhone10, primaryDesignation, lead.id, duplicateCheckRetry]);
 
   // Group 2: Site Details
   const [siteLocation, setSiteLocation] = useState(lead.site_location || lead.address || "");
@@ -235,6 +281,11 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
   // Submit handler
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
+
+    try {
 
     if (!validateForm()) {
       toast({
@@ -245,15 +296,40 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
       return;
     }
 
-    setIsSubmitting(true);
+    const primaryContact = contacts[0];
+    const duplicateCheck = await checkActiveLeadPhoneDuplicate(
+      normalizePhone10(primaryContact?.phone) || "",
+      primaryContact?.designation || lead.designation || "owner",
+      lead.id,
+    );
+    if (duplicateCheck.ok === false) {
+      setRemoteDuplicateState("error");
+      setRemoteDuplicateMessage(duplicateCheck.error);
+      toast({ title: "Duplicate check unavailable", description: "Retry the phone verification before saving.", variant: "destructive" });
+      return;
+    }
+    if (duplicateCheck.result.blocked) {
+      const message = formatDuplicateLeadBlockMessage(duplicateCheck.result);
+      setRemoteDuplicateState("blocked");
+      setRemoteDuplicateMessage(message);
+      toast({ title: "Duplicate lead blocked", description: message, variant: "destructive" });
+      return;
+    }
+    if (duplicateCheck.result.reason === "professional_multi_site_allowed") {
+      setRemoteDuplicateState("allowed_pro");
+      setRemoteDuplicateMessage(formatDuplicateLeadInfoMessage(duplicateCheck.result));
+    } else {
+      setRemoteDuplicateState("idle");
+      setRemoteDuplicateMessage("");
+    }
 
-    try {
-      const primaryContact = contacts[0];
       const assignedMember = staffMembers.find(m => m.id === assignedTo);
-      const assignedToName = assignedMember?.name || assignedTo;
+      const assignedToName = assignedMember?.name || "";
+      if (!assignedToName) throw new Error("Choose an active staff member before saving.");
       // W8 (NEW-15): INVARIANT-04 — created_by stores the signed-in staff's
       // full_name (or the "Staff" sentinel); never the user's email address.
-      const staffFullName = resolveToFullName(profile?.full_name, staffMembers, "Staff");
+      const staffFullName = resolveToFullName(profile?.full_name, staffMembers, "");
+      if (!staffFullName) throw new Error("Your staff profile needs a valid full name before saving.");
 
       // Calculate priority
       const finalPriority = useManualPriority 
@@ -455,12 +531,18 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
       });
     } catch (error) {
       console.error("Failed to update lead and professional links:", error);
-      toast({
-        title: "Error updating lead",
-        description: error instanceof Error ? error.message : "Failed to update lead. Please try again.",
-        variant: "destructive",
-      });
+      const duplicateError = isDuplicateLeadDbError(error);
+      // useLeads.updateLead already owns the duplicate toast. A second one
+      // here would stack two error messages on top of each other.
+      if (!duplicateError) {
+        toast({
+          title: "Error updating lead",
+          description: error instanceof Error ? error.message : "Failed to update lead. Please try again.",
+          variant: "destructive",
+        });
+      }
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -491,6 +573,15 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
               validationErrors={validationErrors}
               duplicateResults={{}}
             />
+            {remoteDuplicateState === "checking" && <p className="text-xs text-muted-foreground">Checking active leads…</p>}
+            {remoteDuplicateState === "blocked" && <p role="alert" className="rounded-md border border-red-200 bg-red-50 p-2 text-xs font-semibold text-red-700">{remoteDuplicateMessage}</p>}
+            {remoteDuplicateState === "allowed_pro" && <p className="rounded-md border border-blue-200 bg-blue-50 p-2 text-xs font-semibold text-blue-700">{remoteDuplicateMessage}</p>}
+            {remoteDuplicateState === "error" && (
+              <div role="alert" className="rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-700">
+                <p>{remoteDuplicateMessage || "Duplicate verification failed. Saving is blocked."}</p>
+                <Button type="button" size="sm" variant="outline" onClick={() => setDuplicateCheckRetry((value) => value + 1)}>Retry duplicate check</Button>
+              </div>
+            )}
 
             <Separator />
 
@@ -632,7 +723,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
             </Button>
             <Button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || remoteDuplicateState === "checking" || remoteDuplicateState === "blocked" || remoteDuplicateState === "error"}
               className="min-w-[120px]"
             >
               {isSubmitting ? (

@@ -11,6 +11,9 @@ import {
   isForceSavedMutation,
   markNeedsReview,
   mergeOutboxQueues,
+  OUTBOX_DUPLICATE_CONFLICT_MESSAGE,
+  OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE,
+  parkTerminalOutboxFailure,
   nextBackoffMs,
   partitionOutbox,
   readMutationPhone,
@@ -58,6 +61,41 @@ describe('outbox capacity and FIFO order', () => {
       queue = appendToOutboxCapped(queue, mutation(index));
     }
     expect(queue.map((item) => item.id)).toEqual(['m-0', 'm-1', 'm-2']);
+  });
+});
+
+describe('terminal outbox failures', () => {
+  it('parks a duplicate blocked by the database instead of retrying forever', () => {
+    const parked = parkTerminalOutboxFailure(mutation(1), {
+      code: '23505',
+      message: 'duplicate key value violates unique constraint',
+    });
+    expect(parked).not.toBeNull();
+    expect(parked?.status).toBe('needs_review');
+    expect(parked?.conflictReason).toBe('duplicate_db');
+    expect(parked?.conflictMessage).toBe(OUTBOX_DUPLICATE_CONFLICT_MESSAGE);
+    expect(parked?.nextAttemptAt).toBeNull();
+  });
+
+  it('parks a mutation that can never be attributed to a staff member', () => {
+    const parked = parkTerminalOutboxFailure(
+      mutation(2),
+      new Error('Your staff profile needs a valid full name before this activity can be saved.'),
+    );
+    expect(parked?.status).toBe('needs_review');
+    expect(parked?.conflictReason).toBe('staff_profile');
+    expect(parked?.conflictMessage).toBe(OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE);
+  });
+
+  it('keeps a transient failure retryable', () => {
+    expect(parkTerminalOutboxFailure(mutation(3), new Error('network request failed'))).toBeNull();
+  });
+
+  it('keeps the conflict reason on a mutation marked for review', () => {
+    const marked = markNeedsReview(mutation(4), 'blocked by the database', 'duplicate_db');
+    expect(marked.status).toBe('needs_review');
+    expect(marked.conflictReason).toBe('duplicate_db');
+    expect(marked.nextAttemptAt).toBeNull();
   });
 });
 

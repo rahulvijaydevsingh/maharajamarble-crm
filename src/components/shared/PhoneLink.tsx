@@ -1,6 +1,8 @@
 import React, { useRef } from 'react';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
+import { resolveCanonicalActivityActorName } from '@/lib/activityAttribution';
+import { logToStaffActivity } from '@/lib/staffActivityLogger';
 
 function toTelHref(phone: string): string | null {
   const trimmed = phone.trim();
@@ -58,12 +60,17 @@ export function PhoneLink({
 
       Promise.resolve()
         .then(() => import('@/integrations/supabase/client'))
-        .then(({ supabase }) =>
-          supabase.from('activity_log').insert({
+        .then(async ({ supabase }) => {
+          const userName = await resolveCanonicalActivityActorName({
+            userId: user?.id,
+            userEmail: user?.email,
+            profileFullName: profile?.full_name,
+          });
+          const { error } = await supabase.from('activity_log').insert({
             lead_id: log?.leadId ?? null,
             customer_id: log?.customerId ?? null,
             user_id: user?.id ?? null,
-            user_name: profile?.full_name ?? user?.email?.split('@')[0] ?? 'System',
+            user_name: userName,
             activity_type: 'phone_call',
             activity_category: 'communication',
             title: 'Phone Call Initiated',
@@ -71,8 +78,17 @@ export function PhoneLink({
             metadata: { phone, source: 'ui_click' },
             related_entity_type: log?.relatedEntityType ?? null,
             related_entity_id: log?.relatedEntityId ?? null,
-          })
-        )
+          });
+          if (error) throw error;
+          if (user) {
+            const entityType = log?.relatedEntityType || (log?.leadId ? 'lead' : log?.customerId ? 'customer' : undefined);
+            const entityId = log?.relatedEntityId || log?.leadId || log?.customerId;
+            await logToStaffActivity('log_call', user.email || '', user.id, `Called ${phone}`, entityType, entityId, {
+              phone,
+              source: 'ui_click',
+            });
+          }
+        })
         .catch(() => {
           // Logging failure must never surface to UI
         })

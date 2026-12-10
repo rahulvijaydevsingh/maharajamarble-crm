@@ -1,6 +1,6 @@
 // Automation System Types (core primitives)
 
-export type EntityType = "leads" | "tasks" | "customers" | "professionals" | "quotations" | "kit" | "staff_activity" | "performance";
+export type EntityType = "leads" | "tasks" | "customers" | "professionals" | "quotations" | "kit" | "staff_activity" | "performance" | "activity";
 
 export type TriggerType = "field_change" | "time_based" | "count_based" | "saved_filter" | "performance";
 

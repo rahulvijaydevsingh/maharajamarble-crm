@@ -111,6 +111,162 @@ export function extractGPSFromExif(file: File): Promise<{ latitude: number; long
   });
 }
 
+
+/**
+ * Parses an EXIF `DateTimeOriginal` value ("YYYY:MM:DD HH:MM:SS").
+ *
+ * The EXIF timestamp is written in DEVICE LOCAL time and carries no timezone,
+ * so it is read as local time. A camera in Asia/Kolkata must not be shifted
+ * by five and a half hours — that would move a fresh capture hours into the
+ * past or into the future.
+ *
+ * Returns `null` when the value is absent or unparseable.
+ */
+export function parseExifDateTimeOriginal(value: string): number | null {
+  const match = /^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/.exec(String(value ?? "").trim());
+  if (!match) return null;
+  const timestamp = new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+    Number(match[6]),
+  ).getTime();
+  if (!Number.isFinite(timestamp)) return null;
+  // Reject an impossible calendar date that JavaScript silently rolled over.
+  const date = new Date(timestamp);
+  if (date.getFullYear() !== Number(match[1]) || date.getMonth() !== Number(match[2]) - 1 || date.getDate() !== Number(match[3])) {
+    return null;
+  }
+  return timestamp;
+}
+
+/** EXIF tag ids carrying the capture timestamp. */
+const EXIF_TAG_DATETIME = 0x0132;
+const EXIF_TAG_DATETIME_ORIGINAL = 0x9003;
+const EXIF_TAG_DATETIME_DIGITIZED = 0x9004;
+/** The Exif SubIFD pointer of IFD0. */
+const EXIF_TAG_EXIF_IFD = 0x8769;
+
+/**
+ * Reads the capture timestamp of a photo out of its EXIF block.
+ *
+ * Returns the epoch milliseconds of the DEVICE LOCAL capture time, or
+ * `null` when the file has no EXIF timestamp (a PNG, a PDF or a JPEG
+ * without EXIF). The value is only a hint: the caller still has to decide
+ * whether the photo is fresh enough.
+ */
+export function extractExifCapturedAt(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+
+    reader.onload = (e) => {
+      try {
+        const view = new DataView(e.target?.result as ArrayBuffer);
+        resolve(readExifCapturedAt(view));
+      } catch {
+        resolve(null);
+      }
+    };
+
+    reader.onerror = () => resolve(null);
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+/** Walks the JPEG segments and reads the EXIF capture timestamp. */
+function readExifCapturedAt(view: DataView): number | null {
+  if (view.byteLength < 4 || view.getUint16(0, false) !== 0xFFD8) return null;
+  const length = view.byteLength;
+  let offset = 2;
+
+  while (offset + 4 <= length) {
+    if (view.getUint16(offset, false) === 0xFFE1) {
+      return readExifCapturedAtFromSegment(view, offset + 4, view.getUint16(offset + 2, false));
+    }
+    const segmentLength = view.getUint16(offset + 2, false);
+    if (segmentLength < 2) return null;
+    offset += 2 + segmentLength;
+  }
+  return null;
+}
+
+/** Reads the timestamp out of the Exif APP1 segment. */
+function readExifCapturedAtFromSegment(view: DataView, start: number, _length: number): number | null {
+  if (start + 6 > view.byteLength) return null;
+  const exifMarker = String.fromCharCode(
+    view.getUint8(start),
+    view.getUint8(start + 1),
+    view.getUint8(start + 2),
+    view.getUint8(start + 3),
+  );
+  if (exifMarker !== "Exif") return null;
+
+  const tiffStart = start + 6;
+  if (tiffStart + 8 > view.byteLength) return null;
+  const littleEndian = view.getUint16(tiffStart, false) === 0x4949;
+  const ifd0Start = tiffStart + view.getUint32(tiffStart + 4, littleEndian);
+
+  // DateTime (0x0132) lives in IFD0, DateTimeOriginal (0x9003) in the Exif
+  // SubIFD. Both are accepted, Original first because it is the capture time.
+  const subIfdStart = findExifSubIfdStart(view, tiffStart, ifd0Start, littleEndian);
+  if (subIfdStart !== null) {
+    const original = readExifDateTimeTag(view, tiffStart, subIfdStart, littleEndian, EXIF_TAG_DATETIME_ORIGINAL);
+    if (original !== null) return original;
+    const digitized = readExifDateTimeTag(view, tiffStart, subIfdStart, littleEndian, EXIF_TAG_DATETIME_DIGITIZED);
+    if (digitized !== null) return digitized;
+  }
+  return readExifDateTimeTag(view, tiffStart, ifd0Start, littleEndian, EXIF_TAG_DATETIME);
+}
+
+/** Absolute start offset of the Exif SubIFD, or null when there is none. */
+function findExifSubIfdStart(view: DataView, tiffStart: number, ifd0Start: number, littleEndian: boolean): number | null {
+  const entries = view.getUint16(ifd0Start, littleEndian);
+  for (let i = 0; i < entries; i++) {
+    const entryOffset = ifd0Start + 2 + (i * 12);
+    if (entryOffset + 12 > view.byteLength) return null;
+    if (view.getUint16(entryOffset, littleEndian) !== EXIF_TAG_EXIF_IFD) continue;
+    return tiffStart + view.getUint32(entryOffset + 8, littleEndian);
+  }
+  return null;
+}
+
+/** Reads one ASCII date tag out of an IFD. */
+function readExifDateTimeTag(
+  view: DataView,
+  tiffStart: number,
+  ifdStart: number,
+  littleEndian: boolean,
+  tag: number,
+): number | null {
+  const entries = view.getUint16(ifdStart, littleEndian);
+  for (let i = 0; i < entries; i++) {
+    const entryOffset = ifdStart + 2 + (i * 12);
+    if (entryOffset + 12 > view.byteLength) return null;
+    if (view.getUint16(entryOffset, littleEndian) !== tag) continue;
+    // Type 2 is ASCII; anything else is not a date string.
+    if (view.getUint16(entryOffset + 2, littleEndian) !== 2) continue;
+    const count = view.getUint32(entryOffset + 4, littleEndian);
+    if (count < 1) continue;
+    let valueOffset = entryOffset + 8;
+    if (count > 4) {
+      // A value that does not fit into the four inline bytes is stored as an
+      // offset RELATIVE TO THE TIFF HEADER, not to the start of the file.
+      valueOffset = tiffStart + view.getUint32(entryOffset + 8, littleEndian);
+    }
+    if (valueOffset + count > view.byteLength) return null;
+    let text = "";
+    for (let c = 0; c < count; c++) {
+      const code = view.getUint8(valueOffset + c);
+      if (code === 0) break;
+      text += String.fromCharCode(code);
+    }
+    return parseExifDateTimeOriginal(text);
+  }
+  return null;
+}
+
 function extractExifGPS(view: DataView, start: number, length: number): { latitude: number; longitude: number } | null {
   // Check for "Exif\0\0" marker
   const exifMarker = String.fromCharCode(

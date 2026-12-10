@@ -82,6 +82,8 @@ import { SecureAttachmentUploader } from '@/components/customers/SecureAttachmen
 import { EntityProfileTaskCard } from '@/mobile/components/EntityProfileTaskCard';
 import { MobileEntityAttachmentUploader } from '@/mobile/components/MobileEntityAttachmentUploader';
 import { MobileAttachmentPreviewModal } from '@/mobile/components/MobileAttachmentPreviewModal';
+import { MobileAddActivitySheet } from '@/mobile/components/MobileAddActivitySheet';
+import { MobileLogVisitSheet } from '@/mobile/components/MobileLogVisitSheet';
 import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
 import { resolveEntityProfileTab } from '@/mobile/lib/entityProfileTaskRouting';
 
@@ -96,11 +98,14 @@ import {
 } from '@/mobile/lib/professionalLinkedLeads';
 import {
   canMarkLeadLost,
+  evaluateAttachmentDeleteAction,
   resolveAttachmentPreviewKind,
   resolveVerifiedPreviewPayload,
   type AttachmentPreviewKind,
 } from '@/mobile/lib/mobileAttachmentActions';
 import { fetchAndResolveProfessionalForLead, isProfessionalDesignation, resolveProfessionalForProfessionalLead } from '@/lib/professionalResolver';
+import { getGoogleMapsUrlFromPlusCode } from '@/lib/plusCode';
+import { SITE_VISIT_AUDIT_REASON_LABELS } from '@/lib/visitAudit';
 
 import { EntityBadge, StatusBadge, SubHeader } from '@/mobile/shell/MobileShell';
 import { ConvertToCustomerSheet, MarkLostSheet } from '@/mobile/screens/LeadScreens';
@@ -669,6 +674,8 @@ export const EntityProfilePage: React.FC<{
   const [savingNote, setSavingNote] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [attachmentPreview, setAttachmentPreview] = useState<ActiveAttachmentPreview | null>(null);
+  const [addActivityOpen, setAddActivityOpen] = useState(false);
+  const [logVisitOpen, setLogVisitOpen] = useState(false);
   const [downloadingEntityFileId, setDownloadingEntityFileId] = useState<string | null>(null);
   const [deletingEntityFileId, setDeletingEntityFileId] = useState<string | null>(null);
   const [deletingVaultFileId, setDeletingVaultFileId] = useState<string | null>(null);
@@ -676,18 +683,40 @@ export const EntityProfilePage: React.FC<{
   /** The file awaiting an explicit in-app delete confirmation. */
   const [pendingDeleteAttachment, setPendingDeleteAttachment] = useState<PendingDeleteAttachment | null>(null);
 
+  /** The blob URL of the preview that is currently open. */
+  const previewBlobUrlRef = useRef<string | null>(null);
+
+  /**
+   * Revokes a preview blob URL.
+   *
+   * Only a `blob:` URL is revoked — the preview may still hold a remote URL
+   * that the browser owns.
+   */
+  const revokePreviewBlobUrl = useCallback((url: string | null | undefined) => {
+    if (!url || !url.startsWith('blob:')) return;
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // The URL was already revoked.
+    }
+  }, []);
+
   const handleCloseAttachmentPreview = useCallback(() => {
     previewRequestIdRef.current += 1;
+    revokePreviewBlobUrl(previewBlobUrlRef.current);
+    previewBlobUrlRef.current = null;
     setAttachmentPreview(null);
-  }, []);
+  }, [revokePreviewBlobUrl]);
 
   // Unmounting the profile invalidates every in-flight preview request, so a
   // late blob response never opens a sheet over an unmounted screen.
   useEffect(() => {
     return () => {
       previewRequestIdRef.current += 1;
+      revokePreviewBlobUrl(previewBlobUrlRef.current);
+      previewBlobUrlRef.current = null;
     };
-  }, []);
+  }, [revokePreviewBlobUrl]);
   /** The lead lifecycle sheets — both are mounted for a lead profile. */
   const [markLostOpen, setMarkLostOpen] = useState(false);
   const [convertOpen, setConvertOpen] = useState(false);
@@ -750,6 +779,7 @@ export const EntityProfilePage: React.FC<{
     activities,
     loading: notesLoading,
     createActivity,
+    refetch: refetchActivities,
   } = useActivityLog(activityLeadId, activityCustomerId, activityProfessionalId);
 
   const { reminders } = useReminders(entityType, entityId);
@@ -930,6 +960,7 @@ export const EntityProfilePage: React.FC<{
   }, [hasMatchingLead, initialLeadAction, onLeadActionHandled]);
   const entityLocation = lead?.site_location || customer?.address || professional?.office_location || '';
   const entityPlusCode = lead?.plus_code || customer?.plus_code || professional?.plus_code || null;
+  const canLogVisit = entityType === 'lead' || entityType === 'professional';
   const roleLabel = lead
     ? leadRoleLabel(
         lead.designation,
@@ -1223,6 +1254,7 @@ export const EntityProfilePage: React.FC<{
     const verified = await resolveVerifiedPreviewPayload(fileName, mimeType, blob);
     if (previewRequestIdRef.current !== requestId) return;
     const blobUrl = URL.createObjectURL(verified.blob);
+    previewBlobUrlRef.current = blobUrl;
     setAttachmentPreview({
       fileName,
       mimeType: verified.mimeType,
@@ -1260,6 +1292,35 @@ export const EntityProfilePage: React.FC<{
         : current);
     }
   }, [downloadFileBlob, showAttachmentPreview]);
+
+  const handleOpenActivityAttachment = useCallback(async (attachment: Record<string, unknown>) => {
+    const filePath = typeof attachment.file_path === 'string' ? attachment.file_path : '';
+    const fileName = typeof attachment.file_name === 'string' ? attachment.file_name : 'Activity attachment';
+    const mimeType = typeof attachment.mime_type === 'string' ? attachment.mime_type : null;
+    const requestId = ++previewRequestIdRef.current;
+    setAttachmentPreview({
+      fileName,
+      mimeType,
+      kind: resolveAttachmentPreviewKind(mimeType, fileName),
+      blobUrl: null,
+      blob: null,
+      loading: Boolean(filePath),
+      error: filePath ? null : 'This activity attachment has no stored CRM file path.',
+      requestId,
+    });
+    if (!filePath) return;
+
+    try {
+      const { data, error } = await supabase.storage.from('crm-attachments').download(filePath);
+      if (error || !data) throw error || new Error('No file data returned from secure storage.');
+      await showAttachmentPreview(fileName, mimeType, data, requestId);
+    } catch {
+      if (previewRequestIdRef.current !== requestId) return;
+      setAttachmentPreview((current) => current?.requestId === requestId
+        ? { ...current, loading: false, error: 'This attachment could not be downloaded from secure storage.' }
+        : current);
+    }
+  }, [showAttachmentPreview]);
 
   const handleDownloadEntityFile = useCallback(async (file: EntityAttachmentRow) => {
     if (!file.file_path) {
@@ -1312,7 +1373,27 @@ export const EntityProfilePage: React.FC<{
 
   const confirmDeleteAttachment = useCallback(async () => {
     const target = pendingDeleteAttachment;
-    if (!target || isDeletingAttachment) return;
+    if (!target) return;
+
+    const decision = evaluateAttachmentDeleteAction({
+      kind: target.kind,
+      attachmentId: target.id,
+      isDeleting: isDeletingAttachment,
+      canDeleteEntityFiles,
+      canDeleteVaultFiles,
+      existingEntityIds: entityFiles.map((file) => file.id),
+      existingVaultIds: vaultFiles.map((file) => file.id),
+    });
+    if (decision.action === 'busy') return;
+    if (decision.action === 'permission_unavailable' || decision.action === 'not_found') {
+      setPendingDeleteAttachment(null);
+      toast({
+        title: decision.title,
+        description: decision.description,
+        variant: 'destructive',
+      });
+      return;
+    }
 
     if (target.kind === 'entity') {
       setDeletingEntityFileId(target.id);
@@ -1346,9 +1427,13 @@ export const EntityProfilePage: React.FC<{
     isDeletingAttachment,
     removeAttachment,
     refetchEntityFiles,
+    canDeleteEntityFiles,
     canDeleteVaultFiles,
+    entityFiles,
+    vaultFiles,
     deleteVaultMutation,
     refetchVault,
+    toast,
   ]);
 
   // The shared confirmation can be dismissed with Escape, but never mid-delete.
@@ -1530,7 +1615,9 @@ export const EntityProfilePage: React.FC<{
 
           <div
             className={`grid gap-1.5 pt-2.5 border-t border-[#F1F5F9] ${
-              entityLocation ? 'grid-cols-4' : 'grid-cols-3'
+              canLogVisit
+                ? entityLocation ? 'grid-cols-5' : 'grid-cols-4'
+                : entityLocation ? 'grid-cols-4' : 'grid-cols-3'
             }`}
           >
             {normalizePhone10(entityPhone) ? (
@@ -1589,6 +1676,16 @@ export const EntityProfilePage: React.FC<{
               </a>
             ) : null}
 
+            {canLogVisit ? (
+              <button
+                type="button"
+                onClick={() => setLogVisitOpen(true)}
+                className="min-h-[48px] px-1 py-1.5 rounded-[10px] border border-[#C9A84C] bg-[#FFF9E8] text-[#1A1A2E] flex flex-col items-center justify-center gap-0.5"
+              >
+                <MapPin className="w-4 h-4 shrink-0" />
+                <span className="font-utility text-[11px] font-semibold whitespace-nowrap">Log Visit</span>
+              </button>
+            ) : null}
             <button
               type="button"
               onClick={handleEdit}
@@ -2033,6 +2130,30 @@ export const EntityProfilePage: React.FC<{
             aria-labelledby="entity-profile-tab-notes"
             className="space-y-3"
           >
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setAddActivityOpen(true)}
+                className="min-h-[48px] rounded-[10px] bg-[#1A1A2E] text-white text-sm font-semibold flex items-center justify-center gap-2"
+              >
+                <Plus className="w-4 h-4 text-[#C9A84C]" />
+                Log Activity
+              </button>
+              {canLogVisit ? (
+                <button
+                  type="button"
+                  onClick={() => setLogVisitOpen(true)}
+                  className="min-h-[48px] rounded-[10px] border border-[#C9A84C] bg-[#FFF9E8] text-[#1A1A2E] text-sm font-semibold flex items-center justify-center gap-2"
+                >
+                  <MapPin className="w-4 h-4" />
+                  Log Visit
+                </button>
+              ) : (
+                <div className="min-h-[48px] rounded-[10px] border border-[#E2E8F0] bg-[#F8F9FA] text-[#64748B] text-[11px] flex items-center justify-center">
+                  Quick field note below
+                </div>
+              )}
+            </div>
             <div className="bg-white border border-[#E2E8F0] rounded-[12px] p-3.5 space-y-2.5">
               <label
                 htmlFor="entity-note"
@@ -2075,25 +2196,114 @@ export const EntityProfilePage: React.FC<{
               <EmptyPanel title="No notes recorded yet" />
             ) : (
               <div className="bg-white border border-[#E2E8F0] rounded-[12px] divide-y divide-[#F1F5F9]">
-                {activities.map((activity) => (
-                  <div key={activity.id} className="p-3.5 space-y-1">
-                    <div className="flex items-start gap-2">
-                      <StickyNote className="w-3.5 h-3.5 text-[#47464C] shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#1A1A2E]">{activity.title}</p>
-                        {activity.description ? (
-                          <p className="text-sm text-[#191C1D] leading-relaxed whitespace-pre-line">
-                            {activity.description}
-                          </p>
-                        ) : null}
+                {activities.map((activity) => {
+                  const metadata = (activity.metadata || {}) as Record<string, any>;
+                  const locationAudit = (metadata.location_audit || {}) as Record<string, any>;
+                  const isSiteVisit = activity.activity_type === 'site_visit';
+                  const auditFlagged = locationAudit.audit_flagged === true;
+                  // "Verified on site" is only earned by a real audited visit:
+                  // a location_audit object with audit_flagged === false AND a
+                  // non-empty Plus Code. A desktop manual entry or a legacy
+                  // row carries neither and must never be presented as verified.
+                  const auditPayload = metadata.location_audit;
+                  const hasAuditPayload = Boolean(auditPayload) && typeof auditPayload === 'object' && !Array.isArray(auditPayload);
+                  const auditPlusCode = hasAuditPayload && typeof (auditPayload as Record<string, any>).plus_code === 'string'
+                    ? (auditPayload as Record<string, any>).plus_code.trim()
+                    : '';
+                  const isVerifiedOnSite = hasAuditPayload
+                    && (auditPayload as Record<string, any>).audit_flagged === false
+                    && auditPlusCode.length > 0;
+                  const plusCode = typeof locationAudit.plus_code === 'string'
+                    ? locationAudit.plus_code
+                    : typeof metadata.plus_code === 'string' ? metadata.plus_code : '';
+                  const auditReasons = Array.isArray(locationAudit.audit_reasons)
+                    ? locationAudit.audit_reasons.map((reason: unknown) =>
+                        SITE_VISIT_AUDIT_REASON_LABELS[String(reason)] || String(reason))
+                    : [];
+                  const attachments = Array.isArray(activity.attachments)
+                    ? activity.attachments as unknown as Array<Record<string, unknown>>
+                    : [];
+                  const mapsUrl = plusCode ? getGoogleMapsUrlFromPlusCode(plusCode) : null;
+
+                  return (
+                    <div key={activity.id} className="p-3.5 space-y-2">
+                      <div className="flex items-start gap-2">
+                        <StickyNote className="w-3.5 h-3.5 text-[#47464C] shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-bold text-[#1A1A2E]">{activity.title}</p>
+                          {activity.description ? (
+                            <p className="text-sm text-[#191C1D] leading-relaxed whitespace-pre-line">
+                              {activity.description}
+                            </p>
+                          ) : null}
+                        </div>
                       </div>
+                      <div className="font-utility text-[11px] text-[#47464C] pl-6">
+                        {activity.user_name || 'System'} ·{' '}
+                        {formatShortDateTime(activity.activity_timestamp)}
+                      </div>
+
+                      {isSiteVisit && plusCode ? (
+                        <div className="pl-6 flex flex-wrap items-center gap-2">
+                          {mapsUrl ? (
+                            <a href={mapsUrl} target="_blank" rel="noopener noreferrer" className="min-h-[30px] rounded-full border border-[#C9A84C] bg-[#FFF9E8] px-3 text-[11px] font-semibold text-[#1A1A2E] inline-flex items-center gap-1.5">
+                              <MapPin className="h-3.5 w-3.5" /> {plusCode}
+                            </a>
+                          ) : (
+                            <span className="rounded-full bg-[#F3F4F5] px-3 py-1 text-[11px] font-semibold">{plusCode}</span>
+                          )}
+                          {typeof locationAudit.distance_from_site_m === 'number' ? (
+                            <span className="text-[11px] text-[#475569]">
+                              {Math.round(locationAudit.distance_from_site_m)}m from saved site
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {isSiteVisit && auditFlagged ? (
+                        <div className={"ml-6 rounded-[10px] border p-2.5 " + (locationAudit.audit_severity === 'red'
+                          ? "border-red-200 bg-red-50 text-red-800"
+                          : "border-amber-300 bg-amber-50 text-amber-900")}>
+                          <p className="text-[11px] font-bold">
+                            {locationAudit.audit_severity === 'red' ? 'Location audit · Red' : 'Location audit · Amber'}
+                          </p>
+                          <div className="mt-1 flex flex-wrap gap-1.5">
+                            {(auditReasons.length ? auditReasons : ['Audit flagged']).map((reason: string, index: number) => (
+                              <span key={reason + index} className="rounded-full bg-white/80 px-2 py-1 text-[10px] font-semibold">
+                                {reason}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ) : isSiteVisit && isVerifiedOnSite ? (
+                        <span className="ml-6 inline-flex rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                          Verified on site
+                        </span>
+                      ) : null}
+
+                      {attachments.length ? (
+                        <div className="pl-6 flex flex-wrap gap-2">
+                          {attachments.map((attachment, index) => {
+                            const fileName = typeof attachment.file_name === 'string'
+                              ? attachment.file_name
+                              : 'Attachment ' + (index + 1);
+                            return (
+                              <button
+                                key={String(attachment.id || attachment.file_path || index)}
+                                type="button"
+                                onClick={() => void handleOpenActivityAttachment(attachment)}
+                                className="min-h-[36px] max-w-full rounded-full border border-[#CBD5E1] bg-white px-3 text-[11px] font-semibold text-[#1A1A2E] inline-flex items-center gap-1.5"
+                              >
+                                <Paperclip className="h-3.5 w-3.5 shrink-0 text-[#64748B]" />
+                                <span className="max-w-[190px] truncate">{fileName}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : null}
                     </div>
-                    <div className="font-utility text-[11px] text-[#47464C] pl-6">
-                      {activity.user_name || 'System'} ·{' '}
-                      {formatShortDateTime(activity.activity_timestamp)}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2337,6 +2547,25 @@ export const EntityProfilePage: React.FC<{
         ) : null}
       </div>
 
+      <MobileAddActivitySheet
+        open={addActivityOpen}
+        entityType={entityType}
+        entityId={entityId}
+        entityName={entityName}
+        onOpenChange={setAddActivityOpen}
+        onLogged={() => { void refetchActivities(); }}
+      />
+      {canLogVisit ? (
+        <MobileLogVisitSheet
+          open={logVisitOpen}
+          entityType={entityType}
+          entityId={entityId}
+          entityName={entityName}
+          existingPlusCode={entityPlusCode}
+          onOpenChange={setLogVisitOpen}
+          onLogged={() => { void refetchActivities(); }}
+        />
+      ) : null}
       <MobileAttachmentPreviewModal
         open={Boolean(attachmentPreview)}
         fileName={attachmentPreview?.fileName ?? ''}

@@ -293,6 +293,16 @@ export type OutboxMutationKind =
  */
 export type OutboxMutationStatus = 'queued' | 'syncing' | 'needs_review' | 'full';
 
+/**
+ * Why a queued mutation was parked for review.
+ *
+ * `duplicate_db` is an AUTHORITATIVE database block: the unique index
+ * rejects the write, so "keep anyway" can never succeed and only a discard is
+ * offered. `staff_profile` means the signed-in staff member has no usable
+ * full name, so the write cannot be attributed.
+ */
+export type OutboxConflictReason = 'duplicate_db' | 'staff_profile';
+
 export interface OutboxMutation {
   id: string;
   /** Idempotency key: a replayed mutation with the same id is never applied twice. */
@@ -304,6 +314,8 @@ export interface OutboxMutation {
   status: OutboxMutationStatus;
   attempts: number;
   conflictMessage?: string;
+  /** Why the mutation was parked. Absent for a locally detected conflict. */
+  conflictReason?: OutboxConflictReason;
   /**
    * Absolute timestamp (epoch ms) of the next replay attempt.
    *

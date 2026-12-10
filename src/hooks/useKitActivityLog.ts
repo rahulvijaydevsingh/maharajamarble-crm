@@ -1,5 +1,7 @@
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
+import { resolveCanonicalActivityActorName } from '@/lib/activityAttribution';
+import { logToStaffActivity } from '@/lib/staffActivityLogger';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
 import { getStaffDisplayName } from '@/lib/kitHelpers';
 import type { KitEntityType, KitTouchMethod } from '@/constants/kitConstants';
@@ -12,11 +14,8 @@ interface LogKitActivityParams {
 }
 
 export function useKitActivityLog() {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const { staffMembers } = useActiveStaff();
-  const userName = user?.email
-    ? getStaffDisplayName(user.email, staffMembers)
-    : 'System';
 
   const logActivity = async (
     params: LogKitActivityParams & {
@@ -29,6 +28,11 @@ export function useKitActivityLog() {
     }
   ) => {
     const { entityType, entityId, activityType, title, description, metadata, relatedEntityType, relatedEntityId } = params;
+    const userName = await resolveCanonicalActivityActorName({
+      userId: user?.id,
+      userEmail: user?.email,
+      profileFullName: profile?.full_name,
+    });
 
     const insertData: {
       activity_type: string;
@@ -60,7 +64,32 @@ export function useKitActivityLog() {
       insertData.customer_id = entityId;
     }
 
-    await supabase.from('activity_log').insert([insertData]);
+    // The KIT mutation itself already succeeded. A failed timeline mirror
+    // must never abort the caller, so it is logged and swallowed.
+    try {
+      const { error } = await supabase.from('activity_log').insert([insertData]);
+      if (error) throw error;
+    } catch (activityError) {
+      console.warn('[KIT activity] The activity timeline entry could not be written.', activityError);
+    }
+
+    // Keep the staff audit feed in parity without allowing a secondary log
+    // failure to undo the primary KIT activity.
+    try {
+      if (user) {
+        await logToStaffActivity(
+          activityType,
+          user.email || '',
+          user.id,
+          description || title,
+          relatedEntityType || entityType,
+          relatedEntityId || entityId,
+          { activity_type: activityType, ...metadata },
+        );
+      }
+    } catch (staffLogError) {
+      console.warn('[KIT activity] Staff audit mirror failed.', staffLogError);
+    }
   };
 
   const logKitActivated = async (

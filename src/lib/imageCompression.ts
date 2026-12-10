@@ -84,7 +84,7 @@ export async function compressImageFile(
       lastModified: original.lastModified,
     });
   } catch (error) {
-    console.warn("Attendance image compression failed; using original image.", error);
+    console.warn("Image compression failed; using original image.", error);
     return original;
   } finally {
     if (objectUrl) URL.revokeObjectURL(objectUrl);

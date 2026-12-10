@@ -31,7 +31,8 @@
  */
 
 import { normalizePhone10 } from '@/lib/phone';
-import type { OutboxMutation, OutboxMutationKind } from '@/mobile/types/crmTypes';
+import { isDuplicateLeadDbError } from '@/lib/leadDuplicateCheck';
+import type { OutboxConflictReason, OutboxMutation, OutboxMutationKind } from '@/mobile/types/crmTypes';
 
 export const OUTBOX_MAX_ITEMS = 50;
 export const OUTBOX_BACKOFF_MS = [2000, 5000, 15000] as const;
@@ -252,17 +253,61 @@ export function detectDuplicatePhoneConflict(
   return `Another record already uses this phone number (${phone10}). Review before saving.`;
 }
 
+/** Default message of a mutation the database rejected as a duplicate. */
+export const OUTBOX_DUPLICATE_CONFLICT_MESSAGE =
+  'The database rejected this lead: an active lead already uses this phone number. Discard it or change the phone number.';
+
+/** Default message of a mutation that cannot be attributed to a staff member. */
+export const OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE =
+  'Your staff profile needs a valid full name before this queued update can be applied.';
+
 /** Marks a mutation as needing manual review. */
 export function markNeedsReview(
   mutation: OutboxMutation,
   conflictMessage: string,
+  conflictReason?: OutboxConflictReason,
 ): OutboxMutation {
   return {
     ...mutation,
     status: 'needs_review',
     conflictMessage,
+    ...(conflictReason ? { conflictReason } : {}),
     nextAttemptAt: null,
   };
+}
+
+/**
+ * True when the replay failed because the signed-in staff member has no
+ * usable full name, so the write can never be attributed.
+ */
+export function isMissingStaffProfileError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const message = (error as { message?: unknown }).message;
+  if (typeof message !== 'string') return false;
+  return message.toLowerCase().includes('staff profile needs a valid full name');
+}
+
+/**
+ * Parks a mutation when the replay failed for a TERMINAL reason.
+ *
+ * A 23505 is the database's authoritative duplicate-phone block: the unique
+ * index rejects the write no matter how often it is replayed, so the mutation
+ * is parked for review instead of being retried every 15 seconds forever.
+ *
+ * Returns `null` for a transient failure — the caller then increments the
+ * attempt counter and retries with the exponential backoff.
+ */
+export function parkTerminalOutboxFailure(
+  mutation: OutboxMutation,
+  error: unknown,
+): OutboxMutation | null {
+  if (isDuplicateLeadDbError(error)) {
+    return markNeedsReview(mutation, OUTBOX_DUPLICATE_CONFLICT_MESSAGE, 'duplicate_db');
+  }
+  if (isMissingStaffProfileError(error)) {
+    return markNeedsReview(mutation, OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE, 'staff_profile');
+  }
+  return null;
 }
 
 /**

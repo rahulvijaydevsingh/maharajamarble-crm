@@ -1,4 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { toAuditFlaggedBoolean } from "../_shared/siteVisitAudit.ts";
+import { resolveActiveProfilesByRoles } from "../_shared/staffRecipients.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -15,6 +17,7 @@ const ENTITY_TABLE_MAP: Record<string, string> = {
   quotations: "quotations",
   staff_activity: "staff_activity_log",
   kit: "kit_subscriptions",
+  activity: "activity_log",
 };
 
 interface AutomationPayload {
@@ -51,22 +54,34 @@ const TABLE_ENTITY_MAP: Record<string, string> = {};
 for (const [key, val] of Object.entries(ENTITY_TABLE_MAP)) {
   TABLE_ENTITY_MAP[val] = key;
 }
+TABLE_ENTITY_MAP.activity_log = "activity";
 
 function evaluateCondition(
   condition: TriggerCondition,
   newRow: Record<string, unknown>,
   oldRow: Record<string, unknown> | null,
-  operation: string
+  operation: string,
+  entityType: string
 ): boolean {
   const cfg = condition.triggerConfig;
   const field = cfg.field;
+  const when = cfg.when || "field_matches";
+
+  // Record-created triggers may also carry a field/value filter, used by
+  // Site Visit Activity to ignore every activity_log insert except site_visit.
+  if (when === "record_created") {
+    if (operation !== "INSERT") return false;
+    if (entityType === "activity" && field) {
+      return compareValues(String(newRow[field] ?? ""), String(cfg.value ?? ""), cfg.operator || "equals");
+    }
+    return true;
+  }
   if (!field) return false;
 
   const newVal = String(newRow[field] ?? "");
   const oldVal = oldRow ? String(oldRow[field] ?? "") : "";
   const targetVal = String(cfg.value ?? cfg.to_value ?? "");
   const operator = cfg.operator || "equals";
-  const when = cfg.when || "field_matches";
 
   // For "field_changes_to" / "changes_to", the field must have changed to the target value
   if (when === "field_changes_to") {
@@ -81,11 +96,6 @@ function evaluateCondition(
   if (when === "field_changes_from_to") {
     const fromTarget = String(cfg.from_value ?? "");
     return compareValues(oldVal, fromTarget, "equals") && compareValues(newVal, targetVal, "equals");
-  }
-
-  // For "record_created"
-  if (when === "record_created") {
-    return operation === "INSERT";
   }
 
   // For "any_field_updated"
@@ -213,15 +223,16 @@ function evaluateAllConditions(
   logic: string,
   newRow: Record<string, unknown>,
   oldRow: Record<string, unknown> | null,
-  operation: string
+  operation: string,
+  entityType: string
 ): boolean {
   if (!conditions || conditions.length === 0) return true;
 
   if (logic === "or") {
-    return conditions.some((c) => evaluateCondition(c, newRow, oldRow, operation));
+    return conditions.some((c) => evaluateCondition(c, newRow, oldRow, operation, entityType));
   }
   // Default: AND
-  return conditions.every((c) => evaluateCondition(c, newRow, oldRow, operation));
+  return conditions.every((c) => evaluateCondition(c, newRow, oldRow, operation, entityType));
 }
 
 // Helper: resolve a profile by full_name (new standard) or email (legacy)
@@ -247,6 +258,34 @@ async function resolveProfileByNameOrEmail(
   return null;
 }
 
+function enrichSiteVisitActivityRecord(record: Record<string, unknown>): Record<string, unknown> {
+  const metadata = record.metadata && typeof record.metadata === "object"
+    ? record.metadata as Record<string, unknown>
+    : {};
+  const audit = metadata.location_audit && typeof metadata.location_audit === "object"
+    ? metadata.location_audit as Record<string, unknown>
+    : {};
+
+  return {
+    ...record,
+    audit_flagged: toAuditFlaggedBoolean(audit.audit_flagged),
+    audit_severity: String(audit.audit_severity ?? "clean"),
+    audit_reasons: Array.isArray(audit.audit_reasons) ? audit.audit_reasons.join(", ") : "",
+    distance_from_site_m: typeof audit.distance_from_site_m === "number" ? audit.distance_from_site_m : null,
+    travel_speed_kmh: typeof audit.travel_speed_kmh === "number" ? audit.travel_speed_kmh : null,
+    plus_code: typeof audit.plus_code === "string" ? audit.plus_code : "",
+    entity_name: typeof metadata.entity_name === "string" ? metadata.entity_name : "",
+  };
+}
+
+function interpolateActivityTemplate(template: string, record: Record<string, unknown>): string {
+  return template.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_match, key: string) => {
+    const field = key.startsWith("trigger.") ? key.slice("trigger.".length) : key;
+    const value = record[field];
+    return value === null || value === undefined ? "" : String(value);
+  });
+}
+
 async function executeAction(
   supabase: any,
   action: AutomationAction,
@@ -263,8 +302,10 @@ async function executeAction(
         // Resolve recipients
         const recipients = config.recipients as string[] | undefined;
         const specificUsers = config.specific_users as string | undefined;
-        const title = String(config.title || "Automation Notification");
-        const message = String(config.message || "");
+        const rawTitle = String(config.title || "Automation Notification");
+        const rawMessage = String(config.message || "");
+        const title = entityType === "activity" ? interpolateActivityTemplate(rawTitle, newRow) : rawTitle;
+        const message = entityType === "activity" ? interpolateActivityTemplate(rawMessage, newRow) : rawMessage;
 
         
 
@@ -279,13 +320,17 @@ async function executeAction(
           }
         }
 
-        if (recipients?.includes("trigger.assigned_to") && newRow.assigned_to) {
-          const resolved = await resolveProfileByNameOrEmail(supabase, String(newRow.assigned_to));
+        const recordActor = entityType === "activity" ? newRow.user_name : undefined;
+        const assignedRecipient = newRow.assigned_to || recordActor;
+        const createdByRecipient = newRow.created_by || recordActor;
+
+        if (recipients?.includes("trigger.assigned_to") && assignedRecipient) {
+          const resolved = await resolveProfileByNameOrEmail(supabase, String(assignedRecipient));
           if (resolved) resolvedProfiles.push(resolved);
         }
 
-        if (recipients?.includes("trigger.created_by") && newRow.created_by) {
-          const resolved = await resolveProfileByNameOrEmail(supabase, String(newRow.created_by));
+        if (recipients?.includes("trigger.created_by") && createdByRecipient) {
+          const resolved = await resolveProfileByNameOrEmail(supabase, String(createdByRecipient));
           if (resolved) resolvedProfiles.push(resolved);
         }
 
@@ -294,8 +339,19 @@ async function executeAction(
         if (recipients?.includes('all_managers') || recipients?.includes('manager')) {
           roleRecipients.push('manager', 'admin', 'super_admin');
         }
-        if (recipients?.includes('all_admins') || recipients?.includes('admin')) {
+        if (recipients?.includes('admin')) {
           roleRecipients.push('admin', 'super_admin');
+        }
+        if (recipients?.includes("all_admins")) {
+          // Two plain queries: `profiles` and `user_roles` have no foreign key
+          // between them, so an embedded role relation on the profile
+          // query would fail with PGRST200.
+          const adminProfiles = await resolveActiveProfilesByRoles(supabase, ["admin", "super_admin"]);
+          for (const profile of adminProfiles) {
+            if (!resolvedProfiles.some((entry) => entry.id === profile.id)) {
+              resolvedProfiles.push({ id: profile.id, email: profile.email });
+            }
+          }
         }
         if (recipients?.includes('all_sales_team')) {
           roleRecipients.push('sales_user', 'field_agent');
@@ -305,28 +361,19 @@ async function executeAction(
         }
 
         if (roleRecipients.length > 0) {
-          const { data: roleProfiles, error: profilesError } = await supabase
-            .from('profiles')
-            .select('id, email, user_roles!inner(role)')
-            .in('user_roles.role', roleRecipients)
-            .eq('is_active', true);
-
-          if (profilesError) console.error('[Automation] Error fetching role profiles:', profilesError);
-
-          if (roleProfiles) {
-            for (const p of roleProfiles) {
-              if (p.email && !resolvedProfiles.some(rp => rp.id === p.id)) {
-                resolvedProfiles.push({ id: p.id, email: p.email });
-              }
+          // Same two-step lookup as `all_admins` — no embedded relation.
+          const roleProfiles = await resolveActiveProfilesByRoles(supabase, roleRecipients);
+          for (const profile of roleProfiles) {
+            if (!resolvedProfiles.some((entry) => entry.id === profile.id)) {
+              resolvedProfiles.push({ id: profile.id, email: profile.email });
             }
           }
         }
 
-        // Deduplicate by email
-        const seen = new Set<string>();
-        resolvedProfiles = resolvedProfiles.filter(p => {
-          if (seen.has(p.email)) return false;
-          seen.add(p.email);
+        const seenProfileIds = new Set<string>();
+        resolvedProfiles = resolvedProfiles.filter((profile) => {
+          if (!profile.id || seenProfileIds.has(profile.id)) return false;
+          seenProfileIds.add(profile.id);
           return true;
         });
 
@@ -705,6 +752,12 @@ Deno.serve(async (req) => {
     // Map DB table name to automation entity_type
     const entityType = TABLE_ENTITY_MAP[dbTable] || dbTable;
 
+    // Site Visit Activity rules evaluate a flattened, safe view of location audit
+    // metadata while preserving all original activity_log columns for templates.
+    const evaluationRecord = entityType === "activity"
+      ? enrichSiteVisitActivityRecord(new_row)
+      : new_row;
+
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient<any>(supabaseUrl, serviceRoleKey);
@@ -761,7 +814,7 @@ Deno.serve(async (req) => {
       }
 
       // Evaluate conditions
-      const matched = evaluateAllConditions(conditions, conditionLogic, new_row, old_row, operation);
+      const matched = evaluateAllConditions(conditions, conditionLogic, evaluationRecord, old_row, operation, entityType);
 
       if (!matched) {
         console.log(`[Automation] Rule "${rule.rule_name}" conditions not met`);
@@ -801,7 +854,7 @@ Deno.serve(async (req) => {
 
       for (const action of sortedActions) {
         console.log(`[Automation] Executing action: ${action.type}`);
-        const result = await executeAction(supabase, action, new_row, entityType, entity_id, rule.id);
+        const result = await executeAction(supabase, action, evaluationRecord, entityType, entity_id, rule.id);
 
         executionLog.push({
           timestamp: new Date().toISOString(),

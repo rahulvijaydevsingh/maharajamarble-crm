@@ -97,10 +97,13 @@ export const TriggerConditionBlock = ({
           return `${triggerConfig.field}: ${triggerConfig.from_value || "any"} → ${triggerConfig.to_value || "..."}`;
         }
         if (triggerConfig.when === "record_created") {
-          return "Record created";
+          return entityType === "activity" ? "Site Visit Logged" : "Record created";
         }
         if (triggerConfig.when === "field_matches" && triggerConfig.field) {
-          return `${triggerConfig.field} ${triggerConfig.operator || "equals"} ${triggerConfig.value || "..."}`;
+          const valueLabel = triggerConfig.value !== undefined && triggerConfig.value !== ""
+            ? String(triggerConfig.value)
+            : "...";
+          return `${triggerConfig.field} ${triggerConfig.operator || "equals"} ${valueLabel}`;
         }
         return "Field change";
       case "time_based":
@@ -239,7 +242,7 @@ export const TriggerConditionBlock = ({
                         <Select
                           value={condition.triggerConfig.field || ""}
                           onValueChange={(v) => onUpdate(condition.id, { 
-                            triggerConfig: { ...condition.triggerConfig, field: v, value: "", operator: condition.triggerConfig.when === "field_matches" ? "equals" : undefined } 
+                            triggerConfig: { ...condition.triggerConfig, field: v, value: "", operator: condition.triggerConfig.when === "field_matches" || condition.triggerConfig.when === "record_created" ? "equals" : undefined } 
                           })}
                         >
                           <SelectTrigger>
@@ -258,7 +261,7 @@ export const TriggerConditionBlock = ({
                         </Select>
                       </div>
 
-                      {condition.triggerConfig.when === "field_matches" && condition.triggerConfig.field && (
+                      {(condition.triggerConfig.when === "field_matches" || condition.triggerConfig.when === "record_created") && condition.triggerConfig.field && (
                         <div className="space-y-2">
                           <Label className="text-xs text-muted-foreground">Operator</Label>
                           <Select
@@ -305,14 +308,29 @@ export const TriggerConditionBlock = ({
                          (condition.triggerConfig.operator === "is_empty" || condition.triggerConfig.operator === "is_not_empty")) && (
                         <div className="space-y-2">
                           <Label className="text-xs text-muted-foreground">Value to match</Label>
-                          <FieldValueSelector
-                            field={selectedField}
-                            value={condition.triggerConfig.value}
-                            onChange={(v) => onUpdate(condition.id, { 
-                              triggerConfig: { ...condition.triggerConfig, value: v } 
-                            })}
-                            placeholder="Select or enter value..."
-                          />
+                          {selectedField?.type === "boolean" ? (
+                            <Select
+                              value={String(condition.triggerConfig.value ?? "true")}
+                              onValueChange={(v) => onUpdate(condition.id, {
+                                triggerConfig: { ...condition.triggerConfig, value: v },
+                              })}
+                            >
+                              <SelectTrigger><SelectValue placeholder="Select true or false..." /></SelectTrigger>
+                              <SelectContent className="z-[220]">
+                                <SelectItem value="true">True</SelectItem>
+                                <SelectItem value="false">False</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          ) : (
+                            <FieldValueSelector
+                              field={selectedField}
+                              value={condition.triggerConfig.value}
+                              onChange={(v) => onUpdate(condition.id, { 
+                                triggerConfig: { ...condition.triggerConfig, value: v } 
+                              })}
+                              placeholder="Select or enter value..."
+                            />
+                          )}
                         </div>
                       )}
                     </>

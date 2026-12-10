@@ -66,7 +66,18 @@ export const AddAutomationRuleDialog = ({
   
   // Multi-condition trigger blocks
   const [triggerConditions, setTriggerConditions] = useState<TriggerConditionData[]>([
-    { id: crypto.randomUUID(), triggerType: "field_change", triggerConfig: {} }
+    {
+      id: crypto.randomUUID(),
+      triggerType: "field_change",
+      triggerConfig: defaultEntityType === "activity"
+        ? { when: "record_created", field: "activity_type", operator: "equals", value: "site_visit" }
+        : {},
+    },
+    ...(defaultEntityType === "activity" ? [{
+      id: crypto.randomUUID(),
+      triggerType: "field_change" as TriggerType,
+      triggerConfig: { when: "field_matches", field: "audit_flagged", operator: "equals", value: "true" },
+    }] : []),
   ]);
   const [conditionLogic, setConditionLogic] = useState<ConditionLogic>("and");
   const [expandedConditions, setExpandedConditions] = useState<string[]>([]);
@@ -116,12 +127,26 @@ export const AddAutomationRuleDialog = ({
 
   const resetForm = () => {
     const initialConditionId = crypto.randomUUID();
+    const auditConditionId = crypto.randomUUID();
     setRuleName("");
     setDescription("");
     setEntityType(defaultEntityType || "leads");
-    setTriggerConditions([{ id: initialConditionId, triggerType: "field_change", triggerConfig: {} }]);
+    setTriggerConditions(defaultEntityType === "activity"
+      ? [
+          {
+            id: initialConditionId,
+            triggerType: "field_change",
+            triggerConfig: { when: "record_created", field: "activity_type", operator: "equals", value: "site_visit" },
+          },
+          {
+            id: auditConditionId,
+            triggerType: "field_change",
+            triggerConfig: { when: "field_matches", field: "audit_flagged", operator: "equals", value: "true" },
+          },
+        ]
+      : [{ id: initialConditionId, triggerType: "field_change", triggerConfig: {} }]);
     setConditionLogic("and");
-    setExpandedConditions([initialConditionId]);
+    setExpandedConditions(defaultEntityType === "activity" ? [initialConditionId, auditConditionId] : [initialConditionId]);
     setActions([]);
     setIsActive(true);
     setExecutionLimit("unlimited");
@@ -199,14 +224,23 @@ export const AddAutomationRuleDialog = ({
           is_recurring: false
         };
       case "send_notification":
-        return { 
-          notification_type: "in_app", 
-          recipients: ["trigger.assigned_to"], 
-          title: "", 
-          message: "", 
-          priority: "normal",
-          include_link: true
-        };
+        return entityType === "activity"
+          ? {
+              notification_type: "in_app",
+              recipients: ["all_admins", "all_managers"],
+              title: "Site visit audit alert: {{audit_severity}}",
+              message: "{{user_name}} logged a site visit for {{entity_name}}. Audit: {{audit_severity}} — {{audit_reasons}}. Distance: {{distance_from_site_m}} m; travel speed: {{travel_speed_kmh}} km/h; Plus Code: {{plus_code}}.",
+              priority: "important",
+              include_link: true,
+            }
+          : {
+              notification_type: "in_app",
+              recipients: ["trigger.assigned_to"],
+              title: "",
+              message: "",
+              priority: "normal",
+              include_link: true,
+            };
       case "send_message":
         return { 
           recipient_type: "trigger.assigned_to",
@@ -352,12 +386,26 @@ export const AddAutomationRuleDialog = ({
                 <Label>Entity Type</Label>
                 <Select value={entityType} onValueChange={(v) => {
                   setEntityType(v as EntityType);
-                  // Reset all conditions when entity type changes
-                  setTriggerConditions([{ 
-                    id: crypto.randomUUID(), 
-                    triggerType: "field_change", 
-                    triggerConfig: {} 
-                  }]);
+                  // One-click Site Visit preset: only site_visit INSERTs with a
+                  // flagged location audit can reach the notification action.
+                  const siteVisitConditionId = crypto.randomUUID();
+                  const auditConditionId = crypto.randomUUID();
+                  const nextConditions: TriggerConditionData[] = v === "activity"
+                    ? [
+                        {
+                          id: siteVisitConditionId,
+                          triggerType: "field_change",
+                          triggerConfig: { when: "record_created", field: "activity_type", operator: "equals", value: "site_visit" },
+                        },
+                        {
+                          id: auditConditionId,
+                          triggerType: "field_change",
+                          triggerConfig: { when: "field_matches", field: "audit_flagged", operator: "equals", value: "true" },
+                        },
+                      ]
+                    : [{ id: siteVisitConditionId, triggerType: "field_change", triggerConfig: {} }];
+                  setTriggerConditions(nextConditions);
+                  setExpandedConditions(nextConditions.map((condition) => condition.id));
                 }}>
                   <SelectTrigger>
                     <SelectValue />
@@ -506,6 +554,7 @@ export const AddAutomationRuleDialog = ({
                                 
                                 {action.type === "send_notification" && (
                                   <SendNotificationActionConfig
+                                    entityType={entityType}
                                     config={action.config}
                                     onConfigChange={(newConfig) => handleUpdateAction(action.id, { config: newConfig })}
                                   />

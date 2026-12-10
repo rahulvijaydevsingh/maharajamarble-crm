@@ -46,6 +46,7 @@ import { useLogActivity } from '@/hooks/useActivityLog';
 import { useMobileControlPanel } from '@/mobile/lib/controlPanelContext';
 import { useWeakSignalOutbox } from '@/mobile/outbox/WeakSignalOutboxContext';
 import { useToast } from '@/hooks/use-toast';
+import { logToStaffActivity } from '@/lib/staffActivityLogger';
 import { useCustomers } from '@/hooks/useCustomers';
 import { useLeads } from '@/hooks/useLeads';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -1153,8 +1154,7 @@ export const TodayPage: React.FC<{
                         // reminder's trigger — a future reminder never fires early.
                         const snoozeUntil = computeSnoozeUntil(reminder);
                         if (!isOnline) {
-                          markOfflineQueued(`snooze:${reminder.id}`);
-                          enqueue({
+                          const queued = enqueue({
                             kind: 'snooze_reminder',
                             clientMutationId: `snooze:${reminder.id}:${snoozeUntil.toISOString()}`,
                             label: `Snooze · ${reminder.title}`,
@@ -1163,6 +1163,10 @@ export const TodayPage: React.FC<{
                               snoozeUntil: snoozeUntil.toISOString(),
                             },
                           });
+                          // A refused mutation was never stored — the outbox
+                          // already showed the destructive "queue full" toast.
+                          if (queued.status === 'full') return;
+                          markOfflineQueued(`snooze:${reminder.id}`);
                           toast({
                             title: 'Saved offline',
                             description:
@@ -1184,13 +1188,16 @@ export const TodayPage: React.FC<{
                         event.stopPropagation();
                         if (actedPending || doneQueued) return;
                         if (!isOnline) {
-                          markOfflineQueued(`done:${reminder.id}`);
-                          enqueue({
+                          const queued = enqueue({
                             kind: 'done_reminder',
                             clientMutationId: `done:${reminder.id}`,
                             label: `Dismiss · ${reminder.title}`,
                             payload: { reminderId: reminder.id },
                           });
+                          // A refused mutation was never stored — the outbox
+                          // already showed the destructive "queue full" toast.
+                          if (queued.status === 'full') return;
+                          markOfflineQueued(`done:${reminder.id}`);
                           toast({
                             title: 'Saved offline',
                             description:
@@ -2002,11 +2009,16 @@ export const TaskDetailSheet: React.FC<{
       }
       if (!isOnline) {
         // The device is offline — the write is parked and replayed later.
-        enqueue({
+        const queued = enqueue({
           kind: 'task_action',
           label: `Reschedule task · ${task.title}`,
           payload: { taskId: task.id, updates },
         });
+        // A refused mutation was never stored — the update would be lost.
+        if (queued.status === 'full') {
+          setActionError('The offline queue is full. Reconnect and sync before adding more.');
+          return;
+        }
         toast({
           title: 'Saved offline',
           description: 'This update is stored on the device and will sync automatically.',
@@ -2037,11 +2049,16 @@ export const TaskDetailSheet: React.FC<{
     setBusy(true);
     try {
       if (!isOnline) {
-        enqueue({
+        const queued = enqueue({
           kind: 'task_action',
           label: `Update task · ${task.title}`,
           payload: { taskId: task.id, updates: { status } },
         });
+        // A refused mutation was never stored — the update would be lost.
+        if (queued.status === 'full') {
+          setActionError('The offline queue is full. Reconnect and sync before adding more.');
+          return;
+        }
         toast({
           title: 'Saved offline',
           description: 'This update is stored on the device and will sync automatically.',
@@ -3031,6 +3048,31 @@ export const CallOutcomeSheet: React.FC<{
           related_entity_type: target.taskId && canEditTasks ? 'task' : target.entityType,
           related_entity_id: target.taskId && canEditTasks ? target.taskId : target.entityId,
         });
+        try {
+          if (user) {
+            const isCallEvent = !(target.taskId && canEditTasks);
+            await logToStaffActivity(
+              'log_call',
+              user.email || '',
+              user.id,
+              isCallEvent
+                ? `Call logged — ${outcomeLabel}`
+                : `Task outcome recorded — ${outcomeLabel}`,
+              target.taskId && canEditTasks ? 'task' : target.entityType,
+              target.taskId && canEditTasks ? target.taskId : target.entityId,
+              {
+                task_id: target.taskId ?? null,
+                lead_id: linkedLeadId ?? (target.entityType === 'lead' ? target.entityId : null),
+                related_entity_type: target.taskId && canEditTasks ? target.entityType : null,
+                related_entity_id: target.taskId && canEditTasks ? target.entityId : null,
+                outcome,
+                task_action: taskAction,
+              },
+            );
+          }
+        } catch (staffLogError) {
+          console.warn('[mobile call outcome] Staff activity mirror failed.', staffLogError);
+        }
         steps.add('log_activity');
       }
 

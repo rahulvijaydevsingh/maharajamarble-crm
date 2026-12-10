@@ -13,6 +13,7 @@ import { useLeads } from '@/hooks/useLeads';
 import { useTasks } from '@/hooks/useTasks';
 import { useReminders } from '@/hooks/useReminders';
 import { useLogActivity } from '@/hooks/useActivityLog';
+import { logToStaffActivity } from '@/lib/staffActivityLogger';
 import { useToast } from '@/hooks/use-toast';
 import { normalizePhone10 } from '@/lib/phone';
 import { supabase } from '@/integrations/supabase/client';
@@ -35,6 +36,8 @@ import {
   isForceSavedMutation,
   loadOutbox,
   markNeedsReview,
+  OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE,
+  parkTerminalOutboxFailure,
   readMutationPhone,
   removeFromOutbox,
   saveOutbox,
@@ -286,7 +289,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
   const creatorValue = requireSafeStaffName(
     profile?.full_name ?? null,
     profile?.full_name ?? null,
-    'System',
+    '',
   );
 
   const applyMutation = useCallback(
@@ -310,10 +313,19 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
           }
 
           const { forceSave, ...leadPayload } = toRecord(payload.lead);
-          await addLead({
-            ...leadPayload,
-            created_by: creatorValue,
-          } as unknown as Parameters<typeof addLead>[0]);
+          // A queued lead can never be attributed without a staff full name.
+          // The mutation is parked for review instead of writing "System".
+          if (!creatorValue) {
+            throw new Error(OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE);
+          }
+          await addLead(
+            {
+              ...leadPayload,
+              created_by: creatorValue,
+            } as unknown as Parameters<typeof addLead>[0],
+            // The outbox reports the failure once, through the drawer.
+            { suppressToast: true },
+          );
           return { ok: true };
         }
         case 'update_lead': {
@@ -325,6 +337,8 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
           await updateLead(
             payload.leadId as string,
             updates as unknown as Parameters<typeof updateLead>[1],
+            // The outbox reports the failure once, through the drawer.
+            { suppressToast: true },
           );
           return { ok: true };
         }
@@ -359,22 +373,65 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
             title: (payload.title as string) ?? 'Call logged',
             description: (payload.note as string) ?? undefined,
             metadata: buildActivityMetadata(mutation),
+            // Without this the insert error is swallowed and the mutation is
+            // treated as applied, so the queued call would be lost silently.
+            throwOnError: true,
           });
           return { ok: true };
         }
         case 'add_note': {
-          if (await activityMutationExists(mutation.client_mutation_id)) return { ok: true };
-          await logActivity({
-            lead_id: (payload.leadId as string) ?? undefined,
-            customer_id: (payload.customerId as string) ?? undefined,
-            related_entity_type: (payload.relatedEntityType as string) ?? undefined,
-            related_entity_id: (payload.relatedEntityId as string) ?? undefined,
-            activity_type: 'custom_note',
-            activity_category: 'note',
-            title: (payload.title as string) ?? 'Note added',
-            description: (payload.content as string) ?? undefined,
-            metadata: buildActivityMetadata(mutation),
-          });
+          const alreadyLogged = await activityMutationExists(mutation.client_mutation_id);
+          if (!alreadyLogged) {
+            // useLogActivity resolves the authoritative profiles.full_name before
+            // writing activity_log; the same queue id guards the staff mirror.
+            await logActivity({
+              lead_id: (payload.leadId as string) ?? undefined,
+              customer_id: (payload.customerId as string) ?? undefined,
+              related_entity_type: (payload.relatedEntityType as string) ?? undefined,
+              related_entity_id: (payload.relatedEntityId as string) ?? undefined,
+              activity_type: 'custom_note',
+              activity_category: 'note',
+              title: (payload.title as string) ?? 'Note added',
+              description: (payload.content as string) ?? undefined,
+              metadata: buildActivityMetadata(mutation),
+              // Without this the insert error is swallowed and the mutation is
+              // treated as applied, so the queued note would be lost silently.
+              throwOnError: true,
+            });
+          }
+
+          if (mutation.client_mutation_id && user?.id) {
+            const { data: mirroredRows, error: mirrorLookupError } = await supabase
+              .from('staff_activity_log')
+              .select('id')
+              .eq('metadata->>client_mutation_id', mutation.client_mutation_id)
+              .limit(1);
+            if (mirrorLookupError) throw mirrorLookupError;
+            if (!mirroredRows?.length) {
+              try {
+                await logToStaffActivity(
+                  'log_activity',
+                  user.email || '',
+                  user.id,
+                  'Offline note: ' + String(payload.content || ''),
+                  String(payload.relatedEntityType || 'lead'),
+                  String(payload.relatedEntityId || ''),
+                  { client_mutation_id: mutation.client_mutation_id, source: 'mobile_outbox_replay' },
+                );
+                const { data: verifiedMirror, error: verifyMirrorError } = await supabase
+                  .from('staff_activity_log')
+                  .select('id')
+                  .eq('metadata->>client_mutation_id', mutation.client_mutation_id)
+                  .limit(1);
+                if (verifyMirrorError) throw verifyMirrorError;
+                if (!verifiedMirror?.length) {
+                  throw new Error('Offline note staff-activity mirror was not persisted.');
+                }
+              } catch (mirrorError) {
+                console.warn('[mobile outbox] Staff activity mirror failed for offline note.', mirrorError);
+              }
+            }
+          }
           return { ok: true };
         }
         case 'add_reminder': {
@@ -487,7 +544,22 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
               continue;
             }
             remaining.push(withIncrementedAttempt(mutation));
-          } catch {
+          } catch (error) {
+            // A TERMINAL failure (the database rejected the write) must never
+            // be retried in a loop — it is parked for review instead.
+            const parked = parkTerminalOutboxFailure(mutation, error);
+            if (parked) {
+              remaining.push(parked);
+              // A mutation that was already parked is skipped by the
+              // `needs_review` branch above, so this toast fires exactly
+              // once per terminal failure.
+              toast({
+                title: 'Sync paused',
+                description: parked.conflictMessage,
+                variant: 'destructive',
+              });
+              continue;
+            }
             remaining.push(withIncrementedAttempt(mutation));
           }
         }

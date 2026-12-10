@@ -94,3 +94,10 @@ export function shouldBlockOnDuplicate(
   if (forceSave) return false;
   return true;
 }
+
+export {
+  checkActiveLeadPhoneDuplicate,
+  formatDuplicateLeadBlockMessage,
+  formatDuplicateLeadInfoMessage,
+  isDuplicateLeadDbError,
+} from '@/lib/leadDuplicateCheck';

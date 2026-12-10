@@ -27,6 +27,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useStaffActivityLog } from "@/hooks/useStaffActivityLog";
 import { isProfessionalDesignation, mapDesignationToProfessionalType, normalizePhone } from "@/lib/professionalResolver";
 import { buildReferralLinkInsert } from "@/lib/professionalLeadAssociations";
+import { isDuplicateLeadDbError } from "@/lib/leadDuplicateCheck";
 
 const isStaffFullName = (value: string): boolean => {
   const candidate = value.trim();
@@ -143,6 +144,24 @@ const Leads = () => {
       const newLead = await addLead(leadData);
       if (newLead) {
         logStaffAction('create_lead', `Created lead: ${formData.fullName}`, 'leads', newLead.id);
+
+        // Desktop lead creation also appears on the entity activity timeline.
+        void (async () => {
+          try {
+            const { error: activityError } = await supabase.from("activity_log" as any).insert({
+              lead_id: newLead.id,
+              activity_type: "lead_created",
+              activity_category: "lifecycle",
+              title: "Lead Created",
+              description: `${newLead.name} was added as a lead.`,
+              user_id: user?.id ?? null,
+              user_name: staffFullName,
+            });
+            if (activityError) throw activityError;
+          } catch (activityError) {
+            console.warn("[leads] Lead-created activity mirror failed.", activityError);
+          }
+        })();
 
         const assignedStaff = staffMembers.find(m => m.id === formData.assignedTo);
         if (assignedStaff?.email && user?.id && formData.assignedTo !== user.id) {
@@ -374,6 +393,9 @@ const Leads = () => {
       setAddLeadDialogOpen(false);
     } catch (error) {
       console.error("Failed to add lead:", error);
+      if (isDuplicateLeadDbError(error)) {
+        throw error;
+      }
       toast({
         title: "Unable to create lead",
         description: error instanceof Error ? error.message : "The lead could not be saved. Please try again.",

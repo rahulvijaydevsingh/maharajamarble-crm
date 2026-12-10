@@ -16,11 +16,9 @@
  *  - `useWeakSignalOutbox().isOnline` to block destructive actions while the
  *    device is offline.
  *
- * D9 — the duplicate-lead gate is synchronous and local: it scans the already
- * loaded `leads` array by normalised 10-digit phone, never an extra query and
- * never a capped table scan. The `forceSave` flag is threaded end-to-end
- * through the form model (`LeadFormInput.forceSave`) so "Save Anyway" really
- * persists the lead and closes the duplicate modal.
+ * D9 keeps the visible-record duplicate modal local for quick navigation.
+ * Every create/edit save first calls the RLS-safe duplicate RPC; its hard block
+ * and the database uniqueness trigger cannot be bypassed by "Save Anyway".
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -61,6 +59,7 @@ import { useMobileControlPanel } from '@/mobile/lib/controlPanelContext';
 import { useActiveStaff, useActiveStaffOptions } from '@/hooks/useActiveStaff';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { useAuth } from '@/contexts/AuthContext';
+import { logToStaffActivity } from '@/lib/staffActivityLogger';
 import { useToast } from '@/hooks/use-toast';
 import { useLeadConversion } from '@/hooks/useLeadConversion';
 import {
@@ -92,6 +91,13 @@ import {
   shouldBlockOnDuplicate,
 } from '@/mobile/lib/leadDuplicates';
 import { uploadLeadAttachmentFiles } from '@/mobile/lib/leadAttachments';
+import {
+  checkActiveLeadPhoneDuplicate,
+  evaluateLeadSaveDuplicateGate,
+  formatDuplicateLeadBlockMessage,
+  formatDuplicateLeadInfoMessage,
+  isDuplicateLeadDbError,
+} from '@/lib/leadDuplicateCheck';
 
 import { SubHeader } from '@/mobile/shell/MobileShell';
 import { useWeakSignalOutbox } from '@/mobile/outbox/WeakSignalOutboxContext';
@@ -490,7 +496,7 @@ export const MobileLeadForm: React.FC<{
   const { options: staffOptions } = useActiveStaffOptions();
   const { staffMembers } = useActiveStaff();
   const { hasPermission } = usePermissions();
-  const { profile } = useAuth();
+  const { user, profile } = useAuth();
   const { logActivity } = useLogActivity();
   const { isOnline, enqueue } = useWeakSignalOutbox();
   const { toast } = useToast();
@@ -628,6 +634,10 @@ export const MobileLeadForm: React.FC<{
   const [duplicateWarning, setDuplicateWarning] = useState<LiveLead | null>(null);
   /** The calm inline hint under the phone field while the user is typing. */
   const [duplicateHint, setDuplicateHint] = useState<LiveLead | null>(null);
+  const [remoteDuplicateState, setRemoteDuplicateState] = useState<'idle' | 'checking' | 'blocked' | 'allowed_pro' | 'error'>('idle');
+  const [remoteDuplicateMessage, setRemoteDuplicateMessage] = useState('');
+  const [duplicateCheckRetry, setDuplicateCheckRetry] = useState(0);
+  const dupCheckRequestIdRef = useRef(0);
   /** True once the user pressed Save — the validation summary shows then. */
   const [submitAttempted, setSubmitAttempted] = useState(false);
   /** The post-create effects that failed — the lead itself was saved. */
@@ -635,6 +645,7 @@ export const MobileLeadForm: React.FC<{
   const [retryingEffects, setRetryingEffects] = useState(false);
   const [savedPostLead, setSavedPostLead] = useState<Lead | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const savingRef = useRef(false);
 
   /** Object URLs created for the staged previews — every one is revoked again. */
   const objectUrlsRef = useRef<string[]>([]);
@@ -670,6 +681,60 @@ export const MobileLeadForm: React.FC<{
   const alternatePhoneValue = alternatePhone.trim()
     ? toAlternatePhoneValue(alternatePhone)
     : null;
+
+  // Debounced, RLS-safe duplicate check. Request IDs prevent stale responses from
+  // overwriting a newer phone/designation (including the tenth phone digit).
+  useEffect(() => {
+    const requestId = ++dupCheckRequestIdRef.current;
+    if (!normalizedPrimaryPhone || normalizedPrimaryPhone.length !== 10) {
+      setRemoteDuplicateState('idle');
+      setRemoteDuplicateMessage('');
+      return;
+    }
+
+    // Offline there is no authoritative answer: the RPC cannot run. The
+    // submit-time gate is deferred to the outbox replay instead of failing
+    // here, so the field must not be reported as an error offline.
+    if (!isOnline) {
+      setRemoteDuplicateState('idle');
+      setRemoteDuplicateMessage('');
+      return;
+    }
+
+    const timer = window.setTimeout(async () => {
+      setRemoteDuplicateState('checking');
+      const outcome = await checkActiveLeadPhoneDuplicate(
+        normalizedPrimaryPhone,
+        designation,
+        editingLead?.id ?? null,
+      );
+      if (requestId !== dupCheckRequestIdRef.current) return;
+      if (outcome.ok === false) {
+        setRemoteDuplicateState('error');
+        setRemoteDuplicateMessage(outcome.error);
+        return;
+      }
+      if (outcome.result.blocked) {
+        setRemoteDuplicateState('blocked');
+        setRemoteDuplicateMessage(formatDuplicateLeadBlockMessage(outcome.result));
+        return;
+      }
+      if (outcome.result.reason === 'professional_multi_site_allowed') {
+        setRemoteDuplicateState('allowed_pro');
+        setRemoteDuplicateMessage(formatDuplicateLeadInfoMessage(outcome.result));
+        return;
+      }
+      setRemoteDuplicateState('idle');
+      setRemoteDuplicateMessage('');
+    }, 250);
+
+    return () => {
+      window.clearTimeout(timer);
+      if (dupCheckRequestIdRef.current === requestId) {
+        dupCheckRequestIdRef.current += 1;
+      }
+    };
+  }, [normalizedPrimaryPhone, designation, editingLead?.id, duplicateCheckRetry, isOnline]);
 
   const linkedProfessional = useMemo(
     () => professionalCandidates.find((p) => p.id === professionalId) ?? null,
@@ -1656,10 +1721,14 @@ export const MobileLeadForm: React.FC<{
   /**
    * Validates and saves the lead.
    *
-   * @param forceSave when true the duplicate-lead gate is skipped entirely and
-   * the lead is genuinely persisted (D9).
+   * @param forceSave when true the visible-record D9 modal is bypassed; the
+   * authoritative RPC gate and database uniqueness trigger still apply.
    */
   const runSave = async (forceSave: boolean) => {
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setIsSaving(true);
+    try {
     forceSaveRef.current = forceSave;
     const formInput = buildFormInput(forceSave);
 
@@ -1676,6 +1745,48 @@ export const MobileLeadForm: React.FC<{
     setErrors({});
     setSubmitAttempted(false);
 
+    // Recheck at submit time; this is authoritative even when local RLS data
+    // cannot see another staff member's lead. Save Anyway never bypasses this gate.
+    //
+    // Offline the RPC cannot run at all, so the gate is DEFERRED, not failed:
+    // the write is parked in the outbox and the same gate runs again when the
+    // queued mutation is replayed (useLeads.addLead / useLeads.updateLead).
+    const liveDuplicateCheck = isOnline
+      ? await checkActiveLeadPhoneDuplicate(
+          normalizePhone10(formInput.phone) || "",
+          formInput.designation,
+          editingLead?.id ?? null,
+        )
+      : null;
+    const duplicateGate = evaluateLeadSaveDuplicateGate(liveDuplicateCheck);
+    if (duplicateGate.action === 'unavailable') {
+      setRemoteDuplicateState('error');
+      setRemoteDuplicateMessage(duplicateGate.message);
+      toast({
+        title: 'Duplicate check unavailable',
+        description: 'The phone number could not be verified. Retry before saving.',
+        variant: 'destructive',
+      });
+      forceSaveRef.current = false;
+      return;
+    }
+    if (duplicateGate.action === 'blocked') {
+      const message = duplicateGate.message;
+      setRemoteDuplicateState('blocked');
+      setRemoteDuplicateMessage(message);
+      setErrors((prev) => ({ ...prev, phone: message }));
+      toast({ title: 'Duplicate lead blocked', description: message, variant: 'destructive' });
+      forceSaveRef.current = false;
+      return;
+    }
+    if (liveDuplicateCheck && liveDuplicateCheck.ok === true && liveDuplicateCheck.result.reason === 'professional_multi_site_allowed') {
+      setRemoteDuplicateState('allowed_pro');
+      setRemoteDuplicateMessage(formatDuplicateLeadInfoMessage(liveDuplicateCheck.result));
+    } else {
+      setRemoteDuplicateState('idle');
+      setRemoteDuplicateMessage('');
+    }
+
     // D9 duplicate gate — the modal is opened by the Submit only, never
     // while the user is typing. It applies to Create **and** Edit.
     if (!formInput.forceSave && !isProfRole) {
@@ -1689,8 +1800,6 @@ export const MobileLeadForm: React.FC<{
       }
     }
 
-    setIsSaving(true);
-    try {
       const payload = toLeadInsert(formInput, attributionName, actorName);
 
       // On Edit only the **changed** fields are written: `created_by` is never
@@ -1728,7 +1837,7 @@ export const MobileLeadForm: React.FC<{
       // outbox as soon as the connection is back. The user is told what
       // happened instead of being shown a failure.
       if (!isOnline) {
-        enqueue({
+        const queued = enqueue({
           kind: mode === 'create' ? 'create_lead' : 'update_lead',
           label: mode === 'create' ? `New lead · ${formInput.full_name}` : `Lead update · ${formInput.full_name}`,
           payload:
@@ -1736,6 +1845,12 @@ export const MobileLeadForm: React.FC<{
               ? { lead: { ...payload, status: 'new' } }
               : { leadId: editingLead?.id, updates: updatePayload ?? payload },
         });
+        // A refused mutation was never stored — the outbox already showed the
+        // destructive "queue full" toast. The form stays open with its draft.
+        if (queued.status === 'full') {
+          forceSaveRef.current = false;
+          return;
+        }
         toast({
           title: 'Saved offline',
           description: 'This lead is stored on the device and will sync automatically.',
@@ -1761,14 +1876,14 @@ export const MobileLeadForm: React.FC<{
           );
         }
       } catch (saveError) {
-        // The lead write itself failed — this is the only failure that may
-        // report "Lead not saved".
-        toast({
-          title: 'Lead not saved',
-          description:
-            saveError instanceof Error ? saveError.message : 'Please try again in a moment.',
-          variant: 'destructive',
-        });
+        // The shared useLeads hook owns the duplicate toast for a trigger race.
+        if (!isDuplicateLeadDbError(saveError)) {
+          toast({
+            title: 'Lead not saved',
+            description: saveError instanceof Error ? saveError.message : 'Please try again in a moment.',
+            variant: 'destructive',
+          });
+        }
         return;
       }
 
@@ -1830,6 +1945,21 @@ export const MobileLeadForm: React.FC<{
         });
       }
 
+      if (mode === 'create' && user?.id) {
+        try {
+          await logToStaffActivity(
+            'create_lead',
+            user?.email || '',
+            user?.id || '',
+            'Created lead: ' + savedLead.name,
+            'leads',
+            savedLead.id,
+          );
+        } catch (staffLogError) {
+          console.warn('[mobile lead] The staff activity mirror failed.', staffLogError);
+        }
+      }
+
       // The staged site photos are uploaded through the real attachment
       // storage. A temporary `blob:` preview URL is NEVER written to
       // `leads.site_photo_url`.
@@ -1866,6 +1996,7 @@ export const MobileLeadForm: React.FC<{
         variant: 'destructive',
       });
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
       forceSaveRef.current = false;
     }
@@ -2073,6 +2204,27 @@ export const MobileLeadForm: React.FC<{
                 This number already belongs to {duplicateHint.name || 'another lead'} — you will be
                 asked to confirm when you save.
               </p>
+            )}
+            {remoteDuplicateState === 'checking' && (
+              <p className="mt-1.5 text-xs text-[#64748B]">Checking active leads…</p>
+            )}
+            {remoteDuplicateState === 'blocked' && (
+              <p role="alert" className="mt-1.5 rounded-[10px] border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-semibold text-red-700">
+                {remoteDuplicateMessage}
+              </p>
+            )}
+            {remoteDuplicateState === 'allowed_pro' && (
+              <p className="mt-1.5 rounded-[10px] border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700">
+                {remoteDuplicateMessage}
+              </p>
+            )}
+            {remoteDuplicateState === 'error' && (
+              <div className="mt-1.5 rounded-[10px] border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs text-red-700">
+                <p>{remoteDuplicateMessage || 'The duplicate check failed. Saving is blocked until it succeeds.'}</p>
+                <button type="button" onClick={() => setDuplicateCheckRetry((value) => value + 1)} className="mt-1 underline font-semibold">
+                  Retry duplicate check
+                </button>
+              </div>
             )}
             {/* The emerald badge belongs to the PRIMARY phone only, and only
                 when a professional is ACTUALLY linked — a professional
@@ -2693,7 +2845,7 @@ export const MobileLeadForm: React.FC<{
         <button
           type="button"
           onClick={() => void runSave(forceSaveRef.current)}
-          disabled={isSaving || !canWriteThisLead}
+          disabled={isSaving || !canWriteThisLead || remoteDuplicateState === 'checking' || remoteDuplicateState === 'blocked' || remoteDuplicateState === 'error'}
           className="min-h-[48px] rounded-[12px] bg-[#C9A84C] text-[#1A1A2E] font-semibold text-base shadow-[0_10px_20px_-3px_rgba(201,168,76,0.35)] disabled:opacity-60 flex items-center justify-center gap-2"
         >
           {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}

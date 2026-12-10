@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   canAttemptMobileEntityAttachment,
   canAttemptMobileLeadAttachment,
+  evaluateAttachmentDeleteAction,
   canMarkLeadLost,
   hasPdfMagicBytes,
   isConvertibleMobileLeadImage,
@@ -221,5 +222,52 @@ describe('mobile upload MIME normalization', () => {
         type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       }),
     ).toBe(false);
+  });
+});
+
+describe('evaluateAttachmentDeleteAction', () => {
+  const base = {
+    attachmentId: 'file-1',
+    isDeleting: false,
+    canDeleteEntityFiles: true,
+    canDeleteVaultFiles: true,
+    existingEntityIds: ['file-1'],
+    existingVaultIds: ['file-1'],
+  };
+
+  it('returns busy for entity and vault deletion while another delete is running', () => {
+    expect(evaluateAttachmentDeleteAction({ ...base, kind: 'entity', isDeleting: true })).toEqual({ action: 'busy' });
+    expect(evaluateAttachmentDeleteAction({ ...base, kind: 'vault', isDeleting: true })).toEqual({ action: 'busy' });
+  });
+
+  it('fails closed when entity or vault delete permission is unavailable', () => {
+    expect(evaluateAttachmentDeleteAction({ ...base, kind: 'entity', canDeleteEntityFiles: false })).toEqual({
+      action: 'permission_unavailable',
+      title: 'Delete unavailable',
+      description: 'Your delete permission could not be confirmed. Reopen the file and try again.',
+    });
+    expect(evaluateAttachmentDeleteAction({ ...base, kind: 'vault', canDeleteVaultFiles: false })).toEqual({
+      action: 'permission_unavailable',
+      title: 'Delete unavailable',
+      description: 'Your delete permission could not be confirmed. Reopen the file and try again.',
+    });
+  });
+
+  it('reports stale entity and vault rows as not_found', () => {
+    expect(evaluateAttachmentDeleteAction({ ...base, kind: 'entity', existingEntityIds: [] })).toEqual({
+      action: 'not_found',
+      title: 'Delete failed',
+      description: 'This attachment is no longer in the list.',
+    });
+    expect(evaluateAttachmentDeleteAction({ ...base, kind: 'vault', existingVaultIds: [] })).toEqual({
+      action: 'not_found',
+      title: 'Delete failed',
+      description: 'This attachment is no longer in the list.',
+    });
+  });
+
+  it('proceeds only when permission and current row are both confirmed', () => {
+    expect(evaluateAttachmentDeleteAction({ ...base, kind: 'entity' })).toEqual({ action: 'proceed' });
+    expect(evaluateAttachmentDeleteAction({ ...base, kind: 'vault' })).toEqual({ action: 'proceed' });
   });
 });
