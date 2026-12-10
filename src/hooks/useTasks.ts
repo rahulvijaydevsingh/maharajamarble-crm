@@ -947,10 +947,10 @@ function useTasksStore() {
     bulkRescheduleInProgressRef.current = true;
     try {
       // Bounded concurrency: sequential chunks of at most 5 concurrent task
-      // writes. Production public.tasks carries duplicate automation triggers
-      // (automation_trigger + automation_trigger_tasks) plus the reminder and
-      // follow-up sync triggers, so an unbounded Promise.all across a large
-      // selection would storm Postgres with duplicated trigger work.
+      // writes. Production public.tasks has one automation dispatcher trigger
+      // (automation_trigger_tasks) plus reminder/follow-up sync triggers, so an
+      // unbounded Promise.all across a large selection could still overwhelm
+      // Postgres with concurrent trigger and synchronization work.
       const batchResult = await runBulkRescheduleBatch(
         changedEntries,
         {

@@ -158,7 +158,7 @@ SELECT set_config(
   true
 );
 
--- Test 4: authenticated non-admin INSERT + UPDATE must run both task automation triggers.
+-- Test 4: authenticated non-admin INSERT + UPDATE must exercise the single task automation trigger.
 DO $p1b_test_4$
 DECLARE
   synthetic_task_id uuid;
@@ -188,8 +188,8 @@ $p1b_test_4$;
 
 RESET ROLE;
 
--- Trigger function catches and warns on pg_net errors; the four queued requests
--- (two AFTER triggers x INSERT/UPDATE) provide a transactional proof that both fired.
+-- Trigger function catches and warns on pg_net errors; two queued requests
+-- prove the single AFTER trigger dispatched once for INSERT and once for UPDATE.
 DO $p1b_test_4_queue$
 DECLARE
   baseline bigint;
@@ -198,9 +198,9 @@ BEGIN
   baseline := current_setting('p1b.http_queue_baseline')::bigint;
   SELECT count(*) INTO current_count FROM net.http_request_queue;
 
-  IF current_count < baseline + 4 THEN
+  IF current_count < baseline + 2 THEN
     RAISE EXCEPTION
-      'Test 4 failed: expected four pg_net requests from two task triggers on INSERT and UPDATE; baseline %, current %',
+      'Test 4 failed: expected two pg_net requests from the single task automation trigger on INSERT and UPDATE; baseline %, current %',
       baseline, current_count;
   END IF;
 END;

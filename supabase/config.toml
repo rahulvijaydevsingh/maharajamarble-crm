@@ -33,3 +33,6 @@ verify_jwt = false
 
 [functions.whatsapp-watchdog]
 verify_jwt = false
+
+[functions.run-automations]
+verify_jwt = false

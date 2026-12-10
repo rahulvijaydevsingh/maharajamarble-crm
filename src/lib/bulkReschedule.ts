@@ -204,10 +204,10 @@ export function buildBulkReschedulePlanItem(
 
 /**
  * Upper bound for how many task rows a bulk reschedule may write to at the
- * same time. Production `public.tasks` carries duplicate automation triggers
- * (automation_trigger + automation_trigger_tasks) plus the reminder/follow-up
- * sync triggers, so unbounded Promise.all storms across a large selection can
- * pile duplicate trigger work onto Postgres. Five is the shipped ceiling.
+ * same time. Production `public.tasks` has one automation dispatcher trigger
+ * (`automation_trigger_tasks`) plus the reminder/follow-up sync triggers. Keep
+ * this concurrency bound to avoid overwhelming Postgres on large selections.
+ * Five is the shipped ceiling.
  */
 export const BULK_RESCHEDULE_CHUNK_SIZE = 5;
 
