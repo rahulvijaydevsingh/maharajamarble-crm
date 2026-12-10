@@ -12,9 +12,9 @@ import {
   type SiteVisitLocationAudit,
   type VisitLocationCaptureResult,
 } from "@/lib/visitAudit";
-import { compressAndWatermarkVisitPhoto } from "@/lib/visitWatermark";
+import { compressAndWatermarkVisitPhotoWithStatus } from "@/lib/visitWatermark";
 import { submitManualActivity } from "@/lib/manualActivityService";
-import { readExifGps, revokePreviewUrl } from "@/mobile/lib/photoPipeline";
+import { readExifCaptureTime, readExifGps, revokePreviewUrl } from "@/mobile/lib/photoPipeline";
 
 export interface MobileLogVisitSheetProps {
   open: boolean;
@@ -46,6 +46,15 @@ export function MobileLogVisitSheet({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const mountedPreviewUrl = useRef<string | null>(null);
+  /** False once the sheet is unmounted — no state update may follow. */
+  const mountedRef = useRef(true);
+  /** Incremented for every GPS capture so a late fix is ignored. */
+  const gpsRequestIdRef = useRef(0);
+  /** Incremented for every photo capture so a late photo is ignored. */
+  const photoRequestIdRef = useRef(0);
+  /** Whether the IST stamp could be burned into the prepared photo. */
+  const [watermarkApplied, setWatermarkApplied] = useState(true);
+  const watermarkAppliedRef = useRef(true);
 
   const releasePreview = () => {
     if (mountedPreviewUrl.current) revokePreviewUrl(mountedPreviewUrl.current);
@@ -54,15 +63,32 @@ export function MobileLogVisitSheet({
   };
 
   const acquireGps = async () => {
+    const requestId = ++gpsRequestIdRef.current;
     setIsCapturingGps(true);
     setLocation(null);
     try {
       const result = await captureVerifiedVisitLocation();
+      // A late fix must never overwrite a newer one, and an unmounted sheet
+      // must not be updated at all.
+      if (!mountedRef.current || requestId !== gpsRequestIdRef.current) return;
       setLocation(result);
     } finally {
-      setIsCapturingGps(false);
+      if (mountedRef.current && requestId === gpsRequestIdRef.current) setIsCapturingGps(false);
     }
   };
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      // The sheet is gone: every in-flight capture is invalidated and its
+      // blob URL is released.
+      mountedRef.current = false;
+      gpsRequestIdRef.current += 1;
+      photoRequestIdRef.current += 1;
+      if (mountedPreviewUrl.current) revokePreviewUrl(mountedPreviewUrl.current);
+      mountedPreviewUrl.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -70,27 +96,40 @@ export function MobileLogVisitSheet({
     setExifGps(null);
     setNote("");
     setError(null);
+    setWatermarkApplied(true);
+    watermarkAppliedRef.current = true;
     releasePreview();
     void acquireGps();
-    return () => releasePreview();
+    return () => {
+      // Closing the sheet (or switching the entity) invalidates every
+      // in-flight capture so a late result never lands on a closed sheet.
+      gpsRequestIdRef.current += 1;
+      photoRequestIdRef.current += 1;
+      releasePreview();
+    };
   }, [open, entityId]);
 
   const handlePhotoCapture = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const rawFile = event.target.files?.[0];
     event.target.value = "";
     if (!rawFile) return;
-    if (!location || !location.ok) {
+    if (location === null || location.ok === false) {
       setError("Lock GPS before capturing the visit photo.");
       return;
     }
+    const requestId = ++photoRequestIdRef.current;
     setWatermarkedPhoto(null);
     setExifGps(null);
     releasePreview();
     setError(null);
     try {
       const exif = await readExifGps(rawFile);
-      const recency = validateLiveVisitPhotoRecency(rawFile.lastModified, null);
+      // The EXIF capture time is the authoritative one: a gallery photo whose
+      // file timestamp was refreshed by the file picker would otherwise pass.
+      const exifCapturedAtMs = await readExifCaptureTime(rawFile);
+      const recency = validateLiveVisitPhotoRecency(rawFile.lastModified, exifCapturedAtMs);
       if (!recency.valid) {
+        if (!mountedRef.current || requestId !== photoRequestIdRef.current) return;
         setWatermarkedPhoto(null);
         releasePreview();
         setError(recency.message || "The photo is too old.");
@@ -106,24 +145,31 @@ export function MobileLogVisitSheet({
         throw new Error("Your staff profile needs a valid full name before a visit can be logged.");
       }
       const capturedAt = new Date();
-      const watermarked = await compressAndWatermarkVisitPhoto(rawFile, {
+      const watermarkResult = await compressAndWatermarkVisitPhotoWithStatus(rawFile, {
         plusCode: location.plusCode,
         staffName: actorName,
         capturedAt,
         accuracyM: location.bestSample.accuracy,
       });
+      // A late photo must not touch the state of a sheet that was closed or
+      // unmounted while the watermark was being burned in.
+      if (!mountedRef.current || requestId !== photoRequestIdRef.current) return;
+      const watermarked = watermarkResult.file;
+      watermarkAppliedRef.current = watermarkResult.watermarked;
+      setWatermarkApplied(watermarkResult.watermarked);
       releasePreview();
       const previewUrl = URL.createObjectURL(watermarked);
       mountedPreviewUrl.current = previewUrl;
       setPhotoPreviewUrl(previewUrl);
       setWatermarkedPhoto(watermarked);
     } catch (photoError) {
+      if (!mountedRef.current) return;
       setError(photoError instanceof Error ? photoError.message : "The visit photo could not be prepared.");
     }
   };
 
   const handleSubmit = async () => {
-    if (!location || !location.ok) {
+    if (location === null || location.ok === false) {
       setError("A verified live GPS fix is required before logging this visit.");
       return;
     }
@@ -175,6 +221,9 @@ export function MobileLogVisitSheet({
           entity_name: entityName,
           visit_source: "mobile_log_visit",
           plus_code: location.plusCode,
+          // The audit and the proof are stored separately: a photo without a
+          // readable watermark is never presented as a watermarked one.
+          watermark_applied: watermarkAppliedRef.current,
         },
       });
 
@@ -243,6 +292,11 @@ export function MobileLogVisitSheet({
           <input id="mobile-visit-camera" type="file" accept="image/*" capture="environment" onChange={(event) => void handlePhotoCapture(event)} disabled={!gpsOk} className="sr-only" />
           {photoPreviewUrl ? <img src={photoPreviewUrl} alt="Watermarked live site visit proof" className="max-h-56 w-full rounded-[12px] bg-[#F3F4F5] object-contain" /> : <p className="text-xs text-[#64748B]">A fresh camera photo is required. Gallery photos older than 10 minutes are rejected.</p>}
           {watermarkedPhoto ? <p className="text-[11px] font-semibold text-emerald-700">Verified visit photo ready · {(watermarkedPhoto.size / 1024).toFixed(0)} KB</p> : null}
+          {watermarkedPhoto && !watermarkApplied ? (
+            <p role="alert" className="text-[11px] font-semibold text-amber-700">
+              The watermark could not be applied to this photo. It will be stored without the IST stamp.
+            </p>
+          ) : null}
         </div>
 
         <div className="space-y-2">

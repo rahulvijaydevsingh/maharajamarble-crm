@@ -40,6 +40,19 @@ describe("canonical activity actor attribution", () => {
     })).resolves.toBe("Nipun Tantia");
   });
 
+  it("refuses an unattributable activity instead of writing a placeholder", async () => {
+    await expect(resolveCanonicalActivityActorName({
+      userId: null,
+      userEmail: null,
+      profileFullName: null,
+    })).rejects.toThrow("A signed-in staff profile with a valid full name is required.");
+
+    await expect(resolveCanonicalActivityActorName({
+      userId: "   ",
+      profileFullName: "System",
+    })).rejects.toThrow("A signed-in staff profile with a valid full name is required.");
+  });
+
   it("strips legacy role prefixes and accepts canonical full names", () => {
     expect(normalizeCanonicalActivityActorName("Admin - Nipun Tantia")).toBe("Nipun Tantia");
     expect(normalizeCanonicalActivityActorName("Field Agent - Mandeep Singh")).toBe("Mandeep Singh");

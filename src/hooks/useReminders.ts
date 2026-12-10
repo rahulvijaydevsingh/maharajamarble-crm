@@ -500,8 +500,18 @@ export function useReminders(entityType?: string, entityId?: string, assignedTo?
   const deleteReminder = async (id: string) => {
     try {
       const reminderToDelete = reminders.find((reminder) => reminder.id === id);
-      const { error } = await supabase.from("reminders").delete().eq("id", id);
+      // A delete that matches no row is NOT an error for PostgREST, so the
+      // affected row is requested explicitly: an empty result means the RLS
+      // policy blocked the write.
+      const { data: deletedRows, error } = await supabase
+        .from("reminders")
+        .delete()
+        .eq("id", id)
+        .select("id");
       if (error) throw error;
+      if (!deletedRows || deletedRows.length === 0) {
+        throw new Error("You do not have permission to delete this reminder.");
+      }
       setReminders((prev) => prev.filter((reminder) => reminder.id !== id));
       if (reminderToDelete) {
         void mirrorReminderActivity("reminder_deleted", reminderToDelete);

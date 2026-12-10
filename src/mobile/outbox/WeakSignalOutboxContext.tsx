@@ -36,6 +36,8 @@ import {
   isForceSavedMutation,
   loadOutbox,
   markNeedsReview,
+  OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE,
+  parkTerminalOutboxFailure,
   readMutationPhone,
   removeFromOutbox,
   saveOutbox,
@@ -287,7 +289,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
   const creatorValue = requireSafeStaffName(
     profile?.full_name ?? null,
     profile?.full_name ?? null,
-    'System',
+    '',
   );
 
   const applyMutation = useCallback(
@@ -311,10 +313,19 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
           }
 
           const { forceSave, ...leadPayload } = toRecord(payload.lead);
-          await addLead({
-            ...leadPayload,
-            created_by: creatorValue,
-          } as unknown as Parameters<typeof addLead>[0]);
+          // A queued lead can never be attributed without a staff full name.
+          // The mutation is parked for review instead of writing "System".
+          if (!creatorValue) {
+            throw new Error(OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE);
+          }
+          await addLead(
+            {
+              ...leadPayload,
+              created_by: creatorValue,
+            } as unknown as Parameters<typeof addLead>[0],
+            // The outbox reports the failure once, through the drawer.
+            { suppressToast: true },
+          );
           return { ok: true };
         }
         case 'update_lead': {
@@ -326,6 +337,8 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
           await updateLead(
             payload.leadId as string,
             updates as unknown as Parameters<typeof updateLead>[1],
+            // The outbox reports the failure once, through the drawer.
+            { suppressToast: true },
           );
           return { ok: true };
         }
@@ -531,7 +544,22 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
               continue;
             }
             remaining.push(withIncrementedAttempt(mutation));
-          } catch {
+          } catch (error) {
+            // A TERMINAL failure (the database rejected the write) must never
+            // be retried in a loop — it is parked for review instead.
+            const parked = parkTerminalOutboxFailure(mutation, error);
+            if (parked) {
+              remaining.push(parked);
+              // A mutation that was already parked is skipped by the
+              // `needs_review` branch above, so this toast fires exactly
+              // once per terminal failure.
+              toast({
+                title: 'Sync paused',
+                description: parked.conflictMessage,
+                variant: 'destructive',
+              });
+              continue;
+            }
             remaining.push(withIncrementedAttempt(mutation));
           }
         }

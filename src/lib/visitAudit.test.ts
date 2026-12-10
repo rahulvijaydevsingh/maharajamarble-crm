@@ -21,6 +21,18 @@ describe("visit audit helpers", () => {
     expect(validateLiveVisitPhotoRecency(now - 2 * 60_000, null, now).valid).toBe(true);
   });
 
+  it("blocks a stale EXIF capture even when the file timestamp is fresh", () => {
+    // A gallery photo whose file timestamp was refreshed by the picker must
+    // still be rejected when its EXIF capture time is old.
+    const now = Date.parse("2026-12-10T10:00:00.000Z");
+    const freshFileStamp = now - 30_000;
+    const staleExifCapture = now - 45 * 60_000;
+    const result = validateLiveVisitPhotoRecency(freshFileStamp, staleExifCapture, now);
+    expect(result.valid).toBe(false);
+    // The EXIF capture time is the reference, not the file timestamp.
+    expect(result.referenceAtMs).toBe(staleExifCapture);
+  });
+
   it("keeps audit_flagged a real boolean on a clean on-site visit", () => {
     const location = sample(30.7046, 76.7179);
     const result = evaluateSiteVisitAudit({

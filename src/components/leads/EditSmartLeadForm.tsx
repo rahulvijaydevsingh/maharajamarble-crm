@@ -532,13 +532,15 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
     } catch (error) {
       console.error("Failed to update lead and professional links:", error);
       const duplicateError = isDuplicateLeadDbError(error);
-      toast({
-        title: duplicateError ? "Duplicate lead blocked" : "Error updating lead",
-        description: duplicateError
-          ? "An active lead already uses this phone number. Verify the phone and designation, then retry."
-          : error instanceof Error ? error.message : "Failed to update lead. Please try again.",
-        variant: "destructive",
-      });
+      // useLeads.updateLead already owns the duplicate toast. A second one
+      // here would stack two error messages on top of each other.
+      if (!duplicateError) {
+        toast({
+          title: "Error updating lead",
+          description: error instanceof Error ? error.message : "Failed to update lead. Please try again.",
+          variant: "destructive",
+        });
+      }
     } finally {
       isSubmittingRef.current = false;
       setIsSubmitting(false);

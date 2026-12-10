@@ -64,8 +64,14 @@ export function useKitActivityLog() {
       insertData.customer_id = entityId;
     }
 
-    const { error } = await supabase.from('activity_log').insert([insertData]);
-    if (error) throw error;
+    // The KIT mutation itself already succeeded. A failed timeline mirror
+    // must never abort the caller, so it is logged and swallowed.
+    try {
+      const { error } = await supabase.from('activity_log').insert([insertData]);
+      if (error) throw error;
+    } catch (activityError) {
+      console.warn('[KIT activity] The activity timeline entry could not be written.', activityError);
+    }
 
     // Keep the staff audit feed in parity without allowing a secondary log
     // failure to undo the primary KIT activity.

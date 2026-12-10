@@ -31,7 +31,13 @@ vi.mock("@/lib/staffActivityLogger", () => ({
   logToStaffActivity: vi.fn(),
 }));
 
-import { submitManualActivity, validateManualActivityInput, buildManualActivityEntityColumns } from "@/lib/manualActivityService";
+import {
+  SITE_VISIT_REQUIRES_AUDIT_MESSAGE,
+  buildManualActivityEntityColumns,
+  hasVerifiedSiteVisitAudit,
+  submitManualActivity,
+  validateManualActivityInput,
+} from "@/lib/manualActivityService";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 
 describe("manual activity service", () => {
@@ -72,7 +78,8 @@ describe("manual activity service", () => {
     expect(validateManualActivityInput({ activityType: "meeting", description: "long enough", activityTimestamp: new Date(10 * 60_000).toISOString(), nowMs: 0 }).valid).toBe(false);
     expect(validateManualActivityInput({ activityType: "meeting", description: "long enough", attachments: Array.from({ length: 11 }, () => ({ name: "a", type: "image/jpeg", size: 10 })) }).valid).toBe(false);
     expect(validateManualActivityInput({ activityType: "meeting", description: "long enough", attachments: [{ name: "a", type: "image/jpeg", size: 6 * 1024 * 1024 }] }).valid).toBe(false);
-    expect(validateManualActivityInput({ activityType: "site_visit", description: "x", allowShortDescription: true }).valid).toBe(true);
+    // A site visit without a live GPS audit is no longer accepted.
+    expect(validateManualActivityInput({ activityType: "site_visit", description: "x", allowShortDescription: true }).valid).toBe(false);
   });
 
   it("maps lead, customer and professional records to the correct activity columns", () => {
@@ -92,6 +99,55 @@ describe("manual activity service", () => {
     expect(mocks.remove).toHaveBeenCalled();
     expect(mocks.deleteEqType).toHaveBeenCalledWith("source_type", "activity");
     expect(logToStaffActivity).not.toHaveBeenCalled();
+  });
+
+  it("refuses a site visit that carries no live GPS audit", () => {
+    const auditedMetadata = {
+      visit_source: "mobile_log_visit",
+      location_audit: { plus_code: "7J9X+2R Churu", audit_flagged: false },
+    };
+    const refused = validateManualActivityInput({
+      activityType: "site_visit",
+      description: "Visited the site and met the owner",
+      allowShortDescription: true,
+    });
+    expect(refused.valid).toBe(false);
+    expect(refused.message).toBe(SITE_VISIT_REQUIRES_AUDIT_MESSAGE);
+
+    // A real audit passes the guard.
+    expect(validateManualActivityInput({
+      activityType: "site_visit",
+      description: "Visited the site and met the owner",
+      allowShortDescription: true,
+      metadata: auditedMetadata,
+    }).valid).toBe(true);
+
+    // The desktop escape hatch has to be explicit.
+    expect(validateManualActivityInput({
+      activityType: "site_visit",
+      description: "Visited the site and met the owner",
+      allowShortDescription: true,
+      allowUnverifiedSiteVisit: true,
+    }).valid).toBe(true);
+  });
+
+  it("never accepts a falsified location audit", () => {
+    expect(hasVerifiedSiteVisitAudit(null)).toBe(false);
+    expect(hasVerifiedSiteVisitAudit({ visit_source: "desktop_manual" })).toBe(false);
+    // A string "false" is not a boolean flag.
+    expect(hasVerifiedSiteVisitAudit({
+      visit_source: "mobile_log_visit",
+      location_audit: { plus_code: "7J9X+2R Churu", audit_flagged: "false" },
+    })).toBe(false);
+    // An empty Plus Code is no audit at all.
+    expect(hasVerifiedSiteVisitAudit({
+      visit_source: "mobile_log_visit",
+      location_audit: { plus_code: "   ", audit_flagged: false },
+    })).toBe(false);
+    expect(hasVerifiedSiteVisitAudit({
+      visit_source: "mobile_log_visit",
+      location_audit: { plus_code: "7J9X+2R Churu", audit_flagged: false },
+    })).toBe(true);
   });
 
   it("mirrors successful activity inserts to staff_activity_log", async () => {

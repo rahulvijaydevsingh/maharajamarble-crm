@@ -34,6 +34,33 @@ export interface ValidateManualActivityInput {
   attachments?: readonly Pick<File, "name" | "type" | "size">[];
   allowShortDescription?: boolean;
   nowMs?: number;
+  metadata?: Record<string, unknown> | null;
+  allowUnverifiedSiteVisit?: boolean;
+}
+
+/**
+ * The message shown when a site visit is filed without a live GPS audit.
+ */
+export const SITE_VISIT_REQUIRES_AUDIT_MESSAGE =
+  "Site visits on mobile must be logged using Log Visit with live GPS and photo proof.";
+
+/**
+ * True when the payload carries a real, audited site visit.
+ *
+ * A verified visit is tagged `visit_source: 'mobile_log_visit'` and carries a
+ * `location_audit` object with a non-empty Plus Code and a real boolean
+ * `audit_flagged`. Anything else — a desktop manual entry, a legacy row, a
+ * hand-written payload — is NOT a verified visit.
+ */
+export function hasVerifiedSiteVisitAudit(metadata: Record<string, unknown> | null | undefined): boolean {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
+  if (metadata.visit_source !== "mobile_log_visit") return false;
+  const audit = metadata.location_audit;
+  if (!audit || typeof audit !== "object" || Array.isArray(audit)) return false;
+  const record = audit as Record<string, unknown>;
+  const plusCode = record.plus_code;
+  if (typeof plusCode !== "string" || plusCode.trim().length === 0) return false;
+  return typeof record.audit_flagged === "boolean";
 }
 
 export interface SubmitManualActivityParams {
@@ -50,10 +77,26 @@ export interface SubmitManualActivityParams {
   profileFullName: string | null;
   skipPreparation?: boolean;
   allowShortDescription?: boolean;
+  /**
+   * Desktop-only escape hatch for a site visit without a live GPS audit.
+   *
+   * It is never set on mobile: a mobile site visit has to go through the
+   * audited Log Visit sheet. When it is used the row is tagged
+   * `visit_source: 'desktop_manual'` so the timeline can tell an audited
+   * visit from an unverified one.
+   */
+  allowUnverifiedSiteVisit?: boolean;
 }
 
 export function validateManualActivityInput(input: ValidateManualActivityInput): { valid: boolean; message?: string } {
   if (!input.activityType || !input.activityType.trim()) return { valid: false, message: "Please select an activity type." };
+  if (
+    input.activityType === "site_visit" &&
+    input.allowUnverifiedSiteVisit !== true &&
+    !hasVerifiedSiteVisitAudit(input.metadata)
+  ) {
+    return { valid: false, message: SITE_VISIT_REQUIRES_AUDIT_MESSAGE };
+  }
   if (!input.allowShortDescription && (input.description || "").trim().length < MANUAL_ACTIVITY_MIN_DESCRIPTION_LENGTH) {
     return { valid: false, message: "Description must be at least " + MANUAL_ACTIVITY_MIN_DESCRIPTION_LENGTH + " characters." };
   }
@@ -120,6 +163,8 @@ export async function submitManualActivity(params: SubmitManualActivityParams) {
     activityTimestamp: params.activityTimestamp,
     attachments: params.attachments,
     allowShortDescription: params.allowShortDescription,
+    metadata: params.metadata,
+    allowUnverifiedSiteVisit: params.allowUnverifiedSiteVisit,
   });
   if (!validation.valid) throw new Error(validation.message || "Activity details are invalid.");
   if (!params.entityId) throw new Error("Choose a related record before saving the activity.");
@@ -185,7 +230,13 @@ export async function submitManualActivity(params: SubmitManualActivityParams) {
       user_id: params.userId,
       user_name: userName,
       attachments: uploadedFiles,
-      metadata: { ...(params.metadata || {}), entity_name: params.entityName } as Json,
+      metadata: {
+        ...(params.metadata || {}),
+        ...(params.activityType === "site_visit" && params.allowUnverifiedSiteVisit === true
+          ? { visit_source: "desktop_manual" }
+          : {}),
+        entity_name: params.entityName,
+      } as Json,
     };
     const activityResult = await supabase.from("activity_log").insert(activity).select("*").single();
     if (activityResult.error || !activityResult.data) throw activityResult.error || new Error("Activity log entry could not be saved.");

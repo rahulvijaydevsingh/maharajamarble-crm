@@ -119,6 +119,10 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
         userEmail: user?.email ?? null,
         profileFullName: profile?.full_name ?? null,
         metadata: { manual_entry: true },
+        // The desktop may file a site visit without a live GPS audit; the row
+        // is tagged `visit_source: 'desktop_manual'` so the timeline never
+        // presents it as an audited visit.
+        allowUnverifiedSiteVisit: activityType === "site_visit",
       });
 
       toast({

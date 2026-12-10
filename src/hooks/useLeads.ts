@@ -77,11 +77,22 @@ export interface LeadInsert {
   updated_by?: string | null;
 }
 
+/**
+ * Options of a lead mutation.
+ *
+ * `suppressToast` is used by the offline outbox: the replay reports the
+ * failure once, through the outbox drawer, instead of showing a toast for
+ * every retry.
+ */
+export interface LeadMutationOptions {
+  suppressToast?: boolean;
+}
+
 interface LeadsStore {
   leads: Lead[];
   loading: boolean;
-  addLead: (lead: LeadInsert) => Promise<Lead>;
-  updateLead: (id: string, updates: Partial<LeadInsert>) => Promise<Lead>;
+  addLead: (lead: LeadInsert, options?: LeadMutationOptions) => Promise<Lead>;
+  updateLead: (id: string, updates: Partial<LeadInsert>, options?: LeadMutationOptions) => Promise<Lead>;
   deleteLead: (id: string) => Promise<void>;
   refetch: () => Promise<void>;
 }
@@ -117,7 +128,7 @@ function useLeadsStore(): LeadsStore {
     }
   };
 
-  const addLead = async (lead: LeadInsert) => {
+  const addLead = async (lead: LeadInsert, options?: LeadMutationOptions) => {
     try {
       const creatorName = profile?.full_name?.trim();
       if (!creatorName) {
@@ -145,18 +156,20 @@ function useLeadsStore(): LeadsStore {
       setLeads((prev) => upsertLeadById(prev, data));
       return data;
     } catch (error: any) {
-      toast({
-        title: isDuplicateLeadDbError(error) ? "Duplicate lead blocked" : "Error adding lead",
-        description: isDuplicateLeadDbError(error)
-          ? duplicateLeadErrorMessage(error)
-          : error.message,
-        variant: "destructive",
-      });
+      if (options?.suppressToast !== true) {
+        toast({
+          title: isDuplicateLeadDbError(error) ? "Duplicate lead blocked" : "Error adding lead",
+          description: isDuplicateLeadDbError(error)
+            ? duplicateLeadErrorMessage(error)
+            : error.message,
+          variant: "destructive",
+        });
+      }
       throw error;
     }
   };
 
-  const updateLead = async (id: string, updates: Partial<LeadInsert>) => {
+  const updateLead = async (id: string, updates: Partial<LeadInsert>, options?: LeadMutationOptions) => {
     try {
       const prevLead = leads.find((l) => l.id === id);
       const phoneChanged = updates.phone !== undefined && updates.phone !== (prevLead?.phone ?? "");
@@ -238,13 +251,15 @@ function useLeadsStore(): LeadsStore {
 
       return data;
     } catch (error: any) {
-      toast({
-        title: isDuplicateLeadDbError(error) ? "Duplicate lead blocked" : "Error updating lead",
-        description: isDuplicateLeadDbError(error)
-          ? duplicateLeadErrorMessage(error)
-          : error.message,
-        variant: "destructive",
-      });
+      if (options?.suppressToast !== true) {
+        toast({
+          title: isDuplicateLeadDbError(error) ? "Duplicate lead blocked" : "Error updating lead",
+          description: isDuplicateLeadDbError(error)
+            ? duplicateLeadErrorMessage(error)
+            : error.message,
+          variant: "destructive",
+        });
+      }
       throw error;
     }
   };

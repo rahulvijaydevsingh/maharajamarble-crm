@@ -154,7 +154,7 @@ export function useEntityAttachments(
   }, [rows]);
 
   const mirrorAttachmentActivity = async (
-    activityType: "attachment_uploaded" | "attachment_deleted",
+    activityType: "attachment_added" | "attachment_removed",
     actionType: "upload_attachment" | "delete_attachment",
     attachment: { id?: string; file_name: string; file_path?: string | null },
   ) => {
@@ -170,12 +170,12 @@ export function useEntityAttachments(
         : entityType === "customer"
           ? { customer_id: entityId }
           : { related_entity_type: "professional", related_entity_id: entityId };
-      const description = `${activityType === "attachment_uploaded" ? "Uploaded" : "Deleted"} attachment: ${attachment.file_name}`;
+      const description = `${activityType === "attachment_added" ? "Uploaded" : "Deleted"} attachment: ${attachment.file_name}`;
       const { error } = await supabase.from("activity_log" as any).insert({
         ...entityFields,
         activity_type: activityType,
         activity_category: "attachment",
-        title: activityType === "attachment_uploaded" ? "Attachment Uploaded" : "Attachment Deleted",
+        title: activityType === "attachment_added" ? "Attachment Uploaded" : "Attachment Removed",
         description,
         user_id: user?.id ?? null,
         user_name: userName,
@@ -259,7 +259,7 @@ export function useEntityAttachments(
           }
           uploaded += 1;
           if (uploadOptions.logActivity !== false) {
-            void mirrorAttachmentActivity("attachment_uploaded", "upload_attachment", {
+            void mirrorAttachmentActivity("attachment_added", "upload_attachment", {
               id: insertedAttachment?.id,
               file_name: preparedFile.name,
               file_path: filePath,
@@ -301,15 +301,32 @@ export function useEntityAttachments(
           return false;
         }
 
-        if (attachment.file_path) {
-          const { error: storageError } = await supabase.storage.from(BUCKET).remove([attachment.file_path]);
-          if (storageError) throw storageError;
+        // The database row is deleted FIRST. A delete that matches no row is
+        // NOT an error for PostgREST, so the affected row is requested
+        // explicitly — an empty result means the RLS policy blocked the write
+        // and the Storage object must not be touched.
+        const { data: deletedRows, error } = await supabase
+          .from("entity_attachments")
+          .delete()
+          .eq("id", attachmentId)
+          .select("id");
+        if (error) throw error;
+        if (!deletedRows || deletedRows.length === 0) {
+          throw new Error("You do not have permission to delete this attachment.");
         }
 
-        const { error } = await supabase.from("entity_attachments").delete().eq("id", attachmentId);
-        if (error) throw error;
+        // The row is gone, so the Storage object is cleaned up afterwards. A
+        // failed cleanup leaves an orphan file, which is recoverable — a
+        // deleted file behind a live row is not.
+        if (attachment.file_path) {
+          const { error: storageError } = await supabase.storage.from(BUCKET).remove([attachment.file_path]);
+          if (storageError) {
+            console.warn("[entity attachments] The file could not be removed from storage.", storageError);
+          }
+        }
+
         setRows((prev) => prev.filter((r) => r.id !== attachmentId));
-        void mirrorAttachmentActivity("attachment_deleted", "delete_attachment", {
+        void mirrorAttachmentActivity("attachment_removed", "delete_attachment", {
           id: attachment.id,
           file_name: attachment.file_name,
           file_path: attachment.file_path,

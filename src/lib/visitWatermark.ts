@@ -7,6 +7,18 @@ export interface VisitWatermarkStamp {
   accuracyM?: number;
 }
 
+export interface VisitWatermarkResult {
+  /** The photo to store. */
+  file: File;
+  /**
+   * True when the IST stamp, the Plus Code and the staff name were burned
+   * into the pixels. False means the canvas failed and the shared compressor
+   * produced an un-stamped fallback — the caller must not claim that the
+   * photo was watermarked.
+   */
+  watermarked: boolean;
+}
+
 export function formatIstVisitStamp(date: Date): string {
   return new Intl.DateTimeFormat("en-IN", {
     timeZone: "Asia/Kolkata",
@@ -38,10 +50,10 @@ function canvasToBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob>
 }
 
 /** Compresses a fresh visit photo and burns its IST time, Plus Code and canonical staff name into the pixels. */
-export async function compressAndWatermarkVisitPhoto(
+export async function compressAndWatermarkVisitPhotoWithStatus(
   rawFile: File,
   stamp: VisitWatermarkStamp,
-): Promise<File> {
+): Promise<VisitWatermarkResult> {
   let objectUrl: string | null = null;
   try {
     objectUrl = URL.createObjectURL(rawFile);
@@ -90,14 +102,15 @@ export async function compressAndWatermarkVisitPhoto(
         initialQuality: 0.4,
       });
     }
-    return watermarked;
+    return { file: watermarked, watermarked: true };
   } catch (error) {
     console.warn("[site visit] Watermark canvas failed; using the shared image compressor.", error);
-    return compressImageFile(rawFile, {
+    const fallback = await compressImageFile(rawFile, {
       maxDimension: 1024,
       maxSizeBytes: 200 * 1024,
       initialQuality: 0.8,
     });
+    return { file: fallback, watermarked: false };
   } finally {
     if (objectUrl) {
       try {
@@ -107,4 +120,15 @@ export async function compressAndWatermarkVisitPhoto(
       }
     }
   }
+}
+
+/**
+ * Backwards-compatible wrapper around {@link compressAndWatermarkVisitPhotoWithStatus}.
+ */
+export async function compressAndWatermarkVisitPhoto(
+  rawFile: File,
+  stamp: VisitWatermarkStamp,
+): Promise<File> {
+  const result = await compressAndWatermarkVisitPhotoWithStatus(rawFile, stamp);
+  return result.file;
 }

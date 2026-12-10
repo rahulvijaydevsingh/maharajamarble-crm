@@ -12,7 +12,7 @@
  * `extractGPSFromExif` and `src/lib/imageCompression.ts`'s `compressImageFile`).
  */
 
-import { extractGPSFromExif, coordinatesToPlusCode } from '@/lib/plusCode';
+import { extractGPSFromExif, extractExifCapturedAt, coordinatesToPlusCode } from '@/lib/plusCode';
 import { compressImageFile } from '@/lib/imageCompression';
 
 export interface ExifGpsFix {
@@ -46,6 +46,31 @@ export async function readExifGps(rawFile: File): Promise<ExifGpsFix | null> {
       longitude,
       plusCode: coordinatesToPlusCode(latitude, longitude),
     };
+  } catch {
+    // A photo without usable EXIF metadata is normal — never block the upload.
+    return null;
+  }
+}
+
+/**
+ * Reads the capture timestamp of a raw photo out of its EXIF block.
+ *
+ * Returns the device-local epoch milliseconds, or `null` when the photo
+ * carries no EXIF timestamp (a PNG, a PDF or a JPEG without EXIF). The
+ * timestamp is a hint: the caller still decides whether the photo is fresh
+ * enough to be used as visit proof.
+ */
+export async function readExifCaptureTime(rawFile: File): Promise<number | null> {
+  if (!rawFile) return null;
+  const isPdf =
+    rawFile.type === 'application/pdf' ||
+    (rawFile.name ?? '').toLowerCase().endsWith('.pdf');
+  if (isPdf) return null;
+
+  try {
+    const capturedAt = await extractExifCapturedAt(rawFile);
+    if (capturedAt === null || !Number.isFinite(capturedAt)) return null;
+    return capturedAt;
   } catch {
     // A photo without usable EXIF metadata is normal — never block the upload.
     return null;

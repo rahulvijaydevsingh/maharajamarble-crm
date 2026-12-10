@@ -152,7 +152,23 @@ async function handleLeads(supabase: any, method: string, pathParts: string[], u
   }
 
   if (method === "PUT" && id) {
-    const { data, error } = await supabase.from("leads").update(body).eq("id", id).select().single();
+    // The attribution columns store a staff full name, never an email or a
+    // UUID (INVARIANT-04), so they are resolved before the write.
+    const updatePayload: Record<string, unknown> = { ...(body || {}) };
+    for (const field of ["assigned_to", "updated_by"]) {
+      const raw = updatePayload[field];
+      if (raw === undefined || raw === null || raw === "") continue;
+      const resolved = await resolveApiStaffFullName(supabase, String(raw));
+      if (!resolved) {
+        return {
+          success: false,
+          error: field + " must be an existing staff member.",
+          code: "VALIDATION",
+        };
+      }
+      updatePayload[field] = resolved;
+    }
+    const { data, error } = await supabase.from("leads").update(updatePayload).eq("id", id).select().single();
     if (error?.code === "23505") {
       return { success: false, error: "An active lead already exists with this phone number.", code: "DUPLICATE_ACTIVE_LEAD_PHONE" };
     }

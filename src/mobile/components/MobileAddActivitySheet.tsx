@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { CalendarClock, Camera, Check, Loader2, Paperclip, X } from "lucide-react";
+import { CalendarClock, Camera, Check, Loader2, MapPin, Paperclip, X } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { MANUAL_ACTIVITY_TYPES } from "@/constants/activityLogConstants";
@@ -10,6 +10,15 @@ import {
   validateManualActivityInput,
   type ManualActivityEntityType,
 } from "@/lib/manualActivityService";
+
+/**
+ * The manual activity types the mobile sheet may file.
+ *
+ * `site_visit` is deliberately NOT offered here: a mobile site visit has to
+ * go through the audited Log Visit sheet, which captures a live GPS fix and a
+ * watermarked photo. A sheet entry would carry no location audit at all.
+ */
+const MOBILE_ACTIVITY_TYPES = MANUAL_ACTIVITY_TYPES.filter((item) => item.value !== "site_visit");
 
 function toLocalDateTimeInput(date: Date): string {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -22,6 +31,11 @@ export interface MobileAddActivitySheetProps {
   entityName: string;
   onOpenChange: (open: boolean) => void;
   onLogged?: () => void;
+  /**
+   * Opens the audited Log Visit sheet. When it is not provided the sheet
+   * simply does not offer the site-visit shortcut.
+   */
+  onSwitchToLogVisit?: () => void;
 }
 
 export function MobileAddActivitySheet({
@@ -31,6 +45,7 @@ export function MobileAddActivitySheet({
   entityName,
   onOpenChange,
   onLogged,
+  onSwitchToLogVisit,
 }: MobileAddActivitySheetProps) {
   const { user, profile } = useAuth();
   const { toast } = useToast();
@@ -53,7 +68,7 @@ export function MobileAddActivitySheet({
   }, [open, entityId]);
 
   const selectedActivity = useMemo(
-    () => MANUAL_ACTIVITY_TYPES.find((item) => item.value === activityType),
+    () => MOBILE_ACTIVITY_TYPES.find((item) => item.value === activityType),
     [activityType],
   );
 
@@ -132,8 +147,18 @@ export function MobileAddActivitySheet({
           </button>
         </header>
 
+        {onSwitchToLogVisit ? (
+          <button
+            type="button"
+            onClick={onSwitchToLogVisit}
+            className="w-full min-h-[44px] rounded-[12px] border border-[#C9A84C] bg-[#FFF9E8] px-3 text-xs font-semibold text-[#1A1A2E] flex items-center justify-center gap-2"
+          >
+            <MapPin className="h-4 w-4" /> Logging a Site Visit? Use Log Visit (GPS + Photo)
+          </button>
+        ) : null}
+
         <div className="grid grid-cols-3 gap-2">
-          {MANUAL_ACTIVITY_TYPES.map((item) => {
+          {MOBILE_ACTIVITY_TYPES.map((item) => {
             const Icon = item.icon;
             const active = activityType === item.value;
             return (

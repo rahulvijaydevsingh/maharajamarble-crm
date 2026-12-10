@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { toAuditFlaggedBoolean } from "../_shared/siteVisitAudit.ts";
+import { resolveActiveProfilesByRoles } from "../_shared/staffRecipients.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -342,19 +343,13 @@ async function executeAction(
           roleRecipients.push('admin', 'super_admin');
         }
         if (recipients?.includes("all_admins")) {
-          const { data: adminProfiles, error: adminProfilesError } = await supabase
-            .from("profiles")
-            .select("id, email, user_roles!inner(role)")
-            .in("user_roles.role", ["admin", "super_admin"])
-            .eq("is_active", true);
-          if (adminProfilesError) {
-            console.error("[Automation] Error fetching all-admin recipients:", adminProfilesError);
-          }
-          if (adminProfiles) {
-            for (const profile of adminProfiles) {
-              if (profile.id && profile.email && !resolvedProfiles.some((entry) => entry.id === profile.id)) {
-                resolvedProfiles.push({ id: profile.id, email: profile.email });
-              }
+          // Two plain queries: `profiles` and `user_roles` have no foreign key
+          // between them, so an embedded role relation on the profile
+          // query would fail with PGRST200.
+          const adminProfiles = await resolveActiveProfilesByRoles(supabase, ["admin", "super_admin"]);
+          for (const profile of adminProfiles) {
+            if (!resolvedProfiles.some((entry) => entry.id === profile.id)) {
+              resolvedProfiles.push({ id: profile.id, email: profile.email });
             }
           }
         }
@@ -366,19 +361,11 @@ async function executeAction(
         }
 
         if (roleRecipients.length > 0) {
-          const { data: roleProfiles, error: profilesError } = await supabase
-            .from('profiles')
-            .select('id, email, user_roles!inner(role)')
-            .in('user_roles.role', roleRecipients)
-            .eq('is_active', true);
-
-          if (profilesError) console.error('[Automation] Error fetching role profiles:', profilesError);
-
-          if (roleProfiles) {
-            for (const p of roleProfiles) {
-              if (p.email && !resolvedProfiles.some(rp => rp.id === p.id)) {
-                resolvedProfiles.push({ id: p.id, email: p.email });
-              }
+          // Same two-step lookup as `all_admins` — no embedded relation.
+          const roleProfiles = await resolveActiveProfilesByRoles(supabase, roleRecipients);
+          for (const profile of roleProfiles) {
+            if (!resolvedProfiles.some((entry) => entry.id === profile.id)) {
+              resolvedProfiles.push({ id: profile.id, email: profile.email });
             }
           }
         }

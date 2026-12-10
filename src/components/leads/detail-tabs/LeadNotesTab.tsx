@@ -8,6 +8,7 @@ import { Lead } from '@/hooks/useLeads';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
+import type { Json } from '@/integrations/supabase/types';
 import { logToStaffActivity } from '@/lib/staffActivityLogger';
 import { resolveCanonicalActivityActorName, sortLeadActivityNotes } from '@/lib/activityAttribution';
 import { formatDistanceToNow } from 'date-fns';
@@ -36,7 +37,9 @@ interface Note {
 }
 
 export function LeadNotesTab({ lead }: LeadNotesTabProps) {
-  const { user, profile } = useAuth();
+  const { user, profile, isAdmin } = useAuth();
+  // The activity_log RLS policy allows UPDATE/DELETE for admins only.
+  const canManageNotes = isAdmin();
   const { toast } = useToast();
   const [notes, setNotes] = useState<Note[]>([]);
   const [isAdding, setIsAdding] = useState(false);
@@ -138,15 +141,22 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
   };
 
   const handleDeleteNote = async (note: Note) => {
-    if (note.isInitial) return;
+    if (note.isInitial || !canManageNotes) return;
     try {
-      const { error } = await supabase
-        .from('activity_log' as any)
+      // A delete that matches no row is NOT an error for PostgREST, so the
+      // affected row is requested explicitly: an empty result means the RLS
+      // policy blocked the write.
+      const { data: deletedRows, error } = await supabase
+        .from('activity_log')
         .delete()
         .eq('id', note.id)
         .eq('lead_id', lead.id)
-        .eq('activity_type', 'custom_note');
+        .eq('activity_type', 'custom_note')
+        .select('id');
       if (error) throw error;
+      if (!deletedRows || deletedRows.length === 0) {
+        throw new Error('You do not have permission to modify this note.');
+      }
       setNotes((previous) => previous.filter((item) => item.id !== note.id));
 
       try {
@@ -169,17 +179,23 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
   };
 
   const handleTogglePin = async (note: Note) => {
-    if (note.isInitial) return;
+    if (note.isInitial || !canManageNotes) return;
     const currentPinned = note.metadata?.pinned === true;
     const metadata = { ...note.metadata, pinned: !currentPinned };
     try {
-      const { error } = await supabase
-        .from('activity_log' as any)
-        .update({ metadata })
+      // Same as the delete: the affected row is requested explicitly so a
+      // blocked write can never be reported as a success.
+      const { data: updatedRows, error } = await supabase
+        .from('activity_log')
+        .update({ metadata: metadata as Json })
         .eq('id', note.id)
         .eq('lead_id', lead.id)
-        .eq('activity_type', 'custom_note');
+        .eq('activity_type', 'custom_note')
+        .select('id');
       if (error) throw error;
+      if (!updatedRows || updatedRows.length === 0) {
+        throw new Error('You do not have permission to modify this note.');
+      }
       setNotes((previous) => previous.map((item) => item.id === note.id ? { ...item, metadata } : item));
     } catch (error) {
       console.error('[lead notes] Failed to update note pin state.', error);
@@ -276,7 +292,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
                       <p className="text-sm mt-1 whitespace-pre-wrap">{note.content}</p>
                     </div>
                   </div>
-                  {!note.isInitial && (
+                  {!note.isInitial && canManageNotes && (
                     <div className="flex items-center gap-1 shrink-0">
                       <Button
                         variant="ghost"

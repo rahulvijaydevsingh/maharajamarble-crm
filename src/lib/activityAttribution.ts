@@ -42,7 +42,11 @@ export async function resolveCanonicalActivityActorName(input: {
   }
 
   const userId = input.userId?.trim();
-  if (!userId) return "System";
+  if (!userId) {
+    // "System" is not a person. An unattributable activity is rejected
+    // instead of being written with a placeholder name.
+    throw new Error("A signed-in staff profile with a valid full name is required.");
+  }
 
   const cached = actorNameCache.get(userId);
   const safeCached = normalizeCanonicalActivityActorName(cached, input.userEmail);
