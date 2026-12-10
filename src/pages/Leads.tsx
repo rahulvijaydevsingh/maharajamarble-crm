@@ -27,6 +27,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useStaffActivityLog } from "@/hooks/useStaffActivityLog";
 import { isProfessionalDesignation, mapDesignationToProfessionalType, normalizePhone } from "@/lib/professionalResolver";
 import { buildReferralLinkInsert } from "@/lib/professionalLeadAssociations";
+import { isDuplicateLeadDbError } from "@/lib/leadDuplicateCheck";
 
 const isStaffFullName = (value: string): boolean => {
   const candidate = value.trim();
@@ -374,6 +375,9 @@ const Leads = () => {
       setAddLeadDialogOpen(false);
     } catch (error) {
       console.error("Failed to add lead:", error);
+      if (isDuplicateLeadDbError(error)) {
+        throw error;
+      }
       toast({
         title: "Unable to create lead",
         description: error instanceof Error ? error.message : "The lead could not be saved. Please try again.",

@@ -5,6 +5,11 @@ import { Json } from "@/integrations/supabase/types";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import { useAuth } from "@/contexts/AuthContext";
 import { upsertLeadById } from "@/lib/leadListMerge";
+import {
+  checkActiveLeadPhoneDuplicate,
+  formatDuplicateLeadBlockMessage,
+  isDuplicateLeadDbError,
+} from "@/lib/leadDuplicateCheck";
 
 export interface Lead {
   id: string;
@@ -105,11 +110,21 @@ function useLeadsStore(): LeadsStore {
 
   const addLead = async (lead: LeadInsert) => {
     try {
+      const creatorName = profile?.full_name?.trim();
+      if (!creatorName) {
+        throw new Error("Your staff profile needs a valid full name before a lead can be created.");
+      }
+      const duplicateCheck = await checkActiveLeadPhoneDuplicate(lead.phone, lead.designation || "owner");
+      if (!duplicateCheck.ok) throw new Error(duplicateCheck.error);
+      if (duplicateCheck.result.blocked) {
+        throw Object.assign(new Error(formatDuplicateLeadBlockMessage(duplicateCheck.result)), {
+          code: "23505",
+        });
+      }
       const leadWithCreatedBy = {
         ...lead,
-        // W8 (NEW-15): INVARIANT-04 — created_by stores the staff full_name
-        // (or the "Staff" sentinel); never the user's email address.
-        created_by: lead.created_by || profile?.full_name?.trim() || "Staff",
+        // INVARIANT-04: canonical profile full_name, never caller-supplied identity data.
+        created_by: creatorName,
       };
       const { data, error } = await supabase
         .from("leads")
@@ -122,8 +137,10 @@ function useLeadsStore(): LeadsStore {
       return data;
     } catch (error: any) {
       toast({
-        title: "Error adding lead",
-        description: error.message,
+        title: isDuplicateLeadDbError(error) ? "Duplicate lead blocked" : "Error adding lead",
+        description: isDuplicateLeadDbError(error)
+          ? "An active lead already uses this phone number. Verify the phone and designation, then retry."
+          : error.message,
         variant: "destructive",
       });
       throw error;
@@ -133,6 +150,21 @@ function useLeadsStore(): LeadsStore {
   const updateLead = async (id: string, updates: Partial<LeadInsert>) => {
     try {
       const prevLead = leads.find((l) => l.id === id);
+      const phoneChanged = updates.phone !== undefined && updates.phone !== (prevLead?.phone ?? "");
+      const designationChanged = updates.designation !== undefined && updates.designation !== (prevLead?.designation ?? "owner");
+      if (phoneChanged || designationChanged) {
+        const duplicateCheck = await checkActiveLeadPhoneDuplicate(
+          updates.phone ?? prevLead?.phone ?? "",
+          updates.designation ?? prevLead?.designation ?? "owner",
+          id,
+        );
+        if (!duplicateCheck.ok) throw new Error(duplicateCheck.error);
+        if (duplicateCheck.result.blocked) {
+          throw Object.assign(new Error(formatDuplicateLeadBlockMessage(duplicateCheck.result)), {
+            code: "23505",
+          });
+        }
+      }
       // INVARIANT-04: updated_by must store full_name string, never UUID/email
       let updatedBy: string | null = null;
       try {
@@ -147,6 +179,9 @@ function useLeadsStore(): LeadsStore {
           updatedBy = prof?.full_name ?? null;
         }
       } catch (_) {}
+      if (!updatedBy) {
+        throw new Error("Your staff profile needs a valid full name before a lead can be updated.");
+      }
       const { data, error } = await supabase
         .from("leads")
         .update({ ...updates, updated_by: updatedBy })
@@ -195,8 +230,10 @@ function useLeadsStore(): LeadsStore {
       return data;
     } catch (error: any) {
       toast({
-        title: "Error updating lead",
-        description: error.message,
+        title: isDuplicateLeadDbError(error) ? "Duplicate lead blocked" : "Error updating lead",
+        description: isDuplicateLeadDbError(error)
+          ? "An active lead already uses this phone number. Verify the phone and designation, then retry."
+          : error.message,
         variant: "destructive",
       });
       throw error;

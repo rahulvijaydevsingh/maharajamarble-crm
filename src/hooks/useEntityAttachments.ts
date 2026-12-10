@@ -239,7 +239,14 @@ export function useEntityAttachments(
     async (attachmentId: string): Promise<boolean> => {
       try {
         const attachment = rows.find((row) => row.id === attachmentId);
-        if (!attachment) return false;
+        if (!attachment) {
+          toast({
+            title: "Delete failed",
+            description: "This attachment is no longer in the list.",
+            variant: "destructive",
+          });
+          return false;
+        }
 
         if (attachment.file_path) {
           const { error: storageError } = await supabase.storage.from(BUCKET).remove([attachment.file_path]);

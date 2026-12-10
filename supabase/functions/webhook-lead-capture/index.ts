@@ -60,15 +60,24 @@ Deno.serve(async (req) => {
       .select("email, full_name")
       .eq("is_active", true);
 
-    let assignedTo = "admin";
-    if (profiles && profiles.length > 0) {
-      // Get count of leads per staff for round-robin
-      const { count } = await supabase
-        .from("leads")
-        .select("*", { count: "exact", head: true });
-      const idx = (count || 0) % profiles.length;
-      assignedTo = profiles[idx].full_name || profiles[idx].email || "admin";
+    const staffProfiles = (profiles || []).filter((profile: { full_name?: string | null }) => {
+      const fullName = profile.full_name?.trim() || "";
+      return Boolean(fullName) && !fullName.includes("@") &&
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(fullName);
+    });
+    if (staffProfiles.length === 0) {
+      return new Response(
+        JSON.stringify({ success: false, error: "No active staff profile with a valid full name is available." }),
+        { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
     }
+
+    // Round-robin only among active staff with a canonical profiles.full_name.
+    const { count } = await supabase
+      .from("leads")
+      .select("*", { count: "exact", head: true });
+    const idx = (count || 0) % staffProfiles.length;
+    const assignedTo = staffProfiles[idx].full_name!.trim();
 
     // Insert lead
     const { data: lead, error: insertError } = await supabase
@@ -92,6 +101,16 @@ Deno.serve(async (req) => {
 
     if (insertError) {
       console.error("Lead insert error:", insertError);
+      if (insertError.code === "23505") {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            error: "An active lead already exists with this phone number.",
+            code: "DUPLICATE_ACTIVE_LEAD_PHONE",
+          }),
+          { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
       return new Response(
         JSON.stringify({ success: false, error: "Failed to create lead" }),
         { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
@@ -105,7 +124,7 @@ Deno.serve(async (req) => {
       activity_category: "system",
       description: `New lead from website: ${name} (${phone})`,
       lead_id: lead.id,
-      user_name: "System",
+      user_name: assignedTo,
       metadata: { source: "webhook", assigned_to: assignedTo },
     });
 

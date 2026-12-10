@@ -73,7 +73,29 @@ function parsePagination(url: URL) {
 
 // ── HANDLERS ──
 
-async function handleLeads(supabase: any, method: string, pathParts: string[], url: URL, body: any) {
+async function resolveApiStaffFullName(supabase: ReturnType<typeof createClient>, value: string | null | undefined): Promise<string | null> {
+  const candidate = value?.trim() || "";
+  if (!candidate) return null;
+
+  let query = supabase.from("profiles").select("full_name");
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(candidate)) {
+    query = query.eq("id", candidate);
+  } else if (candidate.includes("@")) {
+    query = query.eq("email", candidate);
+  } else {
+    query = query.eq("full_name", candidate);
+  }
+
+  const { data } = await query.maybeSingle();
+  const fullName = typeof data?.full_name === "string" ? data.full_name.trim() : "";
+  if (!fullName || fullName.includes("@") ||
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(fullName)) {
+    return null;
+  }
+  return fullName;
+}
+
+async function handleLeads(supabase: any, method: string, pathParts: string[], url: URL, body: any, apiKeyOwnerId: string) {
   const id = pathParts[3]; // /v1/leads/:id
 
   if (method === "GET" && !id) {
@@ -105,14 +127,26 @@ async function handleLeads(supabase: any, method: string, pathParts: string[], u
 
   if (method === "POST") {
     if (!body?.name || !body?.phone) return { success: false, error: "name and phone required", code: "VALIDATION" };
+    const creatorName = await resolveApiStaffFullName(supabase, apiKeyOwnerId);
+    if (!creatorName) {
+      return { success: false, error: "The API key owner must have a valid staff profile full_name.", code: "VALIDATION" };
+    }
+    const assignedTo = (await resolveApiStaffFullName(supabase, body.assigned_to)) || creatorName;
     const { data, error } = await supabase.from("leads").insert({
       name: body.name, phone: body.phone, email: body.email || null,
       firm_name: body.firm_name || null, site_location: body.site_location || null,
       status: body.status || "new", priority: body.priority || 3,
-      source: body.source || "api", assigned_to: body.assigned_to || "admin",
-      created_by: body.assigned_to || "admin", designation: body.designation || "customer",
+      source: body.source || "api", assigned_to: assignedTo,
+      created_by: creatorName, designation: body.designation || "customer",
       material_interests: body.material_interests || null, notes: body.notes || null,
     }).select().single();
+    if (error?.code === "23505") {
+      return {
+        success: false,
+        error: "An active lead already exists with this phone number.",
+        code: "DUPLICATE_ACTIVE_LEAD_PHONE",
+      };
+    }
     if (error) return { success: false, error: error.message, code: "DB_ERROR" };
     return { success: true, data };
   }
@@ -470,7 +504,7 @@ Deno.serve(async (req) => {
   try {
     switch (resource) {
       case "leads":
-        result = await handleLeads(supabase, req.method, normalizedParts, url, body);
+        result = await handleLeads(supabase, req.method, normalizedParts, url, body, keyRecord.user_id);
         break;
       case "tasks":
         result = await handleTasks(supabase, req.method, normalizedParts, url, body);
@@ -501,6 +535,10 @@ Deno.serve(async (req) => {
     result = { success: false, error: "Internal server error", code: "INTERNAL_ERROR" };
   }
 
-  const status = result.success ? 200 : (result.code === "NOT_FOUND" ? 404 : result.code === "VALIDATION" ? 400 : 500);
+  const status = result.success ? 200 : (
+    result.code === "DUPLICATE_ACTIVE_LEAD_PHONE" ? 409 :
+    result.code === "NOT_FOUND" ? 404 :
+    result.code === "VALIDATION" ? 400 : 500
+  );
   return jsonRes(result, status, rlHeaders);
 });

@@ -38,6 +38,7 @@ import {
 import { Customer, useCustomers } from '@/hooks/useCustomers';
 import { useLeads } from '@/hooks/useLeads';
 import { supabase } from '@/integrations/supabase/client';
+import { isDuplicateLeadDbError } from '@/lib/leadDuplicateCheck';
 import { CustomerProfileTab } from './detail-tabs/CustomerProfileTab';
 import { CustomerQuotationsTab } from './detail-tabs/CustomerQuotationsTab';
 import { CustomerTasksTab } from './detail-tabs/CustomerTasksTab';
@@ -338,11 +339,13 @@ export function CustomerDetailView({
       
       onOpenChange(false);
     } catch (error: any) {
-      toast({
-        title: "Error",
-        description: error.message || "Failed to convert customer to lead",
-        variant: "destructive",
-      });
+      if (!isDuplicateLeadDbError(error)) {
+        toast({
+          title: "Error",
+          description: error.message || "Failed to convert customer to lead",
+          variant: "destructive",
+        });
+      }
     } finally {
       setConvertingToLead(false);
     }

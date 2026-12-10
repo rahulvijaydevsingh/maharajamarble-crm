@@ -249,3 +249,43 @@ export function canMarkLeadLost(
     conversionAction !== 'converted'
   );
 }
+
+export type PendingAttachmentDeleteKind = 'entity' | 'vault';
+
+export type AttachmentDeleteDecision =
+  | { action: 'proceed' }
+  | { action: 'busy' }
+  | { action: 'permission_unavailable'; title: string; description: string }
+  | { action: 'not_found'; title: string; description: string };
+
+export function evaluateAttachmentDeleteAction(params: {
+  kind: PendingAttachmentDeleteKind;
+  attachmentId: string;
+  isDeleting: boolean;
+  canDeleteEntityFiles: boolean;
+  canDeleteVaultFiles: boolean;
+  existingEntityIds?: readonly string[];
+  existingVaultIds?: readonly string[];
+}): AttachmentDeleteDecision {
+  if (params.isDeleting) {
+    return { action: 'busy' };
+  }
+  const permitted =
+    params.kind === 'vault' ? params.canDeleteVaultFiles : params.canDeleteEntityFiles;
+  if (!permitted) {
+    return {
+      action: 'permission_unavailable',
+      title: 'Delete unavailable',
+      description: 'Your delete permission could not be confirmed. Reopen the file and try again.',
+    };
+  }
+  const list = params.kind === 'vault' ? params.existingVaultIds : params.existingEntityIds;
+  if (list && !list.includes(params.attachmentId)) {
+    return {
+      action: 'not_found',
+      title: 'Delete failed',
+      description: 'This attachment is no longer in the list.',
+    };
+  }
+  return { action: 'proceed' };
+}

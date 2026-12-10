@@ -96,6 +96,7 @@ import {
 } from '@/mobile/lib/professionalLinkedLeads';
 import {
   canMarkLeadLost,
+  evaluateAttachmentDeleteAction,
   resolveAttachmentPreviewKind,
   resolveVerifiedPreviewPayload,
   type AttachmentPreviewKind,
@@ -1312,7 +1313,27 @@ export const EntityProfilePage: React.FC<{
 
   const confirmDeleteAttachment = useCallback(async () => {
     const target = pendingDeleteAttachment;
-    if (!target || isDeletingAttachment) return;
+    if (!target) return;
+
+    const decision = evaluateAttachmentDeleteAction({
+      kind: target.kind,
+      attachmentId: target.id,
+      isDeleting: isDeletingAttachment,
+      canDeleteEntityFiles,
+      canDeleteVaultFiles,
+      existingEntityIds: entityFiles.map((file) => file.id),
+      existingVaultIds: vaultFiles.map((file) => file.id),
+    });
+    if (decision.action === 'busy') return;
+    if (decision.action === 'permission_unavailable' || decision.action === 'not_found') {
+      setPendingDeleteAttachment(null);
+      toast({
+        title: decision.title,
+        description: decision.description,
+        variant: 'destructive',
+      });
+      return;
+    }
 
     if (target.kind === 'entity') {
       setDeletingEntityFileId(target.id);
@@ -1346,9 +1367,13 @@ export const EntityProfilePage: React.FC<{
     isDeletingAttachment,
     removeAttachment,
     refetchEntityFiles,
+    canDeleteEntityFiles,
     canDeleteVaultFiles,
+    entityFiles,
+    vaultFiles,
     deleteVaultMutation,
     refetchVault,
+    toast,
   ]);
 
   // The shared confirmation can be dismissed with Escape, but never mid-delete.

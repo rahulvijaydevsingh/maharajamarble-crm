@@ -86,6 +86,12 @@ import {
 } from "@/lib/bulkUploadColumnDetector";
 import { normalizeDropdownValue, normalizeEmail, normalizeIdentityText, normalizePhone, normalizePriorityValue, toSnakeCase } from "@/lib/bulkUploadResolvers";
 import { resolveToFullName } from "@/lib/staffIdentity";
+import { isProfessionalDesignation as isCanonicalProfessionalDesignation } from "@/lib/professionalResolver";
+import {
+  checkActiveLeadPhoneDuplicate,
+  formatDuplicateLeadBlockMessage,
+  isDuplicateLeadDbError,
+} from "@/lib/leadDuplicateCheck";
 
 interface BulkUploadDialogProps {
   open: boolean;
@@ -204,6 +210,9 @@ export function BulkUploadDialog({
   const { defaultRemindersEnabled } = useSystemSettings();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const photoInputRef = useRef<HTMLInputElement>(null);
+  const [isPreparingPhotos, setIsPreparingPhotos] = useState(false);
+  const isPreparingPhotosRef = useRef(false);
+  const photoBatchTokenRef = useRef(0);
 
   const [activeTab, setActiveTab] = useState<"excel" | "photo">("excel");
   const [step, setStep] = useState<"upload" | "select-photos" | "mapping" | "validate" | "import" | "complete">("upload");
@@ -299,7 +308,11 @@ export function BulkUploadDialog({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, step, activeTab, currentPhotoIndex]);
 
-  useEffect(() => () => revokeAllPhotoPreviewUrls(), [revokeAllPhotoPreviewUrls]);
+  useEffect(() => () => {
+    photoBatchTokenRef.current += 1;
+    isPreparingPhotosRef.current = false;
+    revokeAllPhotoPreviewUrls();
+  }, [revokeAllPhotoPreviewUrls]);
 
   // Auto-save every 30 seconds
   useEffect(() => {
@@ -313,6 +326,9 @@ export function BulkUploadDialog({
   }, [step, activeTab, photoLeads]);
 
   const resetState = () => {
+    photoBatchTokenRef.current += 1;
+    isPreparingPhotosRef.current = false;
+    setIsPreparingPhotos(false);
     revokeAllPhotoPreviewUrls();
     setStep("upload");
     setExcelFile(null);
@@ -566,6 +582,8 @@ export function BulkUploadDialog({
       const parsed: ParsedLead[] = [];
       const existingRecords = await fetchExistingRecords();
       const newProfessionalKeys = new Map<string, string>();
+      const seenBatchOwnerPhones = new Set<string>();
+      const seenBatchAnyPhones = new Set<string>();
 
       for (let i = 0; i < dataRows.length; i++) {
         const row = dataRows[i];
@@ -628,9 +646,31 @@ export function BulkUploadDialog({
         }
 
         const leadOrCustomerMatch = existingRecords.nonProfessionalByPhone.get(phone) ?? existingRecords.nonProfessionalByPhone.get(alternate_phone);
-        const isDuplicate = !!leadOrCustomerMatch;
+        let isDuplicate = !!leadOrCustomerMatch;
         const duplicateInfo = leadOrCustomerMatch?.label ?? "";
         if (leadOrCustomerMatch) warnings.push(`Duplicate: ${leadOrCustomerMatch.label}`);
+
+        const phone10 = normalizePhone(phone);
+        const isProfessionalRow = isCanonicalProfessionalDesignation(designation);
+        if (phone10.length === 10) {
+          const duplicateOutcome = await checkActiveLeadPhoneDuplicate(phone10, designation);
+          if (!duplicateOutcome.ok) {
+            errors.push("Active lead duplicate verification failed. Retry validation before importing this row.");
+          } else if (duplicateOutcome.result.blocked) {
+            isDuplicate = true;
+            errors.push(formatDuplicateLeadBlockMessage(duplicateOutcome.result));
+          } else if (isProfessionalRow && seenBatchOwnerPhones.has(phone10)) {
+            isDuplicate = true;
+            errors.push("An owner lead with this phone already appears in this import batch.");
+          } else if (!isProfessionalRow && seenBatchAnyPhones.has(phone10)) {
+            isDuplicate = true;
+            errors.push("This phone already appears in another active lead row in this import batch.");
+          }
+          if (!isDuplicate && errors.length === 0) {
+            seenBatchAnyPhones.add(phone10);
+            if (!isProfessionalRow) seenBatchOwnerPhones.add(phone10);
+          }
+        }
 
         // Validate email
         const email = mappedValue(row, mapping, "email");
@@ -648,8 +688,9 @@ export function BulkUploadDialog({
         const assignedToName = resolveToFullName(
           assignedToRaw,
           staffMembers,
-          staffMembers[0]?.name || "Unassigned",
+          staffMembers[0]?.name || "",
         );
+        if (!assignedToName) errors.push("An active staff assignee is required for this lead.");
 
         const notes = mappedInitialNote(row, mapping);
 
@@ -807,6 +848,11 @@ export function BulkUploadDialog({
   };
 
   const handleImport = async () => {
+    const creatorName = profile?.full_name?.trim();
+    if (!creatorName) {
+      toast({ title: "Import unavailable", description: "Your staff profile needs a valid full name before importing leads.", variant: "destructive" });
+      return;
+    }
     setIsImporting(true);
     setStep("import");
     setImportProgress(0);
@@ -842,6 +888,9 @@ export function BulkUploadDialog({
     let professionalsLinked = 0;
     const importProfessionalCache = new Map<string, string>();
     const importBatchId = crypto.randomUUID();
+    const seenBatchOwnerPhones = new Set<string>();
+    const seenBatchAnyPhones = new Set<string>();
+    let duplicateRowsSkipped = 0;
 
     for (let i = 0; i < validLeads.length; i++) {
       const lead = validLeads[i];
@@ -849,6 +898,29 @@ export function BulkUploadDialog({
       try {
         const dueDate = lead.next_action_date || format(addDays(new Date(), 2), "yyyy-MM-dd");
         const dueTime = lead.next_action_time || "10:00";
+        const phone10 = normalizePhone(lead.phone);
+        const isProfessionalRow = isCanonicalProfessionalDesignation(lead.designation);
+        const batchConflict = phone10.length === 10 && (
+          (isProfessionalRow && seenBatchOwnerPhones.has(phone10)) ||
+          (!isProfessionalRow && seenBatchAnyPhones.has(phone10))
+        );
+        if (phone10.length === 10) {
+          const duplicateOutcome = await checkActiveLeadPhoneDuplicate(phone10, lead.designation);
+          if (!duplicateOutcome.ok || duplicateOutcome.result.blocked || batchConflict) {
+            duplicateRowsSkipped += 1;
+            errors += 1;
+            toast({
+              title: "Duplicate lead skipped",
+              description: !duplicateOutcome.ok
+                ? "The active-lead check could not be completed. This row was not imported."
+                : duplicateOutcome.result.blocked
+                  ? formatDuplicateLeadBlockMessage(duplicateOutcome.result)
+                  : "A conflicting owner/professional phone is already present in this import batch.",
+              variant: "destructive",
+            });
+            continue;
+          }
+        }
 
         const { data: insertedLead, error } = await supabase
           .from("leads")
@@ -864,6 +936,7 @@ export function BulkUploadDialog({
           status: lead.status,
           priority: lead.priority,
           assigned_to: lead.assigned_to,
+          created_by: creatorName,
           material_interests: lead.materials.length > 0 ? lead.materials : null,
           notes: lead.notes || null,
           construction_stage: lead.construction_stage || null,
@@ -877,10 +950,24 @@ export function BulkUploadDialog({
         .single();
 
         if (error) {
-          errors++;
-          console.error("Insert error:", error);
+          if (isDuplicateLeadDbError(error)) {
+            duplicateRowsSkipped += 1;
+            errors += 1;
+            toast({
+              title: "Duplicate lead skipped",
+              description: "An active lead already uses this phone number. This row was skipped.",
+              variant: "destructive",
+            });
+          } else {
+            errors++;
+            console.error("Insert error:", error);
+          }
         } else {
           imported++;
+          if (phone10.length === 10) {
+            seenBatchAnyPhones.add(phone10);
+            if (!isProfessionalRow) seenBatchOwnerPhones.add(phone10);
+          }
 
           // Resolve the reviewed deterministic match before any professional is created.
           let primaryProfessionalId: string | null = null;
@@ -958,7 +1045,7 @@ export function BulkUploadDialog({
                 reminder: defaultRemindersEnabled,
                 reminder_time: defaultRemindersEnabled ? "30" : null,
                 lead_id: insertedLead.id,
-                created_by: profile?.full_name || user?.email || "unknown",
+                created_by: creatorName,
                 ...(primaryProfessionalId
                   ? { related_entity_type: "professional", related_entity_id: primaryProfessionalId }
                   : {}),
@@ -991,7 +1078,7 @@ export function BulkUploadDialog({
 
     const skipped = parsedLeads.filter(
       (lead) => lead.errors.length > 0 || (skipDuplicates && lead.isDuplicate) || lead.excluded
-    ).length;
+    ).length + duplicateRowsSkipped;
 
     setImportedCount(imported);
     setSkippedCount(skipped);
@@ -1005,105 +1092,144 @@ export function BulkUploadDialog({
 
   // Photo Upload Handlers
   const handlePhotoSelection = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isPreparingPhotosRef.current) {
+      e.target.value = "";
+      return;
+    }
     const files = e.target.files;
-    if (!files || files.length === 0) return;
-    // The file list is copied BEFORE the input is reset — resetting the value
-    // empties the live FileList in some browsers.
+    if (!files || files.length === 0) {
+      e.target.value = "";
+      return;
+    }
+    // Copy the FileList before clearing the input so the same files can be selected again.
     const selectedFiles = Array.from(files);
     e.target.value = "";
 
-    // Replacing the photo batch releases every previous preview before the
-    // new batch creates and registers its own object URLs.
-    revokeAllPhotoPreviewUrls();
-    setPhotoLeads([]);
-    setCurrentPhotoIndex(0);
-
-    // The picker advertises "up to 50 photos, max 10MB each" — both limits
-    // are enforced here, and every photo is compressed before it is staged.
-    const cappedFiles = selectedFiles.slice(0, MAX_BULK_PHOTOS);
-    const skipped: string[] = [];
-
+    isPreparingPhotosRef.current = true;
+    setIsPreparingPhotos(true);
+    const batchToken = ++photoBatchTokenRef.current;
     const newPhotoLeads: PhotoLeadData[] = [];
 
-    for (let i = 0; i < cappedFiles.length; i++) {
-      const originalFile = cappedFiles[i];
+    try {
+      // Replacing a batch revokes every earlier preview before staging the new one.
+      revokeAllPhotoPreviewUrls();
+      setPhotoLeads([]);
+      setCurrentPhotoIndex(0);
 
-      // The canvas round-trip drops the EXIF block, so the GPS coordinates are
-      // read from the ORIGINAL photo before it is compressed.
-      let sitePlusCode: string | null = null;
-      if (extractGPSEnabled) {
-        try {
-          const gpsData = await extractGPSFromExif(originalFile);
-          if (gpsData) {
-            sitePlusCode = coordinatesToPlusCode(gpsData.latitude, gpsData.longitude);
+      const cappedFiles = selectedFiles.slice(0, MAX_BULK_PHOTOS);
+      const skipped: string[] = [];
+
+      for (let i = 0; i < cappedFiles.length; i++) {
+        const originalFile = cappedFiles[i];
+        let sitePlusCode: string | null = null;
+
+        if (extractGPSEnabled) {
+          try {
+            const gpsData = await extractGPSFromExif(originalFile);
+            if (photoBatchTokenRef.current !== batchToken) {
+              newPhotoLeads.forEach((lead) => {
+                if (photoPreviewUrlsRef.current.has(lead.previewUrl)) revokePhotoPreviewUrl(lead.previewUrl);
+              });
+              return;
+            }
+            if (gpsData) {
+              sitePlusCode = coordinatesToPlusCode(gpsData.latitude, gpsData.longitude);
+            }
+          } catch (error) {
+            if (photoBatchTokenRef.current !== batchToken) {
+              newPhotoLeads.forEach((lead) => {
+                if (photoPreviewUrlsRef.current.has(lead.previewUrl)) revokePhotoPreviewUrl(lead.previewUrl);
+              });
+              return;
+            }
+            console.error("GPS extraction failed for", originalFile.name);
           }
-        } catch (error) {
-          console.error("GPS extraction failed for", originalFile.name);
         }
+
+        const prepared = await prepareAttachmentFile(originalFile, {
+          allowedMimes: BULK_PHOTO_ALLOWED_MIMES,
+          maxBytes: BULK_PHOTO_MAX_BYTES,
+          compressionPreset: "standard",
+          verifyPdfMagicBytes: false,
+        });
+        if (photoBatchTokenRef.current !== batchToken) {
+          newPhotoLeads.forEach((lead) => {
+            if (photoPreviewUrlsRef.current.has(lead.previewUrl)) revokePhotoPreviewUrl(lead.previewUrl);
+          });
+          return;
+        }
+        if (isRejectedAttachment(prepared)) {
+          skipped.push(`${originalFile.name} — ${prepared.message}`);
+          continue;
+        }
+
+        const file = prepared.file;
+        const previewUrl = URL.createObjectURL(file);
+        photoPreviewUrlsRef.current.add(previewUrl);
+        newPhotoLeads.push({
+          id: `photo_${Date.now()}_${i}_${Math.random().toString(36).substr(2, 9)}`,
+          file,
+          previewUrl,
+          designation: "owner",
+          name: "",
+          phone: "",
+          alternatePhone: "",
+          email: "",
+          firmName: "",
+          siteLocation: "",
+          sitePlusCode,
+          constructionStage: "plastering",
+          estimatedQuantity: null,
+          materialInterests: [],
+          otherMaterial: "",
+          leadSource: "field_visit",
+          assignedTo: staffMembers[0]?.id || "",
+          referredBy: "",
+          followUpPriority: "normal",
+          nextActionDate: addDays(new Date(), 2),
+          nextActionTime: "10:00",
+          initialNote: `Photo uploaded on ${format(new Date(), "PPP")}`,
+          status: "pending",
+        });
       }
 
-      const prepared = await prepareAttachmentFile(originalFile, {
-        allowedMimes: BULK_PHOTO_ALLOWED_MIMES,
-        maxBytes: BULK_PHOTO_MAX_BYTES,
-        compressionPreset: "standard",
-        verifyPdfMagicBytes: false,
-      });
-      if (isRejectedAttachment(prepared)) {
-        // A photo that cannot be converted (an undecodable HEIC, for example)
-        // is skipped on its own — the rest of the batch still goes through.
-        skipped.push(`${originalFile.name} — ${prepared.message}`);
-        continue;
+      if (photoBatchTokenRef.current !== batchToken) {
+        newPhotoLeads.forEach((lead) => {
+          if (photoPreviewUrlsRef.current.has(lead.previewUrl)) revokePhotoPreviewUrl(lead.previewUrl);
+        });
+        return;
       }
-      const file = prepared.file;
-      const previewUrl = URL.createObjectURL(file);
-      photoPreviewUrlsRef.current.add(previewUrl);
-      
-      newPhotoLeads.push({
-        id: `photo_${Date.now()}_${i}_${Math.random().toString(36).substr(2, 9)}`,
-        file,
-        previewUrl,
-        designation: "owner",
-        name: "",
-        phone: "",
-        alternatePhone: "",
-        email: "",
-        firmName: "",
-        siteLocation: "",
-        sitePlusCode,
-        constructionStage: "plastering",
-        estimatedQuantity: null,
-        materialInterests: [],
-        otherMaterial: "",
-        leadSource: "field_visit",
-        assignedTo: staffMembers[0]?.id || "",
-        referredBy: "",
-        followUpPriority: "normal",
-        nextActionDate: addDays(new Date(), 2),
-        nextActionTime: "10:00",
-        initialNote: `Photo uploaded on ${format(new Date(), "PPP")}`,
-        status: "pending",
-      });
-    }
 
-    if (selectedFiles.length > MAX_BULK_PHOTOS) {
-      toast({
-        title: "Photo limit reached",
-        description: `Only the first ${MAX_BULK_PHOTOS} photos were added — the limit is ${MAX_BULK_PHOTOS} photos per batch.`,
-        variant: "destructive",
-      });
-    }
-    if (skipped.length > 0) {
-      toast({
-        title: skipped.length === 1 ? "A photo was skipped" : `${skipped.length} photos were skipped`,
-        description:
-          skipped.slice(0, 3).join(" · ") + (skipped.length > 3 ? ` · +${skipped.length - 3} more` : ""),
-        variant: "destructive",
-      });
-    }
-    if (newPhotoLeads.length === 0) return;
+      if (selectedFiles.length > MAX_BULK_PHOTOS) {
+        toast({
+          title: "Photo limit reached",
+          description: `Only the first ${MAX_BULK_PHOTOS} photos were added — the limit is ${MAX_BULK_PHOTOS} photos per batch.`,
+          variant: "destructive",
+        });
+      }
+      if (skipped.length > 0) {
+        toast({
+          title: skipped.length === 1 ? "A photo was skipped" : `${skipped.length} photos were skipped`,
+          description: skipped.slice(0, 3).join(" · ") + (skipped.length > 3 ? ` · +${skipped.length - 3} more` : ""),
+          variant: "destructive",
+        });
+      }
+      if (newPhotoLeads.length === 0) return;
 
-    setPhotoLeads(newPhotoLeads);
-    setStep("select-photos");
+      if (photoBatchTokenRef.current !== batchToken) {
+        newPhotoLeads.forEach((lead) => {
+          if (photoPreviewUrlsRef.current.has(lead.previewUrl)) revokePhotoPreviewUrl(lead.previewUrl);
+        });
+        return;
+      }
+      setPhotoLeads(newPhotoLeads);
+      setStep("select-photos");
+    } finally {
+      if (photoBatchTokenRef.current === batchToken) {
+        isPreparingPhotosRef.current = false;
+        setIsPreparingPhotos(false);
+      }
+    }
   };
 
   const removePhotoFromBatch = (index: number) => {
@@ -1200,9 +1326,23 @@ export function BulkUploadDialog({
       return;
     }
 
-    // Check for duplicate
+    // Recheck against every active lead across staff before uploading or saving.
+    const duplicateOutcome = await checkActiveLeadPhoneDuplicate(lead.phone, lead.designation);
+    if (!duplicateOutcome.ok) {
+      toast({ title: "Duplicate check unavailable", description: "The phone could not be verified. Retry before saving.", variant: "destructive" });
+      return;
+    }
+    if (duplicateOutcome.result.blocked) {
+      setPhotoLeads((prev) => prev.map((item, index) => index === currentPhotoIndex
+        ? { ...item, status: "duplicate", duplicateInfo: duplicateOutcome.result.reason || "Active lead exists" }
+        : item));
+      toast({ title: "Duplicate lead blocked", description: formatDuplicateLeadBlockMessage(duplicateOutcome.result), variant: "destructive" });
+      return;
+    }
+
+    // Local list remains a supplemental visible-record warning.
     const existingPhones = await fetchExistingPhones();
-    if (existingPhones.has(lead.phone)) {
+    if (!isCanonicalProfessionalDesignation(lead.designation) && existingPhones.has(lead.phone)) {
       setPhotoLeads(prev => {
         const updated = [...prev];
         updated[currentPhotoIndex] = { 
@@ -1221,7 +1361,12 @@ export function BulkUploadDialog({
     }
 
     try {
-      const assignedMember = staffMembers.find(m => m.id === lead.assignedTo);
+      const assignedMember = staffMembers.find(m => m.id === lead.assignedTo) || staffMembers[0];
+      const createdBy = profile?.full_name?.trim();
+      if (!createdBy || !assignedMember?.name?.trim()) {
+        toast({ title: "Lead not saved", description: "A valid staff profile and assigned staff name are required before saving.", variant: "destructive" });
+        return;
+      }
 
       // Upload photo first (so attachment tab can show it immediately)
       let photoPath: string | null = null;
@@ -1255,7 +1400,8 @@ export function BulkUploadDialog({
           : (lead.otherMaterial ? [lead.otherMaterial] : null),
         status: "new",
         priority: lead.followUpPriority === "urgent" ? 1 : lead.followUpPriority === "normal" ? 3 : 5,
-        assigned_to: assignedMember?.name || staffMembers[0]?.name || "Unassigned",
+        assigned_to: assignedMember.name,
+        created_by: createdBy,
         notes: lead.initialNote ? `${lead.initialNote}${lead.referredBy ? ` | Referred by: ${lead.referredBy}` : ''}` : (lead.referredBy ? `Referred by: ${lead.referredBy}` : null),
         next_follow_up: `${format(lead.nextActionDate, "yyyy-MM-dd")}T${lead.nextActionTime || '10:00'}:00`,
         // created_by omitted - database default get_current_user_email() handles it for RLS compliance
@@ -1296,7 +1442,7 @@ export function BulkUploadDialog({
             due_date: format(lead.nextActionDate, "yyyy-MM-dd"),
             due_time: lead.nextActionTime || "10:00",
             lead_id: insertedLead.id,
-            created_by: profile?.full_name || user?.email || "Photo Upload",
+            created_by: createdBy,
           });
         } catch (taskError) {
           console.error("Task creation failed for photo lead:", taskError);
@@ -1329,7 +1475,13 @@ export function BulkUploadDialog({
       }
     } catch (error) {
       console.error("Error saving photo lead:", error);
-      toast({ title: "Error saving lead", variant: "destructive" });
+      toast({
+        title: isDuplicateLeadDbError(error) ? "Duplicate lead blocked" : "Error saving lead",
+        description: isDuplicateLeadDbError(error)
+          ? "An active lead already uses this phone number. This photo lead was not saved."
+          : error instanceof Error ? error.message : "Please retry.",
+        variant: "destructive",
+      });
     }
   };
 
@@ -1483,16 +1635,18 @@ export function BulkUploadDialog({
 
               <div
                 className="border-2 border-dashed rounded-lg p-8 text-center cursor-pointer hover:border-primary transition-colors"
-                onClick={() => photoInputRef.current?.click()}
+                onClick={() => !isPreparingPhotos && photoInputRef.current?.click()}
+                aria-disabled={isPreparingPhotos}
               >
                 <Camera className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-                <p className="text-lg font-medium">📷 Select Photos to Create Leads</p>
+                <p className="text-lg font-medium">{isPreparingPhotos ? "Preparing photos…" : "📷 Select Photos to Create Leads"}</p>
                 <p className="text-sm text-muted-foreground mt-1">
                   Accepts .jpg, .jpeg, .png, .heic (Max 10MB per photo, up to 50 photos)
                 </p>
                 <input
                   ref={photoInputRef}
                   type="file"
+                  disabled={isPreparingPhotos}
                   accept="image/*"
                   multiple
                   className="hidden"
