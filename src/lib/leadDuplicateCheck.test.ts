@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { normalizePhone10 } from '@/lib/phone';
 import {
   checkActiveLeadPhoneDuplicate,
   evaluateLeadSaveDuplicateGate,
@@ -34,6 +35,27 @@ function rpcClient(data: unknown, error: { code?: string; message?: string; deta
 }
 
 describe('checkActiveLeadPhoneDuplicate', () => {
+  it('safely handles an empty normalized phone value without calling the RPC', async () => {
+    const normalizedPhone = normalizePhone10('');
+    expect(normalizedPhone).toBeNull();
+
+    const client = rpcClient(null);
+    await expect(
+      checkActiveLeadPhoneDuplicate(normalizedPhone || '', 'owner', null, client),
+    ).resolves.toEqual({
+      ok: true,
+      result: {
+        blocked: false,
+        reason: null,
+        matchCount: 0,
+        existingDesignation: null,
+        assignedTo: null,
+        status: null,
+      },
+    });
+    expect(client.rpc).not.toHaveBeenCalled();
+  });
+
   it('skips the RPC for short or empty phone values', async () => {
     const client = rpcClient(null);
     expect(await checkActiveLeadPhoneDuplicate('', 'owner', null, client)).toEqual({
