@@ -5,7 +5,7 @@ import { resolveActiveProfilesByRoles } from "../_shared/staffRecipients.ts";
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
+    "authorization, x-client-info, apikey, content-type, x-internal-secret, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
 // Entity type mapping from automation rule config to DB table names
@@ -710,6 +710,22 @@ async function executeAction(
   }
 }
 
+function constantTimeEqual(a: string, b: string): boolean {
+  const encoder = new TextEncoder();
+  const aBytes = encoder.encode(a);
+  const bBytes = encoder.encode(b);
+
+  if (aBytes.length === 0 || aBytes.length !== bBytes.length) {
+    return false;
+  }
+
+  let difference = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    difference |= aBytes[i] ^ bBytes[i];
+  }
+  return difference === 0;
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -720,11 +736,20 @@ Deno.serve(async (req) => {
   const REQUIRE_SECRET = Deno.env.get("AUTOMATION_REQUIRE_SECRET") === "true";
   const EXPECTED_SECRET = Deno.env.get("AUTOMATION_INTERNAL_SECRET");
   const providedSecret = req.headers.get("x-internal-secret");
-  const secretValid = !!(EXPECTED_SECRET && providedSecret === EXPECTED_SECRET);
+  const expectedSecret = EXPECTED_SECRET?.trim() ?? "";
+  const presentedSecret = providedSecret?.trim() ?? "";
+  const secretValid = constantTimeEqual(presentedSecret, expectedSecret);
 
   console.log(
     `[Automation] secret_provided=${!!providedSecret} secret_valid=${secretValid} require=${REQUIRE_SECRET}`
   );
+
+  if (REQUIRE_SECRET && !expectedSecret) {
+    return new Response(JSON.stringify({ error: "Internal automation secret is not configured" }), {
+      status: 500,
+      headers: { ...corsHeaders, "Content-Type": "application/json" },
+    });
+  }
 
   if (REQUIRE_SECRET && !secretValid) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), {
