@@ -1898,7 +1898,10 @@ export const PendingOutboxDrawer: React.FC<{
                   <p className="text-xs font-medium text-[#DC2626]">{item.conflictMessage}</p>
                 )}
                 {item.status === 'needs_review' && (
-                  <div className={"grid gap-2 pt-1 " + (item.conflictReason === 'duplicate_db' ? 'grid-cols-1' : 'grid-cols-2')}>
+                  // duplicate_db and terminal_db are both AUTHORITATIVE
+                  // database rejections: a forced "Keep Anyway" would hit the
+                  // same wall on the next write, so they offer discard only.
+                  <div className={"grid gap-2 pt-1 " + (item.conflictReason === 'duplicate_db' || item.conflictReason === 'terminal_db' ? 'grid-cols-1' : 'grid-cols-2')}>
                     <button
                       type="button"
                       onClick={() => void resolveOutboxConflict(item.id, 'merge_discard')}
@@ -1906,11 +1909,13 @@ export const PendingOutboxDrawer: React.FC<{
                     >
                       {item.conflictReason === 'duplicate_db'
                         ? 'Discard (blocked by the database)'
-                        : item.conflictReason === 'retry_exhausted' || item.conflictReason === 'staff_profile'
-                          ? 'Discard update'
-                          : 'Discard Duplicate'}
+                        : item.conflictReason === 'terminal_db'
+                          ? 'Discard (rejected by the database)'
+                          : item.conflictReason === 'retry_exhausted' || item.conflictReason === 'staff_profile'
+                            ? 'Discard update'
+                            : 'Discard Duplicate'}
                     </button>
-                    {item.conflictReason === 'duplicate_db' ? null :
+                    {item.conflictReason === 'duplicate_db' || item.conflictReason === 'terminal_db' ? null :
                       item.conflictReason === 'retry_exhausted' || item.conflictReason === 'staff_profile' ? (
                       <button
                         type="button"
