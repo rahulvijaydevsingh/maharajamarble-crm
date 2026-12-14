@@ -66,6 +66,7 @@ import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 import { useSystemSettings } from "@/hooks/useSystemSettings";
 import { extractGPSFromExif, coordinatesToPlusCode } from "@/lib/plusCode";
 import { isRejectedAttachment, prepareAttachmentFile } from "@/lib/attachmentPreparation";
+import { fetchAllPages } from "@/lib/supabasePagination";
 import { ConstructionStage, LeadSource, FollowUpPriority } from "@/types/lead";
 import {
   Tooltip,
@@ -769,12 +770,30 @@ export function BulkUploadDialog({
     professionals: ProfessionalRecord[];
   }> => {
     const [leadsRes, professionalsRes, customersRes] = await Promise.all([
-      supabase.from("leads").select("phone, alternate_phone, name").neq("status", "deleted").is("deleted_at", null),
+      // Active leads only, paged deterministically: a single unbounded select
+      // silently stops at PostgREST's 1000-row default, so duplicates beyond
+      // the first page would slip through the pre-import check. Converted
+      // leads are customers now and must not count as duplicate leads.
+      fetchAllPages<{ id: string; phone: string | null; alternate_phone: string | null; name: string }>(async (from, to) =>
+        await supabase
+          .from("leads")
+          .select("id, phone, alternate_phone, name")
+          .or("is_converted.is.null,is_converted.eq.false")
+          .is("deleted_at", null)
+          .neq("status", "deleted")
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
       supabase.from("professionals").select("id, phone, alternate_phone, name, email, firm_name, professional_type"),
       supabase.from("customers").select("phone, alternate_phone, name"),
     ]);
+    if (leadsRes.error) {
+      // Fail closed: without a complete phone snapshot the validation step
+      // cannot be trusted to flag duplicates.
+      throw leadsRes.error;
+    }
     const nonProfessionalByPhone = new Map<string, { label: string }>();
-    leadsRes.data?.forEach((lead: any) => {
+    leadsRes.data.forEach((lead) => {
       if (lead.phone) nonProfessionalByPhone.set(normalizePhone(lead.phone), { label: `Lead: ${lead.name}` });
       if (lead.alternate_phone) nonProfessionalByPhone.set(normalizePhone(lead.alternate_phone), { label: `Lead: ${lead.name}` });
     });
@@ -914,9 +933,11 @@ export function BulkUploadDialog({
           const duplicateOutcome = await checkActiveLeadPhoneDuplicate(phone10, lead.designation);
           if (duplicateOutcome.ok === false) {
             // The authoritative check did not answer. The row is UNVERIFIED,
-            // not a duplicate, and it must be reported as such.
+            // not a duplicate, and it must be reported as such: it is counted
+            // ONLY as a verification failure (which flows into the Skipped
+            // tile) — incrementing `errors` here as well double-counted every
+            // verification failure in both the Errors and Skipped tiles.
             verificationFailedCount += 1;
-            errors += 1;
             continue;
           }
           if (duplicateOutcome.result.blocked || batchConflict) {
