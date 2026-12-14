@@ -66,7 +66,7 @@ function fixture() {
     ],
   };
 
-  const filters: Record<string, string> = {};
+  const filters: Record<string, string[]> = {};
   const predicates: Record<string, Array<[string, string, unknown]>> = {};
 
   const mock = vi.fn((table: string): MockQueryBuilder => {
@@ -76,7 +76,7 @@ function fixture() {
       neq: (field: string, value: unknown) => { (predicates[table] ??= []).push(["neq", field, value]); return builder; },
       is: (field: string, value: unknown) => { (predicates[table] ??= []).push(["is", field, value]); return builder; },
       or: (filter: string) => {
-        filters[table] = filter;
+        (filters[table] ??= []).push(filter);
         return builder;
       },
       limit: async () => ({
@@ -134,12 +134,15 @@ describe("shared Global Search", () => {
 
       await performGlobalSearch(query);
 
+      // The search filter is the last .or() on leads, after the
+      // is_converted exclusion added by the active-lead hardening.
+      const searchFilter = fixtureData.filters.leads.at(-1)!;
       expect(
-        fixtureData.filters.leads.split(
+        searchFilter.split(
           /,(?=(?:[^"]*"[^"]*")*[^"]*$)/,
         ),
       ).toHaveLength(9);
-      expect(fixtureData.filters.leads).toContain(
+      expect(searchFilter).toContain(
         'ilike."%' + query + '%"',
       );
     },
@@ -151,8 +154,8 @@ describe("shared Global Search", () => {
 
     await performGlobalSearch('A "quoted" \\ name');
 
-    expect(fixtureData.filters.leads).toContain(
-      'ilike."%A \\"quoted\\" \\\\ name%"',
+    expect(fixtureData.filters.leads.at(-1)).toContain(
+      'ilike."%A \"quoted\" \\\\ name%"',
     );
   });
 
@@ -273,6 +276,11 @@ describe("shared Global Search", () => {
       ["is", "deleted_at", null],
       ["neq", "status", "deleted"],
     ]));
+    // Converted leads are customers now and must never resurface as leads;
+    // lost leads stay searchable so the result can route to Archive.
+    expect(fixtureData.filters.leads).toContain(
+      "is_converted.is.null,is_converted.eq.false",
+    );
   });
 
   it("keeps the desktop lost-lead destination", async () => {
