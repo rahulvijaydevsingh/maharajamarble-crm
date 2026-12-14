@@ -115,6 +115,10 @@ export async function performGlobalSearch(
       .select("id, name, phone, alternate_phone, email, status, address, site_location, construction_stage, firm_name, notes")
       .neq("status", "deleted")
       .is("deleted_at", null)
+      // Converted leads live on as customers: they must never surface as
+      // searchable leads. NULL is included because legacy rows predate the
+      // column. Lost leads stay searchable so the result can route to Archive.
+      .or("is_converted.is.null,is_converted.eq.false")
       .or(filter(
         "name",
         "phone",
