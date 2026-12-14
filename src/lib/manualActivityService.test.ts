@@ -35,6 +35,7 @@ import {
   SITE_VISIT_REQUIRES_AUDIT_MESSAGE,
   buildManualActivityEntityColumns,
   hasVerifiedSiteVisitAudit,
+  hasVerifiedSiteVisitBadge,
   submitManualActivity,
   validateManualActivityInput,
 } from "@/lib/manualActivityService";
@@ -130,13 +131,15 @@ describe("manual activity service", () => {
       allowShortDescription: true,
       metadata: auditedMetadata,
     }).valid).toBe(false);
+    // A failed watermark no longer blocks submission: some Android WebViews
+    // cannot run canvas.toBlob, so the visit goes through unbadged.
     expect(validateManualActivityInput({
       activityType: "site_visit",
       description: "Visited the site and met the owner",
       allowShortDescription: true,
       metadata: { ...auditedMetadata, watermark_applied: false },
       attachments: photoProof,
-    }).valid).toBe(false);
+    }).valid).toBe(true);
 
     // The desktop escape hatch has to be explicit.
     expect(validateManualActivityInput({
@@ -170,6 +173,47 @@ describe("manual activity service", () => {
       watermark_applied: true,
       location_audit: { plus_code: "7J9X+2R Churu", audit_flagged: false },
     }, [])).toBe(false);
+    // A failed watermark is still a real audited visit.
+    expect(hasVerifiedSiteVisitAudit({
+      visit_source: "mobile_log_visit",
+      watermark_applied: false,
+      location_audit: { plus_code: "7J9X+2R Churu", audit_flagged: false },
+    }, [{ name: "proof.jpg", type: "image/jpeg", size: 10 }])).toBe(true);
+  });
+
+  it("grants the verified badge only to watermarked audited visits with photo proof", () => {
+    const auditedMetadata = {
+      visit_source: "mobile_log_visit",
+      location_audit: { plus_code: "7J9X+2R Churu", audit_flagged: false },
+    };
+    const photoProof = [{ name: "proof.jpg", type: "image/jpeg", size: 10 }];
+
+    // Watermarked audit with a real image earns the badge.
+    expect(hasVerifiedSiteVisitBadge(
+      { ...auditedMetadata, watermark_applied: true },
+      photoProof,
+    )).toBe(true);
+    // A failed watermark is a valid visit but never earns the badge.
+    expect(hasVerifiedSiteVisitBadge(
+      { ...auditedMetadata, watermark_applied: false },
+      photoProof,
+    )).toBe(false);
+    // No attachments → no badge, even with the watermark flag.
+    expect(hasVerifiedSiteVisitBadge(
+      { ...auditedMetadata, watermark_applied: true },
+      [],
+    )).toBe(false);
+    // Non-image attachments do not count as photo proof.
+    expect(hasVerifiedSiteVisitBadge(
+      { ...auditedMetadata, watermark_applied: true },
+      [{ name: "notes.pdf", type: "application/pdf", size: 10 }],
+    )).toBe(false);
+    // Falsified or missing audits are refused outright.
+    expect(hasVerifiedSiteVisitBadge(null, photoProof)).toBe(false);
+    expect(hasVerifiedSiteVisitBadge(
+      { visit_source: "desktop_manual", watermark_applied: true },
+      photoProof,
+    )).toBe(false);
   });
 
   it("mirrors successful activity inserts to staff_activity_log", async () => {

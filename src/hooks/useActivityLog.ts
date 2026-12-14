@@ -215,7 +215,7 @@ export function useActivityLog(leadId?: string, customerId?: string, professiona
 
   const deleteActivity = useCallback(async (id: string) => {
     try {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('activity_log')
         .delete()
         .eq('id', id)
