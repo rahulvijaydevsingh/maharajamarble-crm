@@ -38,6 +38,8 @@ export interface SiteVisitLocationAudit {
   plus_code: string;
   gps_accuracy_m: number;
   exif_vs_live_m: number | null;
+  /** Seconds between the recorded GPS fix and the audited submission. */
+  gps_age_s: number | null;
   client_captured_at: string;
 }
 
@@ -46,6 +48,7 @@ export const SITE_VISIT_AUDIT_REASON_LABELS: Record<string, string> = {
   impossible_travel: "Unusual travel speed",
   far_from_saved_site: "Far from saved site",
   synthetic_zero_accuracy: "Synthetic GPS reading",
+  stale_gps: "Stale GPS",
 };
 
 export type VisitLocationCaptureResult =
@@ -195,12 +198,27 @@ export interface EvaluateSiteVisitAuditInput {
   savedPlusCode?: string | null;
   priorAnchor?: SiteVisitPriorAnchor | null;
   capturedAtIso: string;
+  /** Clock used for the GPS age; defaults to the real time (tests pass a fixed one). */
+  nowMs?: number;
 }
 
 export function evaluateSiteVisitAudit(input: EvaluateSiteVisitAuditInput): SiteVisitLocationAudit {
   const live = input.sample2 && input.sample2.accuracy < input.sample1.accuracy ? input.sample2 : input.sample1;
   const reasons: string[] = [];
   let severity: "clean" | "amber" | "red" = "clean";
+
+  // How old the recorded fix was when the visit was submitted. A fix older
+  // than the two-minute freshness window means the submit happened with a
+  // stale lock: flagged amber as "stale_gps" rather than silently accepted.
+  const nowMs = input.nowMs === undefined ? Date.now() : input.nowMs;
+  const liveTimestampMs = live.timestamp;
+  const gpsAgeS = Number.isFinite(liveTimestampMs) && liveTimestampMs > 0 && Number.isFinite(nowMs) && nowMs >= liveTimestampMs
+    ? Math.round((nowMs - liveTimestampMs) / 1000)
+    : null;
+  if (gpsAgeS !== null && gpsAgeS > VISIT_GPS_MAX_AGE_MS / 1000) {
+    reasons.push("stale_gps");
+    if (severity === "clean") severity = "amber";
+  }
 
   const isSynthetic =
     input.sample1.accuracy <= 0 ||
@@ -264,6 +282,7 @@ export function evaluateSiteVisitAudit(input: EvaluateSiteVisitAuditInput): Site
     plus_code: coordinatesToPlusCode(live.lat, live.lng),
     gps_accuracy_m: Number(live.accuracy.toFixed(1)),
     exif_vs_live_m: exifVsLiveM === null ? null : Math.round(exifVsLiveM),
+    gps_age_s: gpsAgeS,
     client_captured_at: input.capturedAtIso,
   };
 }

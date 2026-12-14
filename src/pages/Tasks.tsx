@@ -74,11 +74,22 @@ const Tasks = () => {
     const v = searchParams.get("view");
     if (!v || v === "reminders") return;
     const match = tasks.find(t => t.id === v);
-    if (match) {
+    if (!match) return;
+    // The task list intentionally includes recycle-bin rows, so a stale
+    // deep link can point at a soft-deleted task. Treat that match as
+    // empty: refuse to resurrect it into the editor and clear the dead
+    // parameter instead of leaving it dangling in the URL.
+    if (match.is_deleted === true || match.deleted_at != null) {
+      toast({
+        title: "Task not available",
+        description: "This task has been deleted and cannot be opened.",
+        variant: "destructive",
+      });
+    } else {
       handleEditTask(match);
-      searchParams.delete("view");
-      setSearchParams(searchParams, { replace: true });
     }
+    searchParams.delete("view");
+    setSearchParams(searchParams, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tasks, searchParams]);
 

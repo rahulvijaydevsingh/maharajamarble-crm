@@ -15,6 +15,7 @@ import {
   mergeOutboxQueues,
   OUTBOX_DUPLICATE_CONFLICT_MESSAGE,
   OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE,
+  OUTBOX_TERMINAL_DB_CONFLICT_MESSAGE,
   parkTerminalOutboxFailure,
   nextBackoffMs,
   partitionOutbox,
@@ -91,6 +92,38 @@ describe('terminal outbox failures', () => {
 
   it('keeps a transient failure retryable', () => {
     expect(parkTerminalOutboxFailure(mutation(3), new Error('network request failed'))).toBeNull();
+  });
+
+  it.each([
+    ['23503', 'foreign key violation'],
+    ['42501', 'new row violates row-level security policy'],
+    ['22P02', 'invalid input syntax for type uuid'],
+    ['23514', 'new row for relation violates check constraint'],
+  ])('parks the terminal SQLSTATE %s on its FIRST failure as terminal_db', (code, message) => {
+    const parked = parkTerminalOutboxFailure(mutation(5), { code, message });
+    expect(parked).not.toBeNull();
+    expect(parked?.status).toBe('needs_review');
+    expect(parked?.conflictReason).toBe('terminal_db');
+    expect(parked?.conflictMessage).toBe(OUTBOX_TERMINAL_DB_CONFLICT_MESSAGE);
+    // Parked means the retry scheduler never sees it again.
+    expect(parked?.nextAttemptAt).toBeNull();
+  });
+
+  it.each([
+    ['embedded in the message', new Error('insert failed: (23503) foreign key violation')],
+    ['in the details', { details: '23514 check constraint "valid_stage" is violated' }],
+  ])('recognises a terminal SQLSTATE %s even without a code field', (_label, error) => {
+    const parked = parkTerminalOutboxFailure(mutation(6), error);
+    expect(parked).not.toBeNull();
+    expect(parked?.conflictReason).toBe('terminal_db');
+  });
+
+  it('keeps a nearby but non-terminal SQLSTATE retryable', () => {
+    // A connection/serialization problem is transient: retry budget applies.
+    expect(parkTerminalOutboxFailure(mutation(7), { code: '40001', message: 'could not serialize access' })).toBeNull();
+    expect(parkTerminalOutboxFailure(mutation(7), { code: '08006', message: 'connection failure' })).toBeNull();
+    // An unknown code on an unrelated error is not parked either.
+    expect(parkTerminalOutboxFailure(mutation(7), { code: '42P01', message: 'relation does not exist' })).toBeNull();
   });
 
   it('keeps the conflict reason on a mutation marked for review', () => {
