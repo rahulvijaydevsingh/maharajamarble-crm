@@ -266,6 +266,28 @@ export const OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE =
 export const OUTBOX_RETRY_EXHAUSTED_MESSAGE =
   'This update could not sync after 8 attempts. Check your connection and retry it, or discard it if it is no longer needed.';
 
+/** Default message of a mutation the database rejected for a terminal reason. */
+export const OUTBOX_TERMINAL_DB_CONFLICT_MESSAGE =
+  'The database permanently rejected this update (invalid reference or value). Retrying cannot fix it — discard it or correct the record it points at.';
+
+/**
+ * SQLSTATE codes that can NEVER succeed on replay.
+ *
+ *  - `23503` foreign_key_violation — the row the mutation points at is gone.
+ *  - `42501` insufficient_privilege — RLS/policy denies the write for this user.
+ *  - `22P02` invalid_text_representation — a value cannot be cast at all.
+ *  - `23514` check_violation — the row violates a database constraint.
+ *
+ * None of these is a network problem, so burning the eight-retry budget on
+ * them only delays the bad news to the field user.
+ */
+export const OUTBOX_TERMINAL_SQL_CODES: ReadonlySet<string> = new Set([
+  '23503',
+  '42501',
+  '22P02',
+  '23514',
+]);
+
 /** Marks a mutation as needing manual review. */
 export function markNeedsReview(
   mutation: OutboxMutation,
@@ -293,11 +315,33 @@ export function isMissingStaffProfileError(error: unknown): boolean {
 }
 
 /**
+ * Reads the Postgres/PostgREST error code off any error shape.
+ *
+ * The replay path can receive a raw `postgrestError` (`{ code }`), a thrown
+ * `Error` whose message carries the SQLSTATE, or a nested `details` string.
+ */
+export function readOutboxSqlStateCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const record = error as { code?: unknown; message?: unknown; details?: unknown };
+  if (typeof record.code === 'string' && record.code.trim()) return record.code.trim();
+  for (const candidate of [record.message, record.details]) {
+    if (typeof candidate !== 'string') continue;
+    const match = candidate.match(/\b(?:23503|42501|22P02|23514)\b/);
+    if (match) return match[0];
+  }
+  return null;
+}
+
+/**
  * Parks a mutation when the replay failed for a TERMINAL reason.
  *
  * A 23505 is the database's authoritative duplicate-phone block: the unique
  * index rejects the write no matter how often it is replayed, so the mutation
  * is parked for review instead of being retried every 15 seconds forever.
+ * The same is true for the other terminal SQLSTATE codes
+ * ({@link OUTBOX_TERMINAL_SQL_CODES}): their FIRST failure parks the mutation
+ * as `terminal_db`, because no amount of retrying can repair a missing
+ * foreign key, an RLS denial, an uncastable value or a check violation.
  *
  * Returns `null` for a transient failure — the caller then increments the
  * attempt counter and retries with the exponential backoff.
@@ -311,6 +355,14 @@ export function parkTerminalOutboxFailure(
   }
   if (isMissingStaffProfileError(error)) {
     return markNeedsReview(mutation, OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE, 'staff_profile');
+  }
+  const sqlState = readOutboxSqlStateCode(error);
+  if (sqlState && OUTBOX_TERMINAL_SQL_CODES.has(sqlState)) {
+    return markNeedsReview(
+      mutation,
+      OUTBOX_TERMINAL_DB_CONFLICT_MESSAGE,
+      'terminal_db',
+    );
   }
   return null;
 }
