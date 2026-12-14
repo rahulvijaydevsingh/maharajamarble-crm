@@ -106,6 +106,7 @@ import {
 import { fetchAndResolveProfessionalForLead, isProfessionalDesignation, resolveProfessionalForProfessionalLead } from '@/lib/professionalResolver';
 import { getGoogleMapsUrlFromPlusCode } from '@/lib/plusCode';
 import { SITE_VISIT_AUDIT_REASON_LABELS } from '@/lib/visitAudit';
+import { hasVerifiedSiteVisitBadge } from '@/lib/manualActivityService';
 
 import { EntityBadge, StatusBadge, SubHeader } from '@/mobile/shell/MobileShell';
 import { ConvertToCustomerSheet, MarkLostSheet } from '@/mobile/screens/LeadScreens';
@@ -2201,18 +2202,18 @@ export const EntityProfilePage: React.FC<{
                   const locationAudit = (metadata.location_audit || {}) as Record<string, any>;
                   const isSiteVisit = activity.activity_type === 'site_visit';
                   const auditFlagged = locationAudit.audit_flagged === true;
-                  // "Verified on site" is only earned by a real audited visit:
-                  // a location_audit object with audit_flagged === false AND a
-                  // non-empty Plus Code. A desktop manual entry or a legacy
-                  // row carries neither and must never be presented as verified.
-                  const auditPayload = metadata.location_audit;
-                  const hasAuditPayload = Boolean(auditPayload) && typeof auditPayload === 'object' && !Array.isArray(auditPayload);
-                  const auditPlusCode = hasAuditPayload && typeof (auditPayload as Record<string, any>).plus_code === 'string'
-                    ? (auditPayload as Record<string, any>).plus_code.trim()
-                    : '';
-                  const isVerifiedOnSite = hasAuditPayload
-                    && (auditPayload as Record<string, any>).audit_flagged === false
-                    && auditPlusCode.length > 0;
+                  // "Verified on site" is only earned by a real audited mobile
+                  // visit whose watermark actually burned in AND whose photo
+                  // proof is attached. The strict badge rule lives in
+                  // manualActivityService so the sheet and the timeline can
+                  // never drift apart.
+                  const badgeAttachments = (Array.isArray(activity.attachments) ? activity.attachments as unknown as Array<Record<string, unknown>> : [])
+                    .map((attachment, index) => ({
+                      name: typeof attachment.file_name === 'string' ? attachment.file_name : 'Attachment ' + (index + 1),
+                      type: typeof attachment.mime_type === 'string' ? attachment.mime_type : '',
+                      size: typeof attachment.file_size === 'number' ? attachment.file_size : Number(attachment.file_size ?? 0),
+                    }));
+                  const isVerifiedOnSite = hasVerifiedSiteVisitBadge(metadata, badgeAttachments);
                   const plusCode = typeof locationAudit.plus_code === 'string'
                     ? locationAudit.plus_code
                     : typeof metadata.plus_code === 'string' ? metadata.plus_code : '';
