@@ -292,6 +292,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   }, [savedFilters]);
 
   const pendingViewId = useRef<string | null>(null);
+  const failedViewId = useRef<string | null>(null);
 
   // Handle ?view= or ?selected= URL parameters to open lead detail view
   useEffect(() => {
@@ -300,13 +301,14 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
 
     if (!viewLeadId) {
       pendingViewId.current = null;
+      failedViewId.current = null;
       return;
     }
 
     // Store the pending ID in case leads haven't loaded yet
     pendingViewId.current = viewLeadId;
 
-    if (leads.length === 0) return;
+    if (loading && leads.length === 0) return;
 
     const leadToView = leads.find(l => l.id === viewLeadId);
     if (leadToView) {
@@ -319,8 +321,27 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
       searchParams.delete('selected');
       searchParams.delete('tab');
       setSearchParams(searchParams, { replace: true });
+      return;
     }
-  }, [searchParams, leads, setSearchParams]);
+
+    // Leads are loaded but the linked lead is gone (soft-deleted, converted
+    // or otherwise filtered out): fail loudly instead of leaving a silent
+    // dead link, and clear the stale parameters so the deep link cannot
+    // re-trigger on the next render.
+    if (failedViewId.current !== viewLeadId) {
+      failedViewId.current = viewLeadId;
+      toast({
+        title: "Lead not available",
+        description: "This lead is no longer available. It may have been deleted or converted.",
+        variant: "destructive",
+      });
+    }
+    pendingViewId.current = null;
+    searchParams.delete('view');
+    searchParams.delete('selected');
+    searchParams.delete('tab');
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams, leads, loading, setSearchParams]);
 
   // Reset column visibility to defaults
   const resetColumnVisibility = useCallback(() => {
