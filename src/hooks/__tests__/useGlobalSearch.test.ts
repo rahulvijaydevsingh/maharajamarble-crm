@@ -155,7 +155,7 @@ describe("shared Global Search", () => {
     await performGlobalSearch('A "quoted" \\ name');
 
     expect(fixtureData.filters.leads.at(-1)).toContain(
-      'ilike."%A \"quoted\" \\\\ name%"',
+      'ilike."%A \\"quoted\\" \\\\ name%"',
     );
   });
 
