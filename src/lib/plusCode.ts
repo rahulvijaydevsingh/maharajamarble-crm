@@ -138,7 +138,14 @@ function emptyExifMetadata(): ParsedExifMetadata {
  * Reads GPS and capture time through one JPEG APP1 walker. XMP APP1 segments
  * are skipped, and every marker, TIFF offset, IFD entry and value is bounded
  * by the containing segment before a DataView read is attempted.
+ *
+ * A FileReader that never fires (an Android WebView glitch can leave
+ * `readAsArrayBuffer` hanging with no onload/onerror/onabort) would otherwise
+ * keep this promise pending forever and stall the visit flow: the walker
+ * fails closed after EXIF_READ_TIMEOUT_MS and the timer is always cleared.
  */
+const EXIF_READ_TIMEOUT_MS = 5000;
+
 function readExifMetadata(file: File): Promise<ParsedExifMetadata> {
   return new Promise((resolve) => {
     if (typeof FileReader === "undefined") {
@@ -147,7 +154,22 @@ function readExifMetadata(file: File): Promise<ParsedExifMetadata> {
     }
 
     const reader = new FileReader();
-    const finishEmpty = () => resolve(emptyExifMetadata());
+    let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const finish = (result: ParsedExifMetadata) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      // Detach the handlers so a late reader event can never re-resolve.
+      reader.onload = null;
+      reader.onerror = null;
+      reader.onabort = null;
+      resolve(result);
+    };
+    const finishEmpty = () => finish(emptyExifMetadata());
 
     reader.onload = () => {
       try {
@@ -156,13 +178,15 @@ function readExifMetadata(file: File): Promise<ParsedExifMetadata> {
           finishEmpty();
           return;
         }
-        resolve(parseJpegExifMetadata(new DataView(buffer)));
+        finish(parseJpegExifMetadata(new DataView(buffer)));
       } catch {
         finishEmpty();
       }
     };
     reader.onerror = finishEmpty;
     reader.onabort = finishEmpty;
+
+    timeoutId = setTimeout(finishEmpty, EXIF_READ_TIMEOUT_MS);
 
     try {
       reader.readAsArrayBuffer(file);

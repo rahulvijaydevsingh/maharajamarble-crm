@@ -279,4 +279,56 @@ describe("EXIF capture time parsing", () => {
     await expect(extractGPSFromExif(truncated)).resolves.toBeNull();
     await expect(extractExifCapturedAt(truncated)).resolves.toBeNull();
   });
+
+  it("fails closed after 5s when the FileReader never fires, and detaches its handlers", async () => {
+    // An Android WebView glitch can leave `readAsArrayBuffer` hanging with no
+    // onload/onerror/onabort. The EXIF walker must give up after its timeout
+    // instead of leaving the visit flow pending forever.
+    class HungFileReader {
+      result: ArrayBuffer | null = null;
+      onload: ((event: unknown) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      readAsArrayBuffer(_file: Blob): void {
+        // Intentionally fires no event.
+      }
+    }
+    const createdReaders: HungFileReader[] = [];
+    class TrackedHungFileReader extends HungFileReader {
+      constructor() {
+        super();
+        createdReaders.push(this);
+      }
+    }
+
+    vi.useFakeTimers();
+    vi.stubGlobal("FileReader", TrackedHungFileReader);
+    try {
+      const plain = new File([new Uint8Array([0xff, 0xd8])], "hung.jpg", { type: "image/jpeg" });
+      const pending = extractGPSFromExif(plain);
+      let settled = false;
+      void Promise.resolve(pending).finally(() => { settled = true; });
+
+      // Just before the 5s timeout the promise is still pending.
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(settled).toBe(false);
+
+      // The 5000ms tick resolves fail-closed with no GPS fix.
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toBeNull();
+      expect(settled).toBe(true);
+
+      // The timer cleanup detached every handler, so a late reader event can
+      // never re-resolve the already-settled promise.
+      expect(createdReaders.length).toBeGreaterThan(0);
+      for (const reader of createdReaders) {
+        expect(reader.onload).toBeNull();
+        expect(reader.onerror).toBeNull();
+        expect(reader.onabort).toBeNull();
+      }
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
 });
