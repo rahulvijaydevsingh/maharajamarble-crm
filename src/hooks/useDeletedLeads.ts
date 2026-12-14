@@ -5,6 +5,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { resolveCanonicalActivityActorName } from "@/lib/activityAttribution";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import { fetchAllPages } from "@/lib/supabasePagination";
+import { isDuplicateLeadDbError } from "@/lib/leadDuplicateCheck";
 
 export interface DeletedLead {
   id: string;
@@ -86,24 +87,29 @@ export function useDeletedLeads() {
         .in("status", ["Pending", "In Progress", "Overdue"]);
 
       // Get current lead status to save as previous_status
-      const { data: currentLead } = await supabase
+      const { data: currentLead, error: currentLeadError } = await supabase
         .from("leads")
         .select("status")
         .eq("id", leadId)
-        .single();
+        .maybeSingle();
+      if (currentLeadError) throw currentLeadError;
+      if (!currentLead) throw new Error("This lead is no longer available to move to the Recycle Bin.");
 
-      // Soft delete the lead
-      const { error } = await supabase
+      // Soft delete the lead and verify that RLS allowed an affected row.
+      const { data: deletedLead, error } = await supabase
         .from("leads")
         .update({
           status: "deleted",
           deleted_at: new Date().toISOString(),
           deleted_by: userId || null,
-          previous_status: currentLead?.status || "new",
+          previous_status: currentLead.status || "new",
         })
-        .eq("id", leadId);
+        .eq("id", leadId)
+        .select("id")
+        .maybeSingle();
 
       if (error) throw error;
+      if (!deletedLead) throw new Error("This lead was not moved to the Recycle Bin. It may already be deleted or you may not have permission.");
 
       // Suspend all open tasks linked to this lead
       if (count && count > 0) {
@@ -152,15 +158,17 @@ export function useDeletedLeads() {
   const restoreLead = async (leadId: string, leadName: string) => {
     try {
       // Get previous status
-      const { data: lead } = await supabase
+      const { data: lead, error: leadLookupError } = await supabase
         .from("leads")
         .select("previous_status")
         .eq("id", leadId)
-        .single();
+        .maybeSingle();
+      if (leadLookupError) throw leadLookupError;
+      if (!lead) throw new Error("This lead is no longer in the Recycle Bin.");
 
-      const restoreStatus = lead?.previous_status || "new";
+      const restoreStatus = lead.previous_status || "new";
 
-      const { error } = await supabase
+      const { data: restoredLead, error } = await supabase
         .from("leads")
         .update({
           status: restoreStatus,
@@ -168,9 +176,17 @@ export function useDeletedLeads() {
           deleted_by: null,
           previous_status: null,
         })
-        .eq("id", leadId);
+        .eq("id", leadId)
+        .select("id")
+        .maybeSingle();
 
-      if (error) throw error;
+      if (error) {
+        if (isDuplicateLeadDbError(error)) {
+          throw new Error("This lead cannot be restored because an active lead already uses the same phone number. Resolve the duplicate first.");
+        }
+        throw error;
+      }
+      if (!restoredLead) throw new Error("This lead was not restored. It may already be active or you may not have permission.");
 
       // Reactivate suspended tasks
       await supabase
@@ -216,14 +232,22 @@ export function useDeletedLeads() {
 
   const permanentlyDeleteLead = async (leadId: string, leadName: string) => {
     try {
-      // Delete all tasks linked to this lead
-      await supabase.from("tasks").delete().eq("lead_id", leadId);
-      // Delete all activity log entries for this lead
-      await supabase.from("activity_log").delete().eq("lead_id", leadId);
-      // Delete the lead permanently
-      const { error } = await supabase.from("leads").delete().eq("id", leadId);
+      // Delete all tasks linked to this lead. An empty child set is valid.
+      const { error: taskDeleteError } = await supabase.from("tasks").delete().eq("lead_id", leadId);
+      if (taskDeleteError) throw taskDeleteError;
+      // Delete all activity log entries for this lead. An empty child set is valid.
+      const { error: activityDeleteError } = await supabase.from("activity_log").delete().eq("lead_id", leadId);
+      if (activityDeleteError) throw activityDeleteError;
+      // Verify the lead row itself was deleted; RLS can otherwise return zero rows without an error.
+      const { data: deletedLead, error } = await supabase
+        .from("leads")
+        .delete()
+        .eq("id", leadId)
+        .select("id")
+        .maybeSingle();
 
       if (error) throw error;
+      if (!deletedLead) throw new Error("This lead was not permanently deleted. It may already be gone or you may not have permission.");
 
       // Log activity
       try {

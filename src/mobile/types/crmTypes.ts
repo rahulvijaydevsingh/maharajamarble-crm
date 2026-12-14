@@ -301,7 +301,7 @@ export type OutboxMutationStatus = 'queued' | 'syncing' | 'needs_review' | 'full
  * offered. `staff_profile` means the signed-in staff member has no usable
  * full name, so the write cannot be attributed.
  */
-export type OutboxConflictReason = 'duplicate_db' | 'staff_profile';
+export type OutboxConflictReason = 'duplicate_db' | 'staff_profile' | 'retry_exhausted';
 
 export interface OutboxMutation {
   id: string;

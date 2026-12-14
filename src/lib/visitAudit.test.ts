@@ -3,6 +3,8 @@ import { coordinatesToPlusCode } from "@/lib/plusCode";
 import {
   calculateHaversineMeters,
   evaluateSiteVisitAudit,
+  isVisitGpsSampleFresh,
+  VISIT_GPS_MAX_AGE_MS,
   validateLiveVisitPhotoRecency,
 } from "@/lib/visitAudit";
 
@@ -13,6 +15,15 @@ const sample = (lat: number, lng: number, accuracy = 12, timestamp = Date.parse(
 describe("visit audit helpers", () => {
   it("calculates Haversine distance in metres", () => {
     expect(Math.round(calculateHaversineMeters(0, 0, 0, 1))).toBe(111195);
+  });
+
+  it("requires a GPS fix no older than 120 seconds and rejects future or invalid timestamps", () => {
+    const now = Date.parse("2026-12-14T10:00:00.000Z");
+    expect(VISIT_GPS_MAX_AGE_MS).toBe(120_000);
+    expect(isVisitGpsSampleFresh(sample(1, 1, 10, now - 120_000), now)).toBe(true);
+    expect(isVisitGpsSampleFresh(sample(1, 1, 10, now - 120_001), now)).toBe(false);
+    expect(isVisitGpsSampleFresh(sample(1, 1, 10, now + 1), now)).toBe(false);
+    expect(isVisitGpsSampleFresh(sample(1, 1, 10, Number.NaN), now)).toBe(false);
   });
 
   it("rejects stale photos older than ten minutes and accepts fresh photos", () => {

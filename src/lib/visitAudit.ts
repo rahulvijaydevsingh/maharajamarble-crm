@@ -8,6 +8,20 @@ export interface VisitGpsSample {
   timestamp: number;
 }
 
+export const VISIT_GPS_MAX_AGE_MS = 120_000;
+
+/** True only for a finite GPS fix captured no more than two minutes ago. */
+export function isVisitGpsSampleFresh(sample: VisitGpsSample | null | undefined, nowMs: number = Date.now()): boolean {
+  return Boolean(
+    sample &&
+    Number.isFinite(sample.timestamp) &&
+    Number.isFinite(nowMs) &&
+    sample.timestamp > 0 &&
+    sample.timestamp <= nowMs &&
+    nowMs - sample.timestamp <= VISIT_GPS_MAX_AGE_MS
+  );
+}
+
 export interface SiteVisitPriorAnchor {
   lat: number;
   lng: number;
@@ -36,7 +50,7 @@ export const SITE_VISIT_AUDIT_REASON_LABELS: Record<string, string> = {
 
 export type VisitLocationCaptureResult =
   | { ok: true; sample1: VisitGpsSample; sample2: VisitGpsSample | null; bestSample: VisitGpsSample; plusCode: string; singleSample: boolean }
-  | { ok: false; code: "insecure_context" | "geolocation_unavailable" | "permission_denied" | "gps_unavailable" | "gps_timeout" | "accuracy_too_low"; message: string; accuracyM?: number };
+  | { ok: false; code: "insecure_context" | "geolocation_unavailable" | "permission_denied" | "gps_unavailable" | "gps_timeout" | "accuracy_too_low" | "gps_stale"; message: string; accuracyM?: number };
 
 function mapGeolocationError(error: GeolocationPositionError): Exclude<VisitLocationCaptureResult, { ok: true }> {
   if (error.code === 1) {
@@ -109,7 +123,17 @@ export async function captureVerifiedVisitLocation(): Promise<VisitLocationCaptu
       }
     }
 
-    const bestSample = sample2 && sample2.accuracy < sample1.accuracy ? sample2 : sample1;
+    const freshSamples = [sample1, sample2]
+      .filter((sample): sample is VisitGpsSample => sample !== null && isVisitGpsSampleFresh(sample));
+    if (freshSamples.length === 0) {
+      return {
+        ok: false,
+        code: "gps_stale",
+        message: "The GPS reading is older than two minutes. Retry GPS before logging the visit.",
+      };
+    }
+
+    const bestSample = freshSamples.reduce((best, sample) => sample.accuracy < best.accuracy ? sample : best);
     if (!Number.isFinite(bestSample.accuracy) || bestSample.accuracy > 150) {
       return {
         ok: false,
@@ -121,11 +145,11 @@ export async function captureVerifiedVisitLocation(): Promise<VisitLocationCaptu
 
     return {
       ok: true,
-      sample1,
-      sample2,
+      sample1: freshSamples[0],
+      sample2: freshSamples[1] || null,
       bestSample,
       plusCode: coordinatesToPlusCode(bestSample.lat, bestSample.lng),
-      singleSample,
+      singleSample: singleSample || freshSamples.length < 2,
     };
   } catch (error) {
     console.warn("[site visit] GPS capture failed.", error);

@@ -769,7 +769,7 @@ export function BulkUploadDialog({
     professionals: ProfessionalRecord[];
   }> => {
     const [leadsRes, professionalsRes, customersRes] = await Promise.all([
-      supabase.from("leads").select("phone, alternate_phone, name"),
+      supabase.from("leads").select("phone, alternate_phone, name").neq("status", "deleted").is("deleted_at", null),
       supabase.from("professionals").select("id, phone, alternate_phone, name, email, firm_name, professional_type"),
       supabase.from("customers").select("phone, alternate_phone, name"),
     ]);

@@ -35,6 +35,7 @@ import { isDuplicateLeadDbError } from '@/lib/leadDuplicateCheck';
 import type { OutboxConflictReason, OutboxMutation, OutboxMutationKind } from '@/mobile/types/crmTypes';
 
 export const OUTBOX_MAX_ITEMS = 50;
+export const OUTBOX_MAX_RETRIES = 8;
 export const OUTBOX_BACKOFF_MS = [2000, 5000, 15000] as const;
 export const OUTBOX_DB_NAME = 'mm_crm_outbox';
 export const OUTBOX_DB_VERSION = 1;
@@ -191,7 +192,7 @@ export function nextBackoffMs(attempt: number): number {
 }
 
 /** Conflict resolutions a field user can pick from the outbox drawer. */
-export type OutboxConflictResolution = 'merge_discard' | 'force_create';
+export type OutboxConflictResolution = 'merge_discard' | 'force_create' | 'retry';
 
 /**
  * Reads the phone number out of a queued lead mutation payload.
@@ -261,6 +262,10 @@ export const OUTBOX_DUPLICATE_CONFLICT_MESSAGE =
 export const OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE =
   'Your staff profile needs a valid full name before this queued update can be applied.';
 
+/** Default message after a transient mutation has exhausted its retry budget. */
+export const OUTBOX_RETRY_EXHAUSTED_MESSAGE =
+  'This update could not sync after 8 attempts. Check your connection and retry it, or discard it if it is no longer needed.';
+
 /** Marks a mutation as needing manual review. */
 export function markNeedsReview(
   mutation: OutboxMutation,
@@ -312,16 +317,24 @@ export function parkTerminalOutboxFailure(
 
 /**
  * Increments the attempt counter after a failed replay and schedules the next
- * attempt with the exponential backoff.
+ * exponential-backoff attempt. Once the configured retry limit is reached,
+ * the mutation is parked for manual review instead of being scheduled again.
  *
- * The absolute timestamp of the next attempt is stored on the mutation so the
- * scheduler can arm exactly one timer for the earliest pending item.
+ * The absolute timestamp of the next attempt is stored on retryable mutations
+ * so the scheduler can arm exactly one timer for the earliest pending item.
  */
 export function withIncrementedAttempt(
   mutation: OutboxMutation,
   nowMs: number = Date.now(),
 ): OutboxMutation {
   const attempts = (mutation.attempts ?? 0) + 1;
+  if (attempts >= OUTBOX_MAX_RETRIES) {
+    return markNeedsReview(
+      { ...mutation, attempts },
+      OUTBOX_RETRY_EXHAUSTED_MESSAGE,
+      'retry_exhausted',
+    );
+  }
   return {
     ...mutation,
     attempts,

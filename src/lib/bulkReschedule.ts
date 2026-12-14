@@ -175,9 +175,8 @@ export function buildBulkReschedulePlanItem(
     updatePayload.due_time = newDueTime;
   }
 
-  // A changed schedule must not retain an absolute custom reminder timestamp.
-  // The caller opts into clearing it for reschedules; an existing absolute
-  // reminder is also cleared even when a caller does not set that option.
+  // Clear the absolute custom reminder only when the caller opts in and the
+  // schema supports the column; otherwise preserve the existing timestamp.
   if (includeCustomReminderReset && task.custom_reminder_at) {
     updatePayload.custom_reminder_at = null;
   }

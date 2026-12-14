@@ -43,6 +43,8 @@ export function useEntityPhoneDuplicateCheck() {
               .from("leads")
               .select("*")
               .or(`phone.eq.${normalizedPhone},alternate_phone.eq.${normalizedPhone}`)
+              .neq("status", "deleted")
+              .is("deleted_at", null)
               .limit(1);
 
             if (error) {

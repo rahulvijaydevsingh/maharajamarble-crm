@@ -113,6 +113,8 @@ export async function performGlobalSearch(
     const leadsRequest: SearchRequest<LeadSearchRow> = supabase
       .from("leads")
       .select("id, name, phone, alternate_phone, email, status, address, site_location, construction_stage, firm_name, notes")
+      .neq("status", "deleted")
+      .is("deleted_at", null)
       .or(filter(
         "name",
         "phone",
@@ -157,6 +159,9 @@ export async function performGlobalSearch(
     const tasksRequest: SearchRequest<TaskSearchRow> = supabase
       .from("tasks")
       .select("id, title, description, status, assigned_to, completion_notes, reschedule_reason")
+      .eq("is_deleted", false)
+      .is("deleted_at", null)
+      .neq("status", "deleted")
       .or(filter("title", "description", "completion_notes", "reschedule_reason"))
       .limit(5);
 

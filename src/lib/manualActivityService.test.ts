@@ -104,8 +104,10 @@ describe("manual activity service", () => {
   it("refuses a site visit that carries no live GPS audit", () => {
     const auditedMetadata = {
       visit_source: "mobile_log_visit",
+      watermark_applied: true,
       location_audit: { plus_code: "7J9X+2R Churu", audit_flagged: false },
     };
+    const photoProof = [{ name: "visit.jpg", type: "image/jpeg", size: 20 }];
     const refused = validateManualActivityInput({
       activityType: "site_visit",
       description: "Visited the site and met the owner",
@@ -120,7 +122,21 @@ describe("manual activity service", () => {
       description: "Visited the site and met the owner",
       allowShortDescription: true,
       metadata: auditedMetadata,
+      attachments: photoProof,
     }).valid).toBe(true);
+    expect(validateManualActivityInput({
+      activityType: "site_visit",
+      description: "Visited the site and met the owner",
+      allowShortDescription: true,
+      metadata: auditedMetadata,
+    }).valid).toBe(false);
+    expect(validateManualActivityInput({
+      activityType: "site_visit",
+      description: "Visited the site and met the owner",
+      allowShortDescription: true,
+      metadata: { ...auditedMetadata, watermark_applied: false },
+      attachments: photoProof,
+    }).valid).toBe(false);
 
     // The desktop escape hatch has to be explicit.
     expect(validateManualActivityInput({
@@ -131,7 +147,7 @@ describe("manual activity service", () => {
     }).valid).toBe(true);
   });
 
-  it("never accepts a falsified location audit", () => {
+  it("never accepts a falsified location audit or missing photo proof", () => {
     expect(hasVerifiedSiteVisitAudit(null)).toBe(false);
     expect(hasVerifiedSiteVisitAudit({ visit_source: "desktop_manual" })).toBe(false);
     // A string "false" is not a boolean flag.
@@ -146,8 +162,14 @@ describe("manual activity service", () => {
     })).toBe(false);
     expect(hasVerifiedSiteVisitAudit({
       visit_source: "mobile_log_visit",
+      watermark_applied: true,
       location_audit: { plus_code: "7J9X+2R Churu", audit_flagged: false },
-    })).toBe(true);
+    }, [{ name: "proof.jpg", type: "image/jpeg", size: 10 }])).toBe(true);
+    expect(hasVerifiedSiteVisitAudit({
+      visit_source: "mobile_log_visit",
+      watermark_applied: true,
+      location_audit: { plus_code: "7J9X+2R Churu", audit_flagged: false },
+    }, [])).toBe(false);
   });
 
   it("mirrors successful activity inserts to staff_activity_log", async () => {

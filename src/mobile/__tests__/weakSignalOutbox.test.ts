@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   OUTBOX_BACKOFF_MS,
   OUTBOX_MAX_ITEMS,
+  OUTBOX_MAX_RETRIES,
+  OUTBOX_RETRY_EXHAUSTED_MESSAGE,
   appendToOutboxCapped,
   buildOutboxMutation,
   dedupeByClientMutationId,
@@ -169,6 +171,22 @@ describe('exponential backoff', () => {
   it('stays at 15s for every further attempt', () => {
     expect(nextBackoffMs(4)).toBe(15000);
     expect(nextBackoffMs(99)).toBe(15000);
+  });
+
+  it('parks after exactly eight failed attempts and keeps earlier attempts retryable', () => {
+    expect(OUTBOX_MAX_RETRIES).toBe(8);
+    let queued = mutation(7);
+    for (let attempt = 1; attempt < OUTBOX_MAX_RETRIES; attempt += 1) {
+      queued = withIncrementedAttempt(queued, 10_000);
+      expect(queued.status).toBe('queued');
+      expect(queued.attempts).toBe(attempt);
+    }
+    const parked = withIncrementedAttempt(queued, 10_000);
+    expect(parked.status).toBe('needs_review');
+    expect(parked.attempts).toBe(8);
+    expect(parked.conflictReason).toBe('retry_exhausted');
+    expect(parked.conflictMessage).toBe(OUTBOX_RETRY_EXHAUSTED_MESSAGE);
+    expect(parked.nextAttemptAt).toBeNull();
   });
 
   it('increments the attempt counter', () => {

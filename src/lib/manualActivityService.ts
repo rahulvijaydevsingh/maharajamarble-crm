@@ -52,15 +52,25 @@ export const SITE_VISIT_REQUIRES_AUDIT_MESSAGE =
  * `audit_flagged`. Anything else — a desktop manual entry, a legacy row, a
  * hand-written payload — is NOT a verified visit.
  */
-export function hasVerifiedSiteVisitAudit(metadata: Record<string, unknown> | null | undefined): boolean {
+export function hasVerifiedSiteVisitAudit(
+  metadata: Record<string, unknown> | null | undefined,
+  attachments?: readonly Pick<File, "name" | "type" | "size">[],
+): boolean {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
-  if (metadata.visit_source !== "mobile_log_visit") return false;
+  if (metadata.visit_source !== "mobile_log_visit" || metadata.watermark_applied !== true) return false;
   const audit = metadata.location_audit;
   if (!audit || typeof audit !== "object" || Array.isArray(audit)) return false;
   const record = audit as Record<string, unknown>;
   const plusCode = record.plus_code;
   if (typeof plusCode !== "string" || plusCode.trim().length === 0) return false;
-  return typeof record.audit_flagged === "boolean";
+  if (typeof record.audit_flagged !== "boolean") return false;
+  return Array.isArray(attachments) && attachments.some((file) =>
+    Boolean(file) &&
+    typeof file.type === "string" &&
+    file.type.toLowerCase().startsWith("image/") &&
+    Number.isFinite(file.size) &&
+    file.size > 0
+  );
 }
 
 export interface SubmitManualActivityParams {
@@ -93,7 +103,7 @@ export function validateManualActivityInput(input: ValidateManualActivityInput):
   if (
     input.activityType === "site_visit" &&
     input.allowUnverifiedSiteVisit !== true &&
-    !hasVerifiedSiteVisitAudit(input.metadata)
+    !hasVerifiedSiteVisitAudit(input.metadata, input.attachments)
   ) {
     return { valid: false, message: SITE_VISIT_REQUIRES_AUDIT_MESSAGE };
   }

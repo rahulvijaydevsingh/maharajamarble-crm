@@ -524,6 +524,17 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
 
       try {
         const remaining: OutboxMutation[] = [];
+        const retryOrPark = (mutation: OutboxMutation) => {
+          const next = withIncrementedAttempt(mutation);
+          remaining.push(next);
+          if (next.status === 'needs_review') {
+            toast({
+              title: 'Retry limit reached',
+              description: next.conflictMessage || 'This update needs manual review before it can sync.',
+              variant: 'destructive',
+            });
+          }
+        };
 
         for (const mutation of queue) {
           if (mutation.status === 'needs_review') {
@@ -543,7 +554,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
               remaining.push(markNeedsReview(mutation, result.conflict));
               continue;
             }
-            remaining.push(withIncrementedAttempt(mutation));
+            retryOrPark(mutation);
           } catch (error) {
             // A TERMINAL failure (the database rejected the write) must never
             // be retried in a loop — it is parked for review instead.
@@ -560,7 +571,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
               });
               continue;
             }
-            remaining.push(withIncrementedAttempt(mutation));
+            retryOrPark(mutation);
           }
         }
 
@@ -666,6 +677,25 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
 
       if (resolution === 'merge_discard') {
         commitQueueRef.current(removeFromOutbox(queue, mutationId));
+        return;
+      }
+
+      if (resolution === 'retry') {
+        if (
+          target.status !== 'needs_review' ||
+          (target.conflictReason !== 'retry_exhausted' && target.conflictReason !== 'staff_profile')
+        ) return;
+        const retried: OutboxMutation = {
+          ...target,
+          status: 'queued',
+          attempts: 0,
+          conflictMessage: undefined,
+          conflictReason: undefined,
+          nextAttemptAt: Date.now(),
+        };
+        const nextQueue = queue.map((mutation) => mutation.id === mutationId ? retried : mutation);
+        commitQueueRef.current(nextQueue);
+        await syncOutboxNow(nextQueue);
         return;
       }
 

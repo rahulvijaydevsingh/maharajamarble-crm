@@ -1904,9 +1904,22 @@ export const PendingOutboxDrawer: React.FC<{
                       onClick={() => void resolveOutboxConflict(item.id, 'merge_discard')}
                       className="min-h-[44px] rounded-[10px] border border-[#E2E8F0] bg-white text-xs font-semibold text-[#1A1A2E]"
                     >
-                      {item.conflictReason === 'duplicate_db' ? 'Discard (blocked by the database)' : 'Discard Duplicate'}
+                      {item.conflictReason === 'duplicate_db'
+                        ? 'Discard (blocked by the database)'
+                        : item.conflictReason === 'retry_exhausted' || item.conflictReason === 'staff_profile'
+                          ? 'Discard update'
+                          : 'Discard Duplicate'}
                     </button>
-                    {item.conflictReason === 'duplicate_db' ? null : (
+                    {item.conflictReason === 'duplicate_db' ? null :
+                      item.conflictReason === 'retry_exhausted' || item.conflictReason === 'staff_profile' ? (
+                      <button
+                        type="button"
+                        onClick={() => void resolveOutboxConflict(item.id, 'retry')}
+                        className="min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold"
+                      >
+                        {item.conflictReason === 'staff_profile' ? 'Retry after profile fix' : 'Retry sync'}
+                      </button>
+                    ) : (
                       // A database block can never be forced through: the unique
                       // index rejects the write, so "keep anyway" would fail.
                       <button

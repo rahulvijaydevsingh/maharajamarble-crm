@@ -57,7 +57,7 @@ Deno.serve(async (req) => {
     // Round-robin assignment: get active staff
     const { data: profiles } = await supabase
       .from("profiles")
-      .select("email, full_name")
+      .select("id, email, full_name")
       .eq("is_active", true);
 
     const staffProfiles = (profiles || []).filter((profile: { full_name?: string | null }) => {
@@ -124,6 +124,7 @@ Deno.serve(async (req) => {
       activity_category: "system",
       description: `New lead from website: ${name} (${phone})`,
       lead_id: lead.id,
+      user_id: staffProfiles[idx].id,
       user_name: assignedTo,
       metadata: { source: "webhook", assigned_to: assignedTo },
     });

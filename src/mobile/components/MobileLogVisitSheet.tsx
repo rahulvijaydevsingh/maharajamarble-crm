@@ -8,6 +8,7 @@ import {
   evaluateSiteVisitAudit,
   fetchSameDayStaffLocationAnchor,
   fillMissingEntityPlusCode,
+  isVisitGpsSampleFresh,
   validateLiveVisitPhotoRecency,
   type SiteVisitLocationAudit,
   type VisitLocationCaptureResult,
@@ -48,6 +49,8 @@ export function MobileLogVisitSheet({
   const mountedPreviewUrl = useRef<string | null>(null);
   /** False once the sheet is unmounted — no state update may follow. */
   const mountedRef = useRef(true);
+  /** Synchronous guard against two submit handlers running before React rerenders. */
+  const submitLockRef = useRef(false);
   /** Incremented for every GPS capture so a late fix is ignored. */
   const gpsRequestIdRef = useRef(0);
   /** Incremented for every photo capture so a late photo is ignored. */
@@ -66,6 +69,11 @@ export function MobileLogVisitSheet({
     const requestId = ++gpsRequestIdRef.current;
     setIsCapturingGps(true);
     setLocation(null);
+    setWatermarkedPhoto(null);
+    setExifGps(null);
+    setWatermarkApplied(true);
+    watermarkAppliedRef.current = true;
+    releasePreview();
     try {
       const result = await captureVerifiedVisitLocation();
       // A late fix must never overwrite a newer one, and an unmounted sheet
@@ -113,8 +121,17 @@ export function MobileLogVisitSheet({
     const rawFile = event.target.files?.[0];
     event.target.value = "";
     if (!rawFile) return;
-    if (location === null || location.ok === false) {
+    const freshLocation = location && location.ok === true ? location : null;
+    if (!freshLocation) {
       setError("Lock GPS before capturing the visit photo.");
+      return;
+    }
+    if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
+      setLocation(null);
+      setWatermarkedPhoto(null);
+      setExifGps(null);
+      releasePreview();
+      setError("GPS lock expired. Retry GPS and capture the visit photo again.");
       return;
     }
     const requestId = ++photoRequestIdRef.current;
@@ -124,6 +141,14 @@ export function MobileLogVisitSheet({
     setError(null);
     try {
       const exif = await readExifGps(rawFile);
+      if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
+        if (!mountedRef.current || requestId !== photoRequestIdRef.current) return;
+        setLocation(null);
+        setWatermarkedPhoto(null);
+        releasePreview();
+        setError("GPS lock expired while preparing the photo. Retry GPS and capture again.");
+        return;
+      }
       // The EXIF capture time is the authoritative one: a gallery photo whose
       // file timestamp was refreshed by the file picker would otherwise pass.
       const exifCapturedAtMs = await readExifCaptureTime(rawFile);
@@ -154,6 +179,13 @@ export function MobileLogVisitSheet({
       // A late photo must not touch the state of a sheet that was closed or
       // unmounted while the watermark was being burned in.
       if (!mountedRef.current || requestId !== photoRequestIdRef.current) return;
+      if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
+        setLocation(null);
+        setWatermarkedPhoto(null);
+        releasePreview();
+        setError("GPS lock expired while preparing the photo. Retry GPS and capture again.");
+        return;
+      }
       const watermarked = watermarkResult.file;
       watermarkAppliedRef.current = watermarkResult.watermarked;
       setWatermarkApplied(watermarkResult.watermarked);
@@ -169,26 +201,54 @@ export function MobileLogVisitSheet({
   };
 
   const handleSubmit = async () => {
-    if (location === null || location.ok === false) {
+    if (submitLockRef.current) return;
+
+    const freshLocation = location && location.ok === true ? location : null;
+    if (!freshLocation) {
       setError("A verified live GPS fix is required before logging this visit.");
       return;
     }
-    if (!watermarkedPhoto) {
+    if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
+      setLocation(null);
+      setWatermarkedPhoto(null);
+      setExifGps(null);
+      releasePreview();
+      setError("GPS lock expired. Retry GPS, capture a new photo and submit again.");
+      return;
+    }
+    const proofPhoto = watermarkedPhoto;
+    if (!proofPhoto) {
       setError("Capture a fresh camera photo to continue.");
+      return;
+    }
+    if (!watermarkAppliedRef.current) {
+      setError("This photo could not be watermarked and cannot be marked as verified. Capture a new photo.");
       return;
     }
     if (!user?.id) {
       setError("A signed-in staff account is required to log a site visit.");
       return;
     }
+
+    // Lock synchronously before the first await. State alone cannot stop two
+    // taps in the same render frame from creating duplicate activity rows.
+    submitLockRef.current = true;
     setIsSubmitting(true);
     setError(null);
     const capturedAt = new Date();
     try {
       const priorAnchor = await fetchSameDayStaffLocationAnchor(user.id);
+      if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
+        setLocation(null);
+        setWatermarkedPhoto(null);
+        setExifGps(null);
+        releasePreview();
+        setError("GPS lock expired while saving. Retry GPS and capture the visit again.");
+        return;
+      }
       const audit: SiteVisitLocationAudit = evaluateSiteVisitAudit({
-        sample1: location.sample1,
-        sample2: location.sample2,
+        sample1: freshLocation.sample1,
+        sample2: freshLocation.sample2,
         exifGps,
         savedPlusCode: existingPlusCode,
         priorAnchor,
@@ -202,7 +262,16 @@ export function MobileLogVisitSheet({
       if (!actorName || actorName === "System" || actorName === "Staff" || actorName === "Unknown") {
         throw new Error("Your staff profile needs a valid full name before a visit can be logged.");
       }
-      const description = note.trim() || "Site visit logged at " + location.plusCode;
+      if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
+        setLocation(null);
+        setWatermarkedPhoto(null);
+        setExifGps(null);
+        releasePreview();
+        setError("GPS lock expired before the visit was saved. Retry GPS and capture the visit again.");
+        return;
+      }
+
+      const description = note.trim() || "Site visit logged at " + freshLocation.plusCode;
       await submitManualActivity({
         entityType,
         entityId,
@@ -210,7 +279,7 @@ export function MobileLogVisitSheet({
         activityType: "site_visit",
         description,
         activityTimestamp: capturedAt.toISOString(),
-        attachments: [watermarkedPhoto],
+        attachments: [proofPhoto],
         skipPreparation: true,
         allowShortDescription: true,
         userId: user.id,
@@ -220,16 +289,14 @@ export function MobileLogVisitSheet({
           location_audit: audit,
           entity_name: entityName,
           visit_source: "mobile_log_visit",
-          plus_code: location.plusCode,
-          // The audit and the proof are stored separately: a photo without a
-          // readable watermark is never presented as a watermarked one.
-          watermark_applied: watermarkAppliedRef.current,
+          plus_code: freshLocation.plusCode,
+          watermark_applied: true,
         },
       });
 
       let siteSaved = false;
       if ((!existingPlusCode || !existingPlusCode.trim()) && audit.audit_severity !== "red") {
-        const fill = await fillMissingEntityPlusCode(entityType, entityId, location.plusCode, actorName, audit.audit_severity);
+        const fill = await fillMissingEntityPlusCode(entityType, entityId, freshLocation.plusCode, actorName, audit.audit_severity);
         siteSaved = fill.updated;
       }
 
@@ -243,7 +310,8 @@ export function MobileLogVisitSheet({
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "The site visit could not be saved.");
     } finally {
-      setIsSubmitting(false);
+      submitLockRef.current = false;
+      if (mountedRef.current) setIsSubmitting(false);
     }
   };
 
@@ -254,7 +322,8 @@ export function MobileLogVisitSheet({
   // kept in its own variable.
   const gpsLocked = location && location.ok === true ? location : null;
   const gpsFailure = location && location.ok === false ? location : null;
-  const gpsOk = Boolean(gpsLocked);
+  const gpsStale = Boolean(gpsLocked && !isVisitGpsSampleFresh(gpsLocked.bestSample));
+  const gpsOk = Boolean(gpsLocked && !gpsStale);
 
   return (
     <div className="fixed inset-0 z-[85] flex items-end justify-center bg-black/60">
@@ -270,12 +339,14 @@ export function MobileLogVisitSheet({
         <div className={"rounded-[12px] border p-3 " + (gpsOk ? "border-emerald-200 bg-emerald-50" : gpsFailure ? "border-red-200 bg-red-50" : "border-amber-200 bg-amber-50")}>
           <div className="flex items-center gap-2 text-sm font-bold text-[#1A1A2E]">
             {isCapturingGps ? <Loader2 className="h-4 w-4 animate-spin" /> : gpsOk ? <CheckCircle2 className="h-4 w-4 text-emerald-700" /> : <MapPin className="h-4 w-4" />}
-            {isCapturingGps ? "Acquiring GPS lock…" : gpsOk ? "GPS Locked" : gpsFailure ? "GPS verification blocked" : "GPS not acquired"}
+            {isCapturingGps ? "Acquiring GPS lock…" : gpsOk ? "GPS Locked" : gpsStale ? "GPS lock expired" : gpsFailure ? "GPS verification blocked" : "GPS not acquired"}
           </div>
           {gpsOk ? (
             <p className="mt-1 text-xs text-emerald-800">{gpsLocked.plusCode} (±{Math.round(gpsLocked.bestSample.accuracy)}m){gpsLocked.singleSample ? " · single sample" : " · two samples"}</p>
           ) : gpsFailure ? (
             <p className="mt-1 text-xs text-red-800">{gpsFailure.message}</p>
+          ) : gpsStale ? (
+            <p className="mt-1 text-xs text-red-800">GPS lock is older than 120 seconds. Retry GPS before capturing or submitting.</p>
           ) : null}
           {!gpsOk ? (
             <button type="button" onClick={() => void acquireGps()} disabled={isCapturingGps} className="mt-2 min-h-[44px] rounded-[10px] bg-[#1A1A2E] px-4 text-sm font-semibold text-white flex items-center gap-2 disabled:opacity-60">
@@ -291,10 +362,10 @@ export function MobileLogVisitSheet({
           </label>
           <input id="mobile-visit-camera" type="file" accept="image/*" capture="environment" onChange={(event) => void handlePhotoCapture(event)} disabled={!gpsOk} className="sr-only" />
           {photoPreviewUrl ? <img src={photoPreviewUrl} alt="Watermarked live site visit proof" className="max-h-56 w-full rounded-[12px] bg-[#F3F4F5] object-contain" /> : <p className="text-xs text-[#64748B]">A fresh camera photo is required. Gallery photos older than 10 minutes are rejected.</p>}
-          {watermarkedPhoto ? <p className="text-[11px] font-semibold text-emerald-700">Verified visit photo ready · {(watermarkedPhoto.size / 1024).toFixed(0)} KB</p> : null}
+          {watermarkedPhoto && watermarkApplied ? <p className="text-[11px] font-semibold text-emerald-700">Verified on site · photo proof ready · {(watermarkedPhoto.size / 1024).toFixed(0)} KB</p> : null}
           {watermarkedPhoto && !watermarkApplied ? (
             <p role="alert" className="text-[11px] font-semibold text-amber-700">
-              The watermark could not be applied to this photo. It will be stored without the IST stamp.
+              This photo could not be watermarked, so it is not verified site-visit proof. Capture a new photo before submitting.
             </p>
           ) : null}
         </div>
@@ -305,7 +376,7 @@ export function MobileLogVisitSheet({
         </div>
 
         {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-xs font-semibold text-red-700">{error}</p> : null}
-        <button type="button" onClick={() => void handleSubmit()} disabled={!gpsOk || !watermarkedPhoto || isSubmitting} className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[12px] bg-[#C9A84C] text-base font-bold text-[#1A1A2E] disabled:opacity-50">
+        <button type="button" onClick={() => void handleSubmit()} disabled={!gpsOk || !watermarkedPhoto || !watermarkApplied || isSubmitting} className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[12px] bg-[#C9A84C] text-base font-bold text-[#1A1A2E] disabled:opacity-50">
           {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <MapPin className="h-4 w-4" />}
           {isSubmitting ? "Saving verified visit…" : "Log Verified Site Visit"}
         </button>

@@ -19,6 +19,9 @@ type MockResponse = {
 
 type MockQueryBuilder = {
   select: () => MockQueryBuilder;
+  eq: (field: string, value: unknown) => MockQueryBuilder;
+  neq: (field: string, value: unknown) => MockQueryBuilder;
+  is: (field: string, value: unknown) => MockQueryBuilder;
   or: (filter: string) => MockQueryBuilder;
   limit: () => Promise<MockResponse>;
 };
@@ -64,10 +67,14 @@ function fixture() {
   };
 
   const filters: Record<string, string> = {};
+  const predicates: Record<string, Array<[string, string, unknown]>> = {};
 
   const mock = vi.fn((table: string): MockQueryBuilder => {
     const builder: MockQueryBuilder = {
       select: () => builder,
+      eq: (field: string, value: unknown) => { (predicates[table] ??= []).push(["eq", field, value]); return builder; },
+      neq: (field: string, value: unknown) => { (predicates[table] ??= []).push(["neq", field, value]); return builder; },
+      is: (field: string, value: unknown) => { (predicates[table] ??= []).push(["is", field, value]); return builder; },
       or: (filter: string) => {
         filters[table] = filter;
         return builder;
@@ -81,7 +88,7 @@ function fixture() {
     return builder;
   });
 
-  return { rows, filters, mock };
+  return { rows, filters, predicates, mock };
 }
 
 beforeEach(() => fromMock.mockReset());
@@ -155,6 +162,9 @@ describe("shared Global Search", () => {
     fromMock.mockImplementation((table: string): MockQueryBuilder => {
       const builder: MockQueryBuilder = {
         select: () => builder,
+        eq: () => builder,
+        neq: () => builder,
+        is: () => builder,
         or: () => builder,
         limit: async () =>
           table === "leads"
@@ -174,6 +184,9 @@ describe("shared Global Search", () => {
     fromMock.mockImplementation((table: string): MockQueryBuilder => {
       const builder: MockQueryBuilder = {
         select: () => builder,
+        eq: () => builder,
+        neq: () => builder,
+        is: () => builder,
         or: () => builder,
         limit: () =>
           table === "leads"
@@ -243,6 +256,23 @@ describe("shared Global Search", () => {
       isSearching: false,
       showNoResults: true,
     });
+  });
+
+  it('excludes soft-deleted leads and tasks from global search (including the "Gaurav jeet ji" regression)', async () => {
+    const fixtureData = fixture();
+    fromMock.mockImplementation(fixtureData.mock);
+
+    await performGlobalSearch("Gaurav jeet ji");
+
+    expect(fixtureData.predicates.leads).toEqual(expect.arrayContaining([
+      ["neq", "status", "deleted"],
+      ["is", "deleted_at", null],
+    ]));
+    expect(fixtureData.predicates.tasks).toEqual(expect.arrayContaining([
+      ["eq", "is_deleted", false],
+      ["is", "deleted_at", null],
+      ["neq", "status", "deleted"],
+    ]));
   });
 
   it("keeps the desktop lost-lead destination", async () => {
