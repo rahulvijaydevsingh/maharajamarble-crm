@@ -54,6 +54,10 @@ export function usePhoneDuplicateCheck() {
           .from("leads")
           .select("*")
           .or(`phone.eq.${normalizedPhone},alternate_phone.eq.${normalizedPhone}`)
+          .neq("status", "deleted")
+          .is("deleted_at", null)
+          // Converted leads are customers now — they are not duplicate LEADS.
+          .or("is_converted.is.null,is_converted.eq.false")
           .limit(1);
 
         if (error) {

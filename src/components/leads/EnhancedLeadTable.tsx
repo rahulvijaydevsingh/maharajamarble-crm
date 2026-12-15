@@ -291,36 +291,59 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
     }
   }, [savedFilters]);
 
-  const pendingViewId = useRef<string | null>(null);
+  const retriedViewId = useRef<string | null>(null);
+  const failedViewId = useRef<string | null>(null);
 
-  // Handle ?view= or ?selected= URL parameters to open lead detail view
+  // Handle ?view= or ?selected= URL parameters to open lead detail view.
   useEffect(() => {
-    const viewLeadId = searchParams.get('view') || searchParams.get('selected');
-    const tabParam = searchParams.get('tab');
+    const viewLeadId = searchParams.get("view") || searchParams.get("selected");
+    const viewTab = searchParams.get("tab");
 
     if (!viewLeadId) {
-      pendingViewId.current = null;
+      retriedViewId.current = null;
+      failedViewId.current = null;
       return;
     }
 
-    // Store the pending ID in case leads haven't loaded yet
-    pendingViewId.current = viewLeadId;
-
-    if (leads.length === 0) return;
-
-    const leadToView = leads.find(l => l.id === viewLeadId);
+    const leadToView = leads.find((lead) => lead.id === viewLeadId);
     if (leadToView) {
+      retriedViewId.current = null;
+      failedViewId.current = null;
       setSelectedLead(leadToView);
-      setDetailInitialTab(tabParam || undefined);
+      setDetailInitialTab(viewTab || undefined);
       setDetailViewOpen(true);
-      pendingViewId.current = null;
-      // Clear the URL parameters
-      searchParams.delete('view');
-      searchParams.delete('selected');
-      searchParams.delete('tab');
-      setSearchParams(searchParams, { replace: true });
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete("view");
+      nextParams.delete("selected");
+      nextParams.delete("tab");
+      setSearchParams(nextParams, { replace: true });
+      return;
     }
-  }, [searchParams, leads, setSearchParams]);
+
+    // Do not fail while the initial or a subsequent fetch is still in flight.
+    if (loading) return;
+
+    // Give newly-created leads one fresh fetch before treating the URL as stale.
+    if (retriedViewId.current !== viewLeadId && typeof refetch === "function") {
+      retriedViewId.current = viewLeadId;
+      void refetch();
+      return;
+    }
+
+    if (failedViewId.current !== viewLeadId) {
+      failedViewId.current = viewLeadId;
+      toast({
+        title: "Lead not available",
+        description: "This lead is no longer available. It may have been deleted or converted.",
+        variant: "destructive",
+      });
+    }
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete("view");
+    nextParams.delete("selected");
+    nextParams.delete("tab");
+    setSearchParams(nextParams, { replace: true });
+  }, [searchParams, leads, loading, refetch, setSearchParams, toast]);
 
   // Reset column visibility to defaults
   const resetColumnVisibility = useCallback(() => {

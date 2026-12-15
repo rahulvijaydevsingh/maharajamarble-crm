@@ -78,39 +78,8 @@ export function coordinatesToPlusCode(latitude: number, longitude: number, codeL
  * @returns Promise with latitude and longitude, or null if not found
  */
 export function extractGPSFromExif(file: File): Promise<{ latitude: number; longitude: number } | null> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    
-    reader.onload = (e) => {
-      const view = new DataView(e.target?.result as ArrayBuffer);
-      
-      // Check for JPEG SOI marker
-      if (view.getUint16(0, false) !== 0xFFD8) {
-        resolve(null);
-        return;
-      }
-
-      const length = view.byteLength;
-      let offset = 2;
-
-      while (offset < length) {
-        if (view.getUint16(offset, false) === 0xFFE1) {
-          const exifLength = view.getUint16(offset + 2, false);
-          const exifData = extractExifGPS(view, offset + 4, exifLength);
-          resolve(exifData);
-          return;
-        }
-        offset += 2 + view.getUint16(offset + 2, false);
-      }
-      
-      resolve(null);
-    };
-
-    reader.onerror = () => resolve(null);
-    reader.readAsArrayBuffer(file);
-  });
+  return readExifMetadata(file).then((metadata) => metadata.gps);
 }
-
 
 /**
  * Parses an EXIF `DateTimeOriginal` value ("YYYY:MM:DD HH:MM:SS").
@@ -142,237 +111,285 @@ export function parseExifDateTimeOriginal(value: string): number | null {
   return timestamp;
 }
 
-/** EXIF tag ids carrying the capture timestamp. */
+/** EXIF tag ids used by the shared, bounds-checked APP1 parser. */
 const EXIF_TAG_DATETIME = 0x0132;
 const EXIF_TAG_DATETIME_ORIGINAL = 0x9003;
 const EXIF_TAG_DATETIME_DIGITIZED = 0x9004;
-/** The Exif SubIFD pointer of IFD0. */
 const EXIF_TAG_EXIF_IFD = 0x8769;
+const EXIF_TAG_GPS_IFD = 0x8825;
+
+interface ParsedExifMetadata {
+  gps: { latitude: number; longitude: number } | null;
+  capturedAt: number | null;
+}
+
+interface TiffIfdEntry {
+  tag: number;
+  type: number;
+  count: number;
+  offset: number;
+}
+
+function emptyExifMetadata(): ParsedExifMetadata {
+  return { gps: null, capturedAt: null };
+}
 
 /**
- * Reads the capture timestamp of a photo out of its EXIF block.
+ * Reads GPS and capture time through one JPEG APP1 walker. XMP APP1 segments
+ * are skipped, and every marker, TIFF offset, IFD entry and value is bounded
+ * by the containing segment before a DataView read is attempted.
  *
- * Returns the epoch milliseconds of the DEVICE LOCAL capture time, or
- * `null` when the file has no EXIF timestamp (a PNG, a PDF or a JPEG
- * without EXIF). The value is only a hint: the caller still has to decide
- * whether the photo is fresh enough.
+ * A FileReader that never fires (an Android WebView glitch can leave
+ * `readAsArrayBuffer` hanging with no onload/onerror/onabort) would otherwise
+ * keep this promise pending forever and stall the visit flow: the walker
+ * fails closed after EXIF_READ_TIMEOUT_MS and the timer is always cleared.
  */
-export function extractExifCapturedAt(file: File): Promise<number | null> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
+const EXIF_READ_TIMEOUT_MS = 5000;
 
-    reader.onload = (e) => {
+function readExifMetadata(file: File): Promise<ParsedExifMetadata> {
+  return new Promise((resolve) => {
+    if (typeof FileReader === "undefined") {
+      resolve(emptyExifMetadata());
+      return;
+    }
+
+    const reader = new FileReader();
+    let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    const finish = (result: ParsedExifMetadata) => {
+      if (settled) return;
+      settled = true;
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      // Detach the handlers so a late reader event can never re-resolve.
+      reader.onload = null;
+      reader.onerror = null;
+      reader.onabort = null;
+      resolve(result);
+    };
+    const finishEmpty = () => finish(emptyExifMetadata());
+
+    reader.onload = () => {
       try {
-        const view = new DataView(e.target?.result as ArrayBuffer);
-        resolve(readExifCapturedAt(view));
+        const buffer = reader.result;
+        if (!(buffer instanceof ArrayBuffer)) {
+          finishEmpty();
+          return;
+        }
+        finish(parseJpegExifMetadata(new DataView(buffer)));
       } catch {
-        resolve(null);
+        finishEmpty();
       }
     };
+    reader.onerror = finishEmpty;
+    reader.onabort = finishEmpty;
 
-    reader.onerror = () => resolve(null);
-    reader.readAsArrayBuffer(file);
+    timeoutId = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      timeoutId = null;
+      reader.onload = null;
+      reader.onerror = null;
+      reader.onabort = null;
+      try {
+        if (typeof reader.abort === "function") {
+          reader.abort();
+        }
+      } catch {
+        // Ignore abort errors from detached or unsupported WebView readers.
+      }
+      resolve(emptyExifMetadata());
+    }, EXIF_READ_TIMEOUT_MS);
+
+    try {
+      reader.readAsArrayBuffer(file);
+    } catch {
+      finishEmpty();
+    }
   });
 }
 
-/** Walks the JPEG segments and reads the EXIF capture timestamp. */
-function readExifCapturedAt(view: DataView): number | null {
-  if (view.byteLength < 4 || view.getUint16(0, false) !== 0xFFD8) return null;
-  const length = view.byteLength;
+/**
+ * Returns the epoch milliseconds of the DEVICE LOCAL EXIF capture timestamp,
+ * or null when the JPEG has no valid capture timestamp.
+ */
+export function extractExifCapturedAt(file: File): Promise<number | null> {
+  return readExifMetadata(file).then((metadata) => metadata.capturedAt);
+}
+
+function parseJpegExifMetadata(view: DataView): ParsedExifMetadata {
+  const result = emptyExifMetadata();
+  if (view.byteLength < 4 || view.getUint16(0, false) !== 0xFFD8) return result;
+
   let offset = 2;
+  while (offset < view.byteLength) {
+    // Skip stray bytes and JPEG fill bytes while looking for the next marker.
+    while (offset < view.byteLength && view.getUint8(offset) !== 0xFF) offset += 1;
+    while (offset < view.byteLength && view.getUint8(offset) === 0xFF) offset += 1;
+    if (offset >= view.byteLength) break;
 
-  while (offset + 4 <= length) {
-    if (view.getUint16(offset, false) === 0xFFE1) {
-      return readExifCapturedAtFromSegment(view, offset + 4, view.getUint16(offset + 2, false));
+    const marker = view.getUint8(offset);
+    offset += 1;
+
+    // Start of scan and end of image terminate the header segment walk.
+    if (marker === 0xDA || marker === 0xD9) break;
+    // TEM and restart markers carry no length field.
+    if (marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7) || marker === 0x00) continue;
+    if (offset + 2 > view.byteLength) break;
+
+    const segmentLength = view.getUint16(offset, false);
+    if (segmentLength < 2) break;
+    const segmentEnd = offset + segmentLength;
+    if (segmentEnd > view.byteLength) break;
+
+    if (marker === 0xE1) {
+      const parsed = parseExifApp1Segment(view, offset + 2, segmentEnd);
+      if (result.gps === null && parsed.gps !== null) result.gps = parsed.gps;
+      if (result.capturedAt === null && parsed.capturedAt !== null) result.capturedAt = parsed.capturedAt;
+      if (result.gps !== null && result.capturedAt !== null) break;
     }
-    const segmentLength = view.getUint16(offset + 2, false);
-    if (segmentLength < 2) return null;
-    offset += 2 + segmentLength;
+
+    offset = segmentEnd;
   }
-  return null;
+
+  return result;
 }
 
-/** Reads the timestamp out of the Exif APP1 segment. */
-function readExifCapturedAtFromSegment(view: DataView, start: number, _length: number): number | null {
-  if (start + 6 > view.byteLength) return null;
-  const exifMarker = String.fromCharCode(
-    view.getUint8(start),
-    view.getUint8(start + 1),
-    view.getUint8(start + 2),
-    view.getUint8(start + 3),
-  );
-  if (exifMarker !== "Exif") return null;
-
-  const tiffStart = start + 6;
-  if (tiffStart + 8 > view.byteLength) return null;
-  const littleEndian = view.getUint16(tiffStart, false) === 0x4949;
-  const ifd0Start = tiffStart + view.getUint32(tiffStart + 4, littleEndian);
-
-  // DateTime (0x0132) lives in IFD0, DateTimeOriginal (0x9003) in the Exif
-  // SubIFD. Both are accepted, Original first because it is the capture time.
-  const subIfdStart = findExifSubIfdStart(view, tiffStart, ifd0Start, littleEndian);
-  if (subIfdStart !== null) {
-    const original = readExifDateTimeTag(view, tiffStart, subIfdStart, littleEndian, EXIF_TAG_DATETIME_ORIGINAL);
-    if (original !== null) return original;
-    const digitized = readExifDateTimeTag(view, tiffStart, subIfdStart, littleEndian, EXIF_TAG_DATETIME_DIGITIZED);
-    if (digitized !== null) return digitized;
-  }
-  return readExifDateTimeTag(view, tiffStart, ifd0Start, littleEndian, EXIF_TAG_DATETIME);
-}
-
-/** Absolute start offset of the Exif SubIFD, or null when there is none. */
-function findExifSubIfdStart(view: DataView, tiffStart: number, ifd0Start: number, littleEndian: boolean): number | null {
-  const entries = view.getUint16(ifd0Start, littleEndian);
-  for (let i = 0; i < entries; i++) {
-    const entryOffset = ifd0Start + 2 + (i * 12);
-    if (entryOffset + 12 > view.byteLength) return null;
-    if (view.getUint16(entryOffset, littleEndian) !== EXIF_TAG_EXIF_IFD) continue;
-    return tiffStart + view.getUint32(entryOffset + 8, littleEndian);
-  }
-  return null;
-}
-
-/** Reads one ASCII date tag out of an IFD. */
-function readExifDateTimeTag(
+function parseExifApp1Segment(
   view: DataView,
-  tiffStart: number,
-  ifdStart: number,
-  littleEndian: boolean,
-  tag: number,
-): number | null {
-  const entries = view.getUint16(ifdStart, littleEndian);
-  for (let i = 0; i < entries; i++) {
-    const entryOffset = ifdStart + 2 + (i * 12);
-    if (entryOffset + 12 > view.byteLength) return null;
-    if (view.getUint16(entryOffset, littleEndian) !== tag) continue;
-    // Type 2 is ASCII; anything else is not a date string.
-    if (view.getUint16(entryOffset + 2, littleEndian) !== 2) continue;
-    const count = view.getUint32(entryOffset + 4, littleEndian);
-    if (count < 1) continue;
-    let valueOffset = entryOffset + 8;
-    if (count > 4) {
-      // A value that does not fit into the four inline bytes is stored as an
-      // offset RELATIVE TO THE TIFF HEADER, not to the start of the file.
-      valueOffset = tiffStart + view.getUint32(entryOffset + 8, littleEndian);
-    }
-    if (valueOffset + count > view.byteLength) return null;
-    let text = "";
-    for (let c = 0; c < count; c++) {
-      const code = view.getUint8(valueOffset + c);
-      if (code === 0) break;
-      text += String.fromCharCode(code);
-    }
-    return parseExifDateTimeOriginal(text);
-  }
-  return null;
-}
-
-function extractExifGPS(view: DataView, start: number, length: number): { latitude: number; longitude: number } | null {
-  // Check for "Exif\0\0" marker
-  const exifMarker = String.fromCharCode(
-    view.getUint8(start),
-    view.getUint8(start + 1),
-    view.getUint8(start + 2),
-    view.getUint8(start + 3)
+  payloadStart: number,
+  segmentEnd: number,
+): ParsedExifMetadata {
+  const result = emptyExifMetadata();
+  // The XMP APP1 signature is not EXIF. Returning null data lets the outer
+  // walker continue to a later EXIF APP1 segment.
+  if (payloadStart + 6 > segmentEnd || segmentEnd > view.byteLength) return result;
+  const signature = String.fromCharCode(
+    view.getUint8(payloadStart),
+    view.getUint8(payloadStart + 1),
+    view.getUint8(payloadStart + 2),
+    view.getUint8(payloadStart + 3),
+    view.getUint8(payloadStart + 4),
+    view.getUint8(payloadStart + 5),
   );
-  
-  if (exifMarker !== "Exif") {
-    return null;
-  }
+  if (signature !== "Exif\0\0") return result;
 
-  const tiffStart = start + 6;
-  const littleEndian = view.getUint16(tiffStart, false) === 0x4949;
-  
-  // Find IFD0
-  const ifd0Offset = view.getUint32(tiffStart + 4, littleEndian);
-  
-  try {
-    // Parse IFD0 to find GPS IFD pointer
-    const gpsIFDPointer = findGPSIFD(view, tiffStart, tiffStart + ifd0Offset, littleEndian);
-    
-    if (gpsIFDPointer === null) {
-      return null;
+  const tiffStart = payloadStart + 6;
+  const tiffEnd = segmentEnd;
+  if (tiffStart + 8 > tiffEnd) return result;
+
+  const orderA = view.getUint8(tiffStart);
+  const orderB = view.getUint8(tiffStart + 1);
+  const littleEndian = orderA === 0x49 && orderB === 0x49;
+  const bigEndian = orderA === 0x4D && orderB === 0x4D;
+  if (!littleEndian && !bigEndian) return result;
+  if (view.getUint16(tiffStart + 2, littleEndian) !== 42) return result;
+
+  const readU16 = (absoluteOffset: number): number | null => {
+    if (absoluteOffset < tiffStart || absoluteOffset + 2 > tiffEnd) return null;
+    return view.getUint16(absoluteOffset, littleEndian);
+  };
+  const readU32 = (absoluteOffset: number): number | null => {
+    if (absoluteOffset < tiffStart || absoluteOffset + 4 > tiffEnd) return null;
+    return view.getUint32(absoluteOffset, littleEndian);
+  };
+  const readIfd = (relativeOffset: number): TiffIfdEntry[] | null => {
+    if (!Number.isSafeInteger(relativeOffset) || relativeOffset < 8) return null;
+    const ifdStart = tiffStart + relativeOffset;
+    const entryCount = readU16(ifdStart);
+    if (entryCount === null || entryCount > 512) return null;
+    const entriesEnd = ifdStart + 2 + entryCount * 12;
+    if (entriesEnd > tiffEnd) return null;
+
+    const entries: TiffIfdEntry[] = [];
+    for (let index = 0; index < entryCount; index += 1) {
+      const entryOffset = ifdStart + 2 + index * 12;
+      const tag = readU16(entryOffset);
+      const type = readU16(entryOffset + 2);
+      const count = readU32(entryOffset + 4);
+      if (tag === null || type === null || count === null) return null;
+      entries.push({ tag, type, count, offset: entryOffset });
     }
-
-    // Parse GPS IFD
-    return parseGPSIFD(view, tiffStart, gpsIFDPointer, littleEndian);
-  } catch {
-    return null;
-  }
-}
-
-function findGPSIFD(view: DataView, tiffStart: number, ifdStart: number, littleEndian: boolean): number | null {
-  const entries = view.getUint16(ifdStart, littleEndian);
-  
-  for (let i = 0; i < entries; i++) {
-    const entryOffset = ifdStart + 2 + (i * 12);
-    const tag = view.getUint16(entryOffset, littleEndian);
-    
-    // GPS IFD Pointer tag is 0x8825
-    if (tag === 0x8825) {
-      return tiffStart + view.getUint32(entryOffset + 8, littleEndian);
+    return entries;
+  };
+  const findPointer = (entries: TiffIfdEntry[] | null, tag: number): number | null => {
+    const entry = entries?.find((candidate) => candidate.tag === tag);
+    if (!entry || entry.type !== 4 || entry.count !== 1) return null;
+    return readU32(entry.offset + 8);
+  };
+  const readAscii = (entry: TiffIfdEntry | undefined): string | null => {
+    if (!entry || entry.type !== 2 || entry.count < 1 || entry.count > 128) return null;
+    const valueOffset = entry.count <= 4
+      ? entry.offset + 8
+      : (() => {
+          const relative = readU32(entry.offset + 8);
+          return relative === null ? -1 : tiffStart + relative;
+        })();
+    if (valueOffset < tiffStart || valueOffset + entry.count > tiffEnd) return null;
+    let value = "";
+    for (let index = 0; index < entry.count; index += 1) {
+      const code = view.getUint8(valueOffset + index);
+      if (code === 0) break;
+      value += String.fromCharCode(code);
     }
-  }
-  
-  return null;
-}
-
-function parseGPSIFD(view: DataView, tiffStart: number, gpsStart: number, littleEndian: boolean): { latitude: number; longitude: number } | null {
-  const entries = view.getUint16(gpsStart, littleEndian);
-  
-  let latRef = "N";
-  let lonRef = "E";
-  let latitude: number[] | null = null;
-  let longitude: number[] | null = null;
-
-  for (let i = 0; i < entries; i++) {
-    const entryOffset = gpsStart + 2 + (i * 12);
-    const tag = view.getUint16(entryOffset, littleEndian);
-    
-    switch (tag) {
-      case 0x0001: // GPSLatitudeRef
-        latRef = String.fromCharCode(view.getUint8(entryOffset + 8));
-        break;
-      case 0x0002: // GPSLatitude
-        latitude = readGPSCoordinate(view, tiffStart, entryOffset, littleEndian);
-        break;
-      case 0x0003: // GPSLongitudeRef
-        lonRef = String.fromCharCode(view.getUint8(entryOffset + 8));
-        break;
-      case 0x0004: // GPSLongitude
-        longitude = readGPSCoordinate(view, tiffStart, entryOffset, littleEndian);
-        break;
+    return value;
+  };
+  const readCoordinate = (entry: TiffIfdEntry | undefined): number[] | null => {
+    if (!entry || entry.type !== 5 || entry.count !== 3) return null;
+    const relative = readU32(entry.offset + 8);
+    if (relative === null) return null;
+    const valueOffset = tiffStart + relative;
+    if (valueOffset < tiffStart || valueOffset + 24 > tiffEnd) return null;
+    const components: number[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const numerator = readU32(valueOffset + index * 8);
+      const denominator = readU32(valueOffset + index * 8 + 4);
+      if (numerator === null || denominator === null || denominator === 0) return null;
+      const component = numerator / denominator;
+      if (!Number.isFinite(component) || component < 0 || component >= 60 && index > 0) return null;
+      components.push(component);
     }
-  }
+    return components;
+  };
 
-  if (latitude && longitude) {
-    let lat = latitude[0] + latitude[1] / 60 + latitude[2] / 3600;
-    let lon = longitude[0] + longitude[1] / 60 + longitude[2] / 3600;
-    
-    if (latRef === "S") lat = -lat;
-    if (lonRef === "W") lon = -lon;
-    
-    return { latitude: lat, longitude: lon };
-  }
+  const firstIfdOffset = readU32(tiffStart + 4);
+  if (firstIfdOffset === null) return result;
+  const ifd0 = readIfd(firstIfdOffset);
+  if (!ifd0) return result;
 
-  return null;
+  const exifIfdOffset = findPointer(ifd0, EXIF_TAG_EXIF_IFD);
+  const exifIfd = exifIfdOffset === null ? null : readIfd(exifIfdOffset);
+  const original = readAscii(exifIfd?.find((entry) => entry.tag === EXIF_TAG_DATETIME_ORIGINAL));
+  const digitized = readAscii(exifIfd?.find((entry) => entry.tag === EXIF_TAG_DATETIME_DIGITIZED));
+  const ifdDate = readAscii(ifd0.find((entry) => entry.tag === EXIF_TAG_DATETIME));
+  result.capturedAt =
+    (original ? parseExifDateTimeOriginal(original) : null) ??
+    (digitized ? parseExifDateTimeOriginal(digitized) : null) ??
+    (ifdDate ? parseExifDateTimeOriginal(ifdDate) : null);
+
+  const gpsIfdOffset = findPointer(ifd0, EXIF_TAG_GPS_IFD);
+  const gpsIfd = gpsIfdOffset === null ? null : readIfd(gpsIfdOffset);
+  if (!gpsIfd) return result;
+
+  const latitudeRef = readAscii(gpsIfd.find((entry) => entry.tag === 0x0001))?.toUpperCase();
+  const latitude = readCoordinate(gpsIfd.find((entry) => entry.tag === 0x0002));
+  const longitudeRef = readAscii(gpsIfd.find((entry) => entry.tag === 0x0003))?.toUpperCase();
+  const longitude = readCoordinate(gpsIfd.find((entry) => entry.tag === 0x0004));
+  if (!latitude || !longitude) return result;
+  if (latitudeRef !== "N" && latitudeRef !== "S") return result;
+  if (longitudeRef !== "E" && longitudeRef !== "W") return result;
+
+  let lat = latitude[0] + latitude[1] / 60 + latitude[2] / 3600;
+  let lng = longitude[0] + longitude[1] / 60 + longitude[2] / 3600;
+  if (latitudeRef === "S") lat = -lat;
+  if (longitudeRef === "W") lng = -lng;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return result;
+  result.gps = { latitude: lat, longitude: lng };
+  return result;
 }
 
-function readGPSCoordinate(view: DataView, tiffStart: number, entryOffset: number, littleEndian: boolean): number[] | null {
-  const valueOffset = tiffStart + view.getUint32(entryOffset + 8, littleEndian);
-  
-  try {
-    const degrees = view.getUint32(valueOffset, littleEndian) / view.getUint32(valueOffset + 4, littleEndian);
-    const minutes = view.getUint32(valueOffset + 8, littleEndian) / view.getUint32(valueOffset + 12, littleEndian);
-    const seconds = view.getUint32(valueOffset + 16, littleEndian) / view.getUint32(valueOffset + 20, littleEndian);
-    
-    return [degrees, minutes, seconds];
-  } catch {
-    return null;
-  }
-}
-
- 
 /**
  * Decodes a full Open Location Code into the center latitude/longitude.
  * Short, relative, malformed, and unsupported codes return null.

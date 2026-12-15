@@ -407,6 +407,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
     if (!bulkActionType || selectedItems.length === 0) return;
     const total = selectedItems.length;
     setBulkActionProgress({ current: 0, total });
+    let partialDeletion = false;
 
     try {
       if (bulkActionType === "status") {
@@ -425,11 +426,25 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
         if (error) throw error;
 
       } else if (bulkActionType === "delete") {
-        const { error } = await supabase
+        const { data: deletedRows, error } = await supabase
           .from("professionals")
           .delete()
-          .in("id", selectedItems);
+          .in("id", selectedItems)
+          .select("id");
+
         if (error) throw error;
+        const deletedCount = Array.isArray(deletedRows) ? deletedRows.length : 0;
+        if (deletedCount === 0) {
+          throw new Error("No professionals were deleted. They may already be removed or you may not have permission.");
+        }
+        if (deletedCount < selectedItems.length) {
+          partialDeletion = true;
+          toast({
+            title: "Partial deletion",
+            description: `Deleted ${deletedCount} of ${selectedItems.length} selected professionals. Some rows could not be removed.`,
+            variant: "destructive",
+          });
+        }
 
       } else if (bulkActionType === "assigned_to") {
         // Reassign must remain per-professional because we need
@@ -475,7 +490,7 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
         setBulkActionProgress({ current: total, total });
       }
 
-      toast({ title: `Updated ${total} professionals` });
+      if (!partialDeletion) toast({ title: `Updated ${total} professionals` });
       setSelectedItems([]);
       setBulkActionDialogOpen(false);
       setBulkActionType("");
@@ -697,7 +712,12 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
             <DropdownMenuTrigger asChild><Button variant="ghost" size="icon"><MoreHorizontal className="h-4 w-4" /></Button></DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="bg-popover">
               <DropdownMenuItem onClick={() => onEdit(professional)}><Edit className="h-4 w-4 mr-2" />Edit</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => deleteProfessional(professional.id)} className="text-destructive"><Trash2 className="h-4 w-4 mr-2" />Delete</DropdownMenuItem>
+              {/* Row-level delete follows the same permission gate as the bulk
+                  toolbar: without it, non-admins get a menu item whose delete
+                  is only rejected server-side after they are already confused. */}
+              {canDelete("professionals") && (
+                <DropdownMenuItem onClick={() => deleteProfessional(professional.id)} className="text-destructive"><Trash2 className="h-4 w-4 mr-2" />Delete</DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         );

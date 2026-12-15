@@ -219,12 +219,20 @@ function useProfessionalsStore() {
     try {
       const professional = professionals.find((p) => p.id === id);
 
-      const { error } = await supabase
+      // Fail closed: an RLS-blocked or already-gone delete silently affects
+      // zero rows and still reports success. Selecting the deleted id back
+      // proves the row actually left the table before the UI celebrates.
+      const { data, error } = await supabase
         .from("professionals")
         .delete()
-        .eq("id", id);
+        .eq("id", id)
+        .select("id")
+        .maybeSingle();
 
       if (error) throw error;
+      if (!data) {
+        throw new Error("Professional was not deleted because the row was not found or access was denied.");
+      }
 
       setProfessionals((prev) => prev.filter((p) => p.id !== id));
       toast({ title: "Professional deleted successfully" });

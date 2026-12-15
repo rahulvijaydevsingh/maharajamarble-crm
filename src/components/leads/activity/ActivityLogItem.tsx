@@ -54,15 +54,21 @@ export function ActivityLogItem({
   const typeLabel =
     ACTIVITY_TYPE_LABELS[activity.activity_type] || activity.title;
 
-  const isSystemActivity =
-    activity.user_name === "System" || !activity.user_id;
+  const storedActorName = typeof activity.user_name === "string" ? activity.user_name.trim() : "";
+  const profileActorName = activity.user_id
+    ? staffMembers.find((staff) => staff.id === activity.user_id)?.name?.trim() || ""
+    : "";
+  const resolvedActorName = storedActorName === "System" || storedActorName === "Automation"
+    ? storedActorName
+    : profileActorName || storedActorName || (activity.user_id ? "Unknown staff" : "System");
+  const isSystemActivity = resolvedActorName === "System" || resolvedActorName === "Automation";
 
   const ts = new Date(activity.activity_timestamp);
   const formattedDateTime = format(ts, "dd MMM yyyy · hh:mm a");
 
   const displayName = isSystemActivity
-    ? "System"
-    : getStaffDisplayName(activity.user_name, staffMembers);
+    ? resolvedActorName
+    : getStaffDisplayName(resolvedActorName, staffMembers);
 
   const resolvedTaskId = activity.metadata?.task_id ||
     (activity.related_entity_type === 'task' ? activity.related_entity_id : undefined);

@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   OUTBOX_BACKOFF_MS,
   OUTBOX_MAX_ITEMS,
+  OUTBOX_MAX_RETRIES,
+  OUTBOX_RETRY_EXHAUSTED_MESSAGE,
   appendToOutboxCapped,
   buildOutboxMutation,
   dedupeByClientMutationId,
@@ -13,6 +15,7 @@ import {
   mergeOutboxQueues,
   OUTBOX_DUPLICATE_CONFLICT_MESSAGE,
   OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE,
+  OUTBOX_TERMINAL_DB_CONFLICT_MESSAGE,
   parkTerminalOutboxFailure,
   nextBackoffMs,
   partitionOutbox,
@@ -87,8 +90,55 @@ describe('terminal outbox failures', () => {
     expect(parked?.conflictMessage).toBe(OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE);
   });
 
+  it('routes a trigger 42501 for a missing full_name to retryable staff_profile review', () => {
+    const parked = parkTerminalOutboxFailure(mutation(8), {
+      code: "42501",
+      message: "Authenticated user profile full_name is required for activity_log attribution",
+    });
+    expect(parked?.status).toBe("needs_review");
+    expect(parked?.conflictReason).toBe("staff_profile");
+    expect(parked?.conflictReason).not.toBe("terminal_db");
+  });
+
+  it('does not mistake unrelated numbers for SQLSTATE codes', () => {
+    expect(parkTerminalOutboxFailure(mutation(9), new Error("request timed out after 23503 ms"))).toBeNull();
+    expect(parkTerminalOutboxFailure(mutation(10), new Error("GET /api/items/42501 failed"))).toBeNull();
+  });
+
   it('keeps a transient failure retryable', () => {
     expect(parkTerminalOutboxFailure(mutation(3), new Error('network request failed'))).toBeNull();
+  });
+
+  it.each([
+    ['23503', 'foreign key violation'],
+    ['42501', 'new row violates row-level security policy'],
+    ['22P02', 'invalid input syntax for type uuid'],
+    ['23514', 'new row for relation violates check constraint'],
+  ])('parks the terminal SQLSTATE %s on its FIRST failure as terminal_db', (code, message) => {
+    const parked = parkTerminalOutboxFailure(mutation(5), { code, message });
+    expect(parked).not.toBeNull();
+    expect(parked?.status).toBe('needs_review');
+    expect(parked?.conflictReason).toBe('terminal_db');
+    expect(parked?.conflictMessage).toBe(OUTBOX_TERMINAL_DB_CONFLICT_MESSAGE);
+    // Parked means the retry scheduler never sees it again.
+    expect(parked?.nextAttemptAt).toBeNull();
+  });
+
+  it.each([
+    ['embedded in the message', new Error('insert failed: (23503) foreign key violation')],
+    ['in the details', { details: '23514 check constraint "valid_stage" is violated' }],
+  ])('recognises a terminal SQLSTATE %s even without a code field', (_label, error) => {
+    const parked = parkTerminalOutboxFailure(mutation(6), error);
+    expect(parked).not.toBeNull();
+    expect(parked?.conflictReason).toBe('terminal_db');
+  });
+
+  it('keeps a nearby but non-terminal SQLSTATE retryable', () => {
+    // A connection/serialization problem is transient: retry budget applies.
+    expect(parkTerminalOutboxFailure(mutation(7), { code: '40001', message: 'could not serialize access' })).toBeNull();
+    expect(parkTerminalOutboxFailure(mutation(7), { code: '08006', message: 'connection failure' })).toBeNull();
+    // An unknown code on an unrelated error is not parked either.
+    expect(parkTerminalOutboxFailure(mutation(7), { code: '42P01', message: 'relation does not exist' })).toBeNull();
   });
 
   it('keeps the conflict reason on a mutation marked for review', () => {
@@ -169,6 +219,22 @@ describe('exponential backoff', () => {
   it('stays at 15s for every further attempt', () => {
     expect(nextBackoffMs(4)).toBe(15000);
     expect(nextBackoffMs(99)).toBe(15000);
+  });
+
+  it('parks after exactly eight failed attempts and keeps earlier attempts retryable', () => {
+    expect(OUTBOX_MAX_RETRIES).toBe(8);
+    let queued = mutation(7);
+    for (let attempt = 1; attempt < OUTBOX_MAX_RETRIES; attempt += 1) {
+      queued = withIncrementedAttempt(queued, 10_000);
+      expect(queued.status).toBe('queued');
+      expect(queued.attempts).toBe(attempt);
+    }
+    const parked = withIncrementedAttempt(queued, 10_000);
+    expect(parked.status).toBe('needs_review');
+    expect(parked.attempts).toBe(8);
+    expect(parked.conflictReason).toBe('retry_exhausted');
+    expect(parked.conflictMessage).toBe(OUTBOX_RETRY_EXHAUSTED_MESSAGE);
+    expect(parked.nextAttemptAt).toBeNull();
   });
 
   it('increments the attempt counter', () => {

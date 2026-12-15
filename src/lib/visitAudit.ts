@@ -8,6 +8,20 @@ export interface VisitGpsSample {
   timestamp: number;
 }
 
+export const VISIT_GPS_MAX_AGE_MS = 120_000;
+
+/** True only for a finite GPS fix captured no more than two minutes ago. */
+export function isVisitGpsSampleFresh(sample: VisitGpsSample | null | undefined, nowMs: number = Date.now()): boolean {
+  return Boolean(
+    sample &&
+    Number.isFinite(sample.timestamp) &&
+    Number.isFinite(nowMs) &&
+    sample.timestamp > 0 &&
+    sample.timestamp <= nowMs &&
+    nowMs - sample.timestamp <= VISIT_GPS_MAX_AGE_MS
+  );
+}
+
 export interface SiteVisitPriorAnchor {
   lat: number;
   lng: number;
@@ -24,6 +38,8 @@ export interface SiteVisitLocationAudit {
   plus_code: string;
   gps_accuracy_m: number;
   exif_vs_live_m: number | null;
+  /** Seconds between the recorded GPS fix and the audited submission. */
+  gps_age_s: number | null;
   client_captured_at: string;
 }
 
@@ -32,11 +48,12 @@ export const SITE_VISIT_AUDIT_REASON_LABELS: Record<string, string> = {
   impossible_travel: "Unusual travel speed",
   far_from_saved_site: "Far from saved site",
   synthetic_zero_accuracy: "Synthetic GPS reading",
+  stale_gps: "Stale GPS",
 };
 
 export type VisitLocationCaptureResult =
   | { ok: true; sample1: VisitGpsSample; sample2: VisitGpsSample | null; bestSample: VisitGpsSample; plusCode: string; singleSample: boolean }
-  | { ok: false; code: "insecure_context" | "geolocation_unavailable" | "permission_denied" | "gps_unavailable" | "gps_timeout" | "accuracy_too_low"; message: string; accuracyM?: number };
+  | { ok: false; code: "insecure_context" | "geolocation_unavailable" | "permission_denied" | "gps_unavailable" | "gps_timeout" | "accuracy_too_low" | "gps_stale"; message: string; accuracyM?: number };
 
 function mapGeolocationError(error: GeolocationPositionError): Exclude<VisitLocationCaptureResult, { ok: true }> {
   if (error.code === 1) {
@@ -109,7 +126,17 @@ export async function captureVerifiedVisitLocation(): Promise<VisitLocationCaptu
       }
     }
 
-    const bestSample = sample2 && sample2.accuracy < sample1.accuracy ? sample2 : sample1;
+    const freshSamples = [sample1, sample2]
+      .filter((sample): sample is VisitGpsSample => sample !== null && isVisitGpsSampleFresh(sample));
+    if (freshSamples.length === 0) {
+      return {
+        ok: false,
+        code: "gps_stale",
+        message: "The GPS reading is older than two minutes. Retry GPS before logging the visit.",
+      };
+    }
+
+    const bestSample = freshSamples.reduce((best, sample) => sample.accuracy < best.accuracy ? sample : best);
     if (!Number.isFinite(bestSample.accuracy) || bestSample.accuracy > 150) {
       return {
         ok: false,
@@ -121,11 +148,11 @@ export async function captureVerifiedVisitLocation(): Promise<VisitLocationCaptu
 
     return {
       ok: true,
-      sample1,
-      sample2,
+      sample1: freshSamples[0],
+      sample2: freshSamples[1] || null,
       bestSample,
       plusCode: coordinatesToPlusCode(bestSample.lat, bestSample.lng),
-      singleSample,
+      singleSample: singleSample || freshSamples.length < 2,
     };
   } catch (error) {
     console.warn("[site visit] GPS capture failed.", error);
@@ -171,12 +198,27 @@ export interface EvaluateSiteVisitAuditInput {
   savedPlusCode?: string | null;
   priorAnchor?: SiteVisitPriorAnchor | null;
   capturedAtIso: string;
+  /** Clock used for the GPS age; defaults to the real time (tests pass a fixed one). */
+  nowMs?: number;
 }
 
 export function evaluateSiteVisitAudit(input: EvaluateSiteVisitAuditInput): SiteVisitLocationAudit {
   const live = input.sample2 && input.sample2.accuracy < input.sample1.accuracy ? input.sample2 : input.sample1;
   const reasons: string[] = [];
   let severity: "clean" | "amber" | "red" = "clean";
+
+  // How old the recorded fix was when the visit was submitted. A fix older
+  // than the two-minute freshness window means the submit happened with a
+  // stale lock: flagged amber as "stale_gps" rather than silently accepted.
+  const nowMs = input.nowMs === undefined ? Date.now() : input.nowMs;
+  const liveTimestampMs = live.timestamp;
+  const gpsAgeS = Number.isFinite(liveTimestampMs) && liveTimestampMs > 0 && Number.isFinite(nowMs) && nowMs >= liveTimestampMs
+    ? Math.round((nowMs - liveTimestampMs) / 1000)
+    : null;
+  if (gpsAgeS !== null && gpsAgeS > VISIT_GPS_MAX_AGE_MS / 1000) {
+    reasons.push("stale_gps");
+    if (severity === "clean") severity = "amber";
+  }
 
   const isSynthetic =
     input.sample1.accuracy <= 0 ||
@@ -240,6 +282,7 @@ export function evaluateSiteVisitAudit(input: EvaluateSiteVisitAuditInput): Site
     plus_code: coordinatesToPlusCode(live.lat, live.lng),
     gps_accuracy_m: Number(live.accuracy.toFixed(1)),
     exif_vs_live_m: exifVsLiveM === null ? null : Math.round(exifVsLiveM),
+    gps_age_s: gpsAgeS,
     client_captured_at: input.capturedAtIso,
   };
 }

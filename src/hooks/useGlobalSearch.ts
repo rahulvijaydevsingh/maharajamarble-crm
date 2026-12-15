@@ -113,6 +113,12 @@ export async function performGlobalSearch(
     const leadsRequest: SearchRequest<LeadSearchRow> = supabase
       .from("leads")
       .select("id, name, phone, alternate_phone, email, status, address, site_location, construction_stage, firm_name, notes")
+      .neq("status", "deleted")
+      .is("deleted_at", null)
+      // Converted leads live on as customers: they must never surface as
+      // searchable leads. NULL is included because legacy rows predate the
+      // column. Lost leads stay searchable so the result can route to Archive.
+      .or("is_converted.is.null,is_converted.eq.false")
       .or(filter(
         "name",
         "phone",
@@ -157,6 +163,9 @@ export async function performGlobalSearch(
     const tasksRequest: SearchRequest<TaskSearchRow> = supabase
       .from("tasks")
       .select("id, title, description, status, assigned_to, completion_notes, reschedule_reason")
+      .eq("is_deleted", false)
+      .is("deleted_at", null)
+      .neq("status", "deleted")
       .or(filter("title", "description", "completion_notes", "reschedule_reason"))
       .limit(5);
 

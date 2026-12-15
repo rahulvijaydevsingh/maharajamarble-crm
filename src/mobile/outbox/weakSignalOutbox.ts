@@ -35,6 +35,7 @@ import { isDuplicateLeadDbError } from '@/lib/leadDuplicateCheck';
 import type { OutboxConflictReason, OutboxMutation, OutboxMutationKind } from '@/mobile/types/crmTypes';
 
 export const OUTBOX_MAX_ITEMS = 50;
+export const OUTBOX_MAX_RETRIES = 8;
 export const OUTBOX_BACKOFF_MS = [2000, 5000, 15000] as const;
 export const OUTBOX_DB_NAME = 'mm_crm_outbox';
 export const OUTBOX_DB_VERSION = 1;
@@ -191,7 +192,7 @@ export function nextBackoffMs(attempt: number): number {
 }
 
 /** Conflict resolutions a field user can pick from the outbox drawer. */
-export type OutboxConflictResolution = 'merge_discard' | 'force_create';
+export type OutboxConflictResolution = 'merge_discard' | 'force_create' | 'retry';
 
 /**
  * Reads the phone number out of a queued lead mutation payload.
@@ -261,6 +262,32 @@ export const OUTBOX_DUPLICATE_CONFLICT_MESSAGE =
 export const OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE =
   'Your staff profile needs a valid full name before this queued update can be applied.';
 
+/** Default message after a transient mutation has exhausted its retry budget. */
+export const OUTBOX_RETRY_EXHAUSTED_MESSAGE =
+  'This update could not sync after 8 attempts. Check your connection and retry it, or discard it if it is no longer needed.';
+
+/** Default message of a mutation the database rejected for a terminal reason. */
+export const OUTBOX_TERMINAL_DB_CONFLICT_MESSAGE =
+  'The database permanently rejected this update (invalid reference or value). Retrying cannot fix it — discard it or correct the record it points at.';
+
+/**
+ * SQLSTATE codes that can NEVER succeed on replay.
+ *
+ *  - `23503` foreign_key_violation — the row the mutation points at is gone.
+ *  - `42501` insufficient_privilege — RLS/policy denies the write for this user.
+ *  - `22P02` invalid_text_representation — a value cannot be cast at all.
+ *  - `23514` check_violation — the row violates a database constraint.
+ *
+ * None of these is a network problem, so burning the eight-retry budget on
+ * them only delays the bad news to the field user.
+ */
+export const OUTBOX_TERMINAL_SQL_CODES: ReadonlySet<string> = new Set([
+  '23503',
+  '42501',
+  '22P02',
+  '23514',
+]);
+
 /** Marks a mutation as needing manual review. */
 export function markNeedsReview(
   mutation: OutboxMutation,
@@ -281,10 +308,39 @@ export function markNeedsReview(
  * usable full name, so the write can never be attributed.
  */
 export function isMissingStaffProfileError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const message = (error as { message?: unknown }).message;
-  if (typeof message !== 'string') return false;
-  return message.toLowerCase().includes('staff profile needs a valid full name');
+  const message =
+    typeof error === 'string'
+      ? error
+      : error && typeof error === 'object' && "message" in error && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : '';
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('staff profile needs a valid full name') ||
+    lower.includes('profile full_name is required')
+  );
+}
+
+/**
+ * Reads the Postgres/PostgREST error code off any error shape.
+ *
+ * The replay path can receive a raw `postgrestError` (`{ code }`), a thrown
+ * `Error` whose message carries the SQLSTATE, or a nested `details` string.
+ */
+const SQLSTATE_CONTEXT_PATTERN =
+  /(?:sqlstate|code|error)[:\s("]+(23503|42501|22P02|23514)\b|\((23503|42501|22P02|23514)\)|\b(23503|42501|22P02|23514)\b(?=[^\n]{0,80}(?:foreign key|row-level security|invalid input syntax|check constraint|violates|permission denied))/i;
+
+export function readOutboxSqlStateCode(error: unknown): string | null {
+  if (!error || typeof error !== 'object') return null;
+  const record = error as { code?: unknown; message?: unknown; details?: unknown };
+  if (typeof record.code === 'string' && record.code.trim()) return record.code.trim();
+  for (const candidate of [record.message, record.details]) {
+    if (typeof candidate !== 'string') continue;
+    const match = candidate.match(SQLSTATE_CONTEXT_PATTERN);
+    const extracted = match?.[1] || match?.[2] || match?.[3];
+    if (extracted) return extracted.toUpperCase();
+  }
+  return null;
 }
 
 /**
@@ -293,6 +349,10 @@ export function isMissingStaffProfileError(error: unknown): boolean {
  * A 23505 is the database's authoritative duplicate-phone block: the unique
  * index rejects the write no matter how often it is replayed, so the mutation
  * is parked for review instead of being retried every 15 seconds forever.
+ * The same is true for the other terminal SQLSTATE codes
+ * ({@link OUTBOX_TERMINAL_SQL_CODES}): their FIRST failure parks the mutation
+ * as `terminal_db`, because no amount of retrying can repair a missing
+ * foreign key, an RLS denial, an uncastable value or a check violation.
  *
  * Returns `null` for a transient failure — the caller then increments the
  * attempt counter and retries with the exponential backoff.
@@ -307,21 +367,37 @@ export function parkTerminalOutboxFailure(
   if (isMissingStaffProfileError(error)) {
     return markNeedsReview(mutation, OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE, 'staff_profile');
   }
+  const sqlState = readOutboxSqlStateCode(error);
+  if (sqlState && OUTBOX_TERMINAL_SQL_CODES.has(sqlState)) {
+    return markNeedsReview(
+      mutation,
+      OUTBOX_TERMINAL_DB_CONFLICT_MESSAGE,
+      'terminal_db',
+    );
+  }
   return null;
 }
 
 /**
  * Increments the attempt counter after a failed replay and schedules the next
- * attempt with the exponential backoff.
+ * exponential-backoff attempt. Once the configured retry limit is reached,
+ * the mutation is parked for manual review instead of being scheduled again.
  *
- * The absolute timestamp of the next attempt is stored on the mutation so the
- * scheduler can arm exactly one timer for the earliest pending item.
+ * The absolute timestamp of the next attempt is stored on retryable mutations
+ * so the scheduler can arm exactly one timer for the earliest pending item.
  */
 export function withIncrementedAttempt(
   mutation: OutboxMutation,
   nowMs: number = Date.now(),
 ): OutboxMutation {
   const attempts = (mutation.attempts ?? 0) + 1;
+  if (attempts >= OUTBOX_MAX_RETRIES) {
+    return markNeedsReview(
+      { ...mutation, attempts },
+      OUTBOX_RETRY_EXHAUSTED_MESSAGE,
+      'retry_exhausted',
+    );
+  }
   return {
     ...mutation,
     attempts,

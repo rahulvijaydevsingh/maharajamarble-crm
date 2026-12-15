@@ -299,9 +299,13 @@ export type OutboxMutationStatus = 'queued' | 'syncing' | 'needs_review' | 'full
  * `duplicate_db` is an AUTHORITATIVE database block: the unique index
  * rejects the write, so "keep anyway" can never succeed and only a discard is
  * offered. `staff_profile` means the signed-in staff member has no usable
- * full name, so the write cannot be attributed.
+ * full name, so the write cannot be attributed. `terminal_db` collects the
+ * other SQLSTATE codes that can never succeed on replay (a missing foreign
+ * key 23503, an RLS denial 42501, an invalid value 22P02, a check violation
+ * 23514): the first failure parks the mutation instead of burning the retry
+ * budget on an impossible write.
  */
-export type OutboxConflictReason = 'duplicate_db' | 'staff_profile';
+export type OutboxConflictReason = 'duplicate_db' | 'staff_profile' | 'retry_exhausted' | 'terminal_db';
 
 export interface OutboxMutation {
   id: string;

@@ -215,12 +215,15 @@ export function useActivityLog(leadId?: string, customerId?: string, professiona
 
   const deleteActivity = useCallback(async (id: string) => {
     try {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from('activity_log')
         .delete()
-        .eq('id', id);
+        .eq('id', id)
+        .select('id')
+        .maybeSingle();
 
       if (error) throw error;
+      if (!data) throw new Error('Activity was not deleted because the row was not found or access was denied.');
 
       setActivities(prev => prev.filter(a => a.id !== id));
       

@@ -51,8 +51,16 @@ export const SITE_VISIT_REQUIRES_AUDIT_MESSAGE =
  * `location_audit` object with a non-empty Plus Code and a real boolean
  * `audit_flagged`. Anything else — a desktop manual entry, a legacy row, a
  * hand-written payload — is NOT a verified visit.
+ *
+ * The IST watermark is deliberately NOT required here: on some Android
+ * WebViews `canvas.toBlob` fails, and the visit must still be submittable —
+ * it just carries `watermark_applied: false` and never earns the badge (see
+ * `hasVerifiedSiteVisitBadge`).
  */
-export function hasVerifiedSiteVisitAudit(metadata: Record<string, unknown> | null | undefined): boolean {
+export function hasVerifiedSiteVisitAudit(
+  metadata: Record<string, unknown> | null | undefined,
+  attachments?: readonly Pick<File, "name" | "type" | "size">[],
+): boolean {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return false;
   if (metadata.visit_source !== "mobile_log_visit") return false;
   const audit = metadata.location_audit;
@@ -60,7 +68,40 @@ export function hasVerifiedSiteVisitAudit(metadata: Record<string, unknown> | nu
   const record = audit as Record<string, unknown>;
   const plusCode = record.plus_code;
   if (typeof plusCode !== "string" || plusCode.trim().length === 0) return false;
-  return typeof record.audit_flagged === "boolean";
+  if (typeof record.audit_flagged !== "boolean") return false;
+  return hasImageAttachment(attachments);
+}
+
+/**
+ * True only for a visit that earns the "Verified on site" badge.
+ *
+ * Strictly narrower than `hasVerifiedSiteVisitAudit`: on top of a real
+ * audited mobile visit it requires the IST watermark to have been burned
+ * into the photo (`watermark_applied === true`) AND a real image
+ * attachment. A row whose watermark failed (`watermark_applied: false`,
+ * allowed to submit on some Android WebViews) is a valid visit but must
+ * never be presented as verified.
+ */
+export function hasVerifiedSiteVisitBadge(
+  metadata: Record<string, unknown> | null | undefined,
+  attachments?: readonly Pick<File, "name" | "type" | "size">[],
+): boolean {
+  if (!hasVerifiedSiteVisitAudit(metadata, attachments)) return false;
+  if (metadata?.watermark_applied !== true) return false;
+  const audit = metadata?.location_audit as Record<string, unknown> | undefined;
+  return Boolean(audit) && audit?.audit_flagged === false;
+}
+
+function hasImageAttachment(
+  attachments?: readonly Pick<File, "name" | "type" | "size">[],
+): boolean {
+  return Array.isArray(attachments) && attachments.some((file) =>
+    Boolean(file) &&
+    typeof file.type === "string" &&
+    file.type.toLowerCase().startsWith("image/") &&
+    Number.isFinite(file.size) &&
+    file.size > 0
+  );
 }
 
 export interface SubmitManualActivityParams {
@@ -93,7 +134,7 @@ export function validateManualActivityInput(input: ValidateManualActivityInput):
   if (
     input.activityType === "site_visit" &&
     input.allowUnverifiedSiteVisit !== true &&
-    !hasVerifiedSiteVisitAudit(input.metadata)
+    !hasVerifiedSiteVisitAudit(input.metadata, input.attachments)
   ) {
     return { valid: false, message: SITE_VISIT_REQUIRES_AUDIT_MESSAGE };
   }
