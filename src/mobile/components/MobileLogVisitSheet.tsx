@@ -14,7 +14,7 @@ import {
   type VisitLocationCaptureResult,
 } from "@/lib/visitAudit";
 import { compressAndWatermarkVisitPhotoWithStatus } from "@/lib/visitWatermark";
-import { submitManualActivity } from "@/lib/manualActivityService";
+import { MANUAL_ACTIVITY_MAX_FILE_BYTES, submitManualActivity } from "@/lib/manualActivityService";
 import { readExifCaptureTime, readExifGps, revokePreviewUrl } from "@/mobile/lib/photoPipeline";
 
 export interface MobileLogVisitSheetProps {
@@ -188,6 +188,10 @@ export function MobileLogVisitSheet({
         return;
       }
       const watermarked = watermarkResult.file;
+      if (watermarked.size > MANUAL_ACTIVITY_MAX_FILE_BYTES) {
+        setError("This photo is larger than 5 MB and could not be compressed on this device. Lower your camera resolution or retake the photo.");
+        return;
+      }
       watermarkAppliedRef.current = watermarkResult.watermarked;
       setWatermarkApplied(watermarkResult.watermarked);
       releasePreview();
@@ -240,7 +244,7 @@ export function MobileLogVisitSheet({
       const priorAnchor = await fetchSameDayStaffLocationAnchor(user.id);
       if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
         void acquireGps(true);
-        setError("GPS lock expired while saving. Refreshing your GPS lock — capture the visit again once it is ready.");
+        setError("GPS lock expired while saving. Refreshing your GPS lock — submit again once it is ready.");
         return;
       }
       const audit: SiteVisitLocationAudit = evaluateSiteVisitAudit({
@@ -261,7 +265,7 @@ export function MobileLogVisitSheet({
       }
       if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
         void acquireGps(true);
-        setError("GPS lock expired before the visit was saved. Refreshing your GPS lock — capture the visit again once it is ready.");
+        setError("GPS lock expired before the visit was saved. Refreshing your GPS lock — submit again once it is ready.");
         return;
       }
 
@@ -302,7 +306,18 @@ export function MobileLogVisitSheet({
       releasePreview();
       onOpenChange(false);
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "The site visit could not be saved.");
+      const message =
+        submitError instanceof Error
+          ? submitError.message
+          : "The site visit could not be saved.";
+      if (mountedRef.current) {
+        setError(message);
+      }
+      toast({
+        title: "Site visit not saved",
+        description: message,
+        variant: "destructive",
+      });
     } finally {
       submitLockRef.current = false;
       if (mountedRef.current) setIsSubmitting(false);
@@ -363,7 +378,7 @@ export function MobileLogVisitSheet({
             <p className="mt-1 text-xs text-red-800">GPS lock is older than 120 seconds. Retry GPS before capturing or submitting.</p>
           ) : null}
           {!gpsOk ? (
-            <button type="button" onClick={() => void acquireGps()} disabled={isCapturingGps || isSubmitting} className="mt-2 min-h-[44px] rounded-[10px] bg-[#1A1A2E] px-4 text-sm font-semibold text-white flex items-center gap-2 disabled:opacity-60">
+            <button type="button" onClick={() => void acquireGps(true)} disabled={isCapturingGps || isSubmitting} className="mt-2 min-h-[44px] rounded-[10px] bg-[#1A1A2E] px-4 text-sm font-semibold text-white flex items-center gap-2 disabled:opacity-60">
               <RefreshCw className="h-4 w-4" /> Retry GPS
             </button>
           ) : null}
@@ -376,7 +391,7 @@ export function MobileLogVisitSheet({
           </label>
           <input id="mobile-visit-camera" type="file" accept="image/*" capture="environment" onChange={(event) => void handlePhotoCapture(event)} disabled={!gpsOk || isSubmitting} className="sr-only" />
           {photoPreviewUrl ? <img src={photoPreviewUrl} alt="Watermarked live site visit proof" className="max-h-56 w-full rounded-[12px] bg-[#F3F4F5] object-contain" /> : <p className="text-xs text-[#64748B]">A fresh camera photo is required. Gallery photos older than 10 minutes are rejected.</p>}
-          {watermarkedPhoto && watermarkApplied ? <p className="text-[11px] font-semibold text-emerald-700">Verified on site · photo proof ready · {(watermarkedPhoto.size / 1024).toFixed(0)} KB</p> : null}
+          {watermarkedPhoto && watermarkApplied ? <p className="text-[11px] font-semibold text-emerald-700">Watermarked photo proof ready · {(watermarkedPhoto.size / 1024).toFixed(0)} KB</p> : null}
           {watermarkedPhoto && !watermarkApplied ? (
             <p role="alert" className="text-[11px] font-semibold text-amber-700">
               This photo could not be watermarked on this device. The visit can still be submitted with its live GPS audit, but it will not carry the "Verified on site" badge.

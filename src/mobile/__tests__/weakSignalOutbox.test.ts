@@ -90,6 +90,21 @@ describe('terminal outbox failures', () => {
     expect(parked?.conflictMessage).toBe(OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE);
   });
 
+  it('routes a trigger 42501 for a missing full_name to retryable staff_profile review', () => {
+    const parked = parkTerminalOutboxFailure(mutation(8), {
+      code: "42501",
+      message: "Authenticated user profile full_name is required for activity_log attribution",
+    });
+    expect(parked?.status).toBe("needs_review");
+    expect(parked?.conflictReason).toBe("staff_profile");
+    expect(parked?.conflictReason).not.toBe("terminal_db");
+  });
+
+  it('does not mistake unrelated numbers for SQLSTATE codes', () => {
+    expect(parkTerminalOutboxFailure(mutation(9), new Error("request timed out after 23503 ms"))).toBeNull();
+    expect(parkTerminalOutboxFailure(mutation(10), new Error("GET /api/items/42501 failed"))).toBeNull();
+  });
+
   it('keeps a transient failure retryable', () => {
     expect(parkTerminalOutboxFailure(mutation(3), new Error('network request failed'))).toBeNull();
   });

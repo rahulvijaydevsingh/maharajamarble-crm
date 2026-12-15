@@ -193,6 +193,16 @@ describe("manual activity service", () => {
       { ...auditedMetadata, watermark_applied: true },
       photoProof,
     )).toBe(true);
+    // A flagged visit (e.g. EXIF mismatch, impossible travel, or stale GPS)
+    // never earns the verified badge even when watermarked with photo proof.
+    expect(hasVerifiedSiteVisitBadge(
+      {
+        visit_source: "mobile_log_visit",
+        watermark_applied: true,
+        location_audit: { plus_code: "7J9X+2R Churu", audit_flagged: true },
+      },
+      photoProof,
+    )).toBe(false);
     // A failed watermark is a valid visit but never earns the badge.
     expect(hasVerifiedSiteVisitBadge(
       { ...auditedMetadata, watermark_applied: false },

@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { useAuth } from "@/contexts/AuthContext";
 import { useDeletedLeads } from "@/hooks/useDeletedLeads";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -12,6 +13,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 export function LeadRecycleBin() {
   const { deletedLeads, loading, restoreLead, permanentlyDeleteLead } = useDeletedLeads();
+  const { isAdmin } = useAuth();
+  const callerIsAdmin = typeof isAdmin === "function" ? isAdmin() : Boolean(isAdmin);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
@@ -69,7 +72,7 @@ export function LeadRecycleBin() {
             className="pl-9"
           />
         </div>
-        {selectedIds.size > 0 && (
+        {callerIsAdmin && selectedIds.size > 0 && (
           <AlertDialog open={bulkDeleteOpen} onOpenChange={setBulkDeleteOpen}>
             <AlertDialogTrigger asChild>
               <Button variant="destructive" size="sm">
@@ -146,6 +149,7 @@ export function LeadRecycleBin() {
                       <Button variant="ghost" size="sm" onClick={() => restoreLead(lead.id, lead.name)}>
                         <RotateCcw className="h-4 w-4 mr-1" /> Restore
                       </Button>
+                      {callerIsAdmin && (
                       <AlertDialog>
                         <AlertDialogTrigger asChild>
                           <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive">
@@ -170,6 +174,7 @@ export function LeadRecycleBin() {
                           </AlertDialogFooter>
                         </AlertDialogContent>
                       </AlertDialog>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>

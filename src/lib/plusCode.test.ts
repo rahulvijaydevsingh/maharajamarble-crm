@@ -93,7 +93,7 @@ class FakeFileReader {
  * OUTSIDE the four inline bytes - so the reader has to resolve a TIFF
  * relative offset.
  */
-function buildJpegWithDateTimeOriginal(value: string): File {
+function buildJpegWithDateTimeOriginal(value: string, includeSubIfdNextOffset: boolean = true): File {
   const bytes: number[] = [];
   const pushByte = (byte: number) => bytes.push(byte & 0xff);
   const pushU16LE = (v: number) => {
@@ -142,8 +142,8 @@ function buildJpegWithDateTimeOriginal(value: string): File {
   pushU16LE(2);
   const text = value + "\u0000";
   pushU32LE(text.length);
-  pushU32LE(44); // value offset, relative to the TIFF header.
-  pushU32LE(0); // no next IFD
+  pushU32LE(includeSubIfdNextOffset ? 44 : 40); // value offset, relative to the TIFF header.
+  if (includeSubIfdNextOffset) pushU32LE(0); // no next IFD
 
   for (let i = 0; i < text.length; i += 1) pushByte(text.charCodeAt(i));
 
@@ -250,6 +250,11 @@ describe("EXIF capture time parsing", () => {
     expect(capturedAt).toBe(new Date(2026, 11, 10, 10, 0, 0).getTime());
   });
 
+  it("reads DateTimeOriginal when the Exif SubIFD ends exactly at tiffEnd", async () => {
+    const file = buildJpegWithDateTimeOriginal("2026:12:10 10:00:00", false);
+    await expect(extractExifCapturedAt(file)).resolves.toBe(new Date(2026, 11, 10, 10, 0, 0).getTime());
+  });
+
   it("returns null for a photo without any EXIF block", async () => {
     const plain = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], "plain.jpg", { type: "image/jpeg" });
     await expect(extractExifCapturedAt(plain)).resolves.toBeNull();
@@ -286,6 +291,10 @@ describe("EXIF capture time parsing", () => {
     // instead of leaving the visit flow pending forever.
     class HungFileReader {
       result: ArrayBuffer | null = null;
+      aborted = false;
+      abort(): void {
+        this.aborted = true;
+      }
       onload: ((event: unknown) => void) | null = null;
       onerror: (() => void) | null = null;
       onabort: (() => void) | null = null;
@@ -322,6 +331,7 @@ describe("EXIF capture time parsing", () => {
       // never re-resolve the already-settled promise.
       expect(createdReaders.length).toBeGreaterThan(0);
       for (const reader of createdReaders) {
+        expect(reader.aborted).toBe(true);
         expect(reader.onload).toBeNull();
         expect(reader.onerror).toBeNull();
         expect(reader.onabort).toBeNull();

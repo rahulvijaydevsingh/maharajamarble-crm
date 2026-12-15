@@ -87,7 +87,9 @@ export function hasVerifiedSiteVisitBadge(
   attachments?: readonly Pick<File, "name" | "type" | "size">[],
 ): boolean {
   if (!hasVerifiedSiteVisitAudit(metadata, attachments)) return false;
-  return metadata?.watermark_applied === true;
+  if (metadata?.watermark_applied !== true) return false;
+  const audit = metadata?.location_audit as Record<string, unknown> | undefined;
+  return Boolean(audit) && audit?.audit_flagged === false;
 }
 
 function hasImageAttachment(

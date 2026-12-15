@@ -285,6 +285,12 @@ export function BulkUploadDialog({
   const [professionalsCreatedCount, setProfessionalsCreatedCount] = useState(0);
   const [professionalsLinkedCount, setProfessionalsLinkedCount] = useState(0);
   const [duplicateAttachedCount, setDuplicateAttachedCount] = useState(0);
+  const [importResults, setImportResults] = useState<{
+    imported: number;
+    skipped: number;
+    errors: number;
+    verificationFailed: number;
+  } | null>(null);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -345,6 +351,7 @@ export function BulkUploadDialog({
     setSkippedCount(0);
     setErrorCount(0);
     setDuplicateAttachedCount(0);
+    setImportResults(null);
     setIsValidating(false);
     setIsImporting(false);
     setApplyToRemaining({
@@ -784,14 +791,28 @@ export function BulkUploadDialog({
           .order("id", { ascending: true })
           .range(from, to),
       ),
-      supabase.from("professionals").select("id, phone, alternate_phone, name, email, firm_name, professional_type"),
-      supabase.from("customers").select("phone, alternate_phone, name"),
+      fetchAllPages<ProfessionalRecord>(async (from, to) =>
+        await supabase
+          .from("professionals")
+          .select("id, phone, alternate_phone, name, email, firm_name, professional_type")
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
+      fetchAllPages<{ id: string; phone: string | null; alternate_phone: string | null; name: string }>(async (from, to) =>
+        await supabase
+          .from("customers")
+          .select("id, phone, alternate_phone, name")
+          .order("id", { ascending: true })
+          .range(from, to),
+      ),
     ]);
     if (leadsRes.error) {
       // Fail closed: without a complete phone snapshot the validation step
       // cannot be trusted to flag duplicates.
       throw leadsRes.error;
     }
+    if (professionalsRes.error) throw professionalsRes.error;
+    if (customersRes.error) throw customersRes.error;
     const nonProfessionalByPhone = new Map<string, { label: string }>();
     leadsRes.data.forEach((lead) => {
       if (lead.phone) nonProfessionalByPhone.set(normalizePhone(lead.phone), { label: `Lead: ${lead.name}` });
@@ -1118,6 +1139,7 @@ export function BulkUploadDialog({
     setImportedCount(imported);
     setSkippedCount(skipped);
     setErrorCount(errors);
+    setImportResults({ imported, skipped, errors, verificationFailed: verificationFailedCount });
     setProfessionalsCreatedCount(professionalsCreated);
     setProfessionalsLinkedCount(professionalsLinked);
     setIsImporting(false);
@@ -2048,11 +2070,11 @@ export function BulkUploadDialog({
             
             <div className="grid grid-cols-2 md:grid-cols-4 gap-6 mt-6">
               <div className="text-center">
-                <p className="text-3xl font-bold text-green-600">{importedCount}</p>
+                <p className="text-3xl font-bold text-green-600">{importResults?.imported ?? importedCount}</p>
                 <p className="text-sm text-muted-foreground">Leads Created</p>
               </div>
               <div className="text-center">
-                <p className="text-3xl font-bold text-amber-600">{skippedCount}</p>
+                <p className="text-3xl font-bold text-amber-600">{importResults?.skipped ?? skippedCount}</p>
                 <p className="text-sm text-muted-foreground">Skipped</p>
               </div>
               {duplicateAttachedCount > 0 && (
@@ -2062,10 +2084,16 @@ export function BulkUploadDialog({
                 </div>
               )}
               <div className="text-center">
-                <p className="text-3xl font-bold text-red-600">{errorCount}</p>
+                <p className="text-3xl font-bold text-red-600">{importResults?.errors ?? errorCount}</p>
                 <p className="text-sm text-muted-foreground">Errors</p>
               </div>
             </div>
+
+            {(importResults?.verificationFailed ?? 0) > 0 && (
+              <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+                <strong>{importResults?.verificationFailed ?? 0}</strong> row(s) could not be verified for duplicates and were <strong>NOT imported</strong>. Please retry those rows once connectivity is stable.
+              </div>
+            )}
 
             {(professionalsCreatedCount > 0 || professionalsLinkedCount > 0) && (
               <div className="mt-4 text-sm text-muted-foreground">

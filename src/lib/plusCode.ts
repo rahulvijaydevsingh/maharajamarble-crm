@@ -186,7 +186,22 @@ function readExifMetadata(file: File): Promise<ParsedExifMetadata> {
     reader.onerror = finishEmpty;
     reader.onabort = finishEmpty;
 
-    timeoutId = setTimeout(finishEmpty, EXIF_READ_TIMEOUT_MS);
+    timeoutId = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      timeoutId = null;
+      reader.onload = null;
+      reader.onerror = null;
+      reader.onabort = null;
+      try {
+        if (typeof reader.abort === "function") {
+          reader.abort();
+        }
+      } catch {
+        // Ignore abort errors from detached or unsupported WebView readers.
+      }
+      resolve(emptyExifMetadata());
+    }, EXIF_READ_TIMEOUT_MS);
 
     try {
       reader.readAsArrayBuffer(file);
@@ -286,7 +301,7 @@ function parseExifApp1Segment(
     const entryCount = readU16(ifdStart);
     if (entryCount === null || entryCount > 512) return null;
     const entriesEnd = ifdStart + 2 + entryCount * 12;
-    if (entriesEnd + 4 > tiffEnd) return null;
+    if (entriesEnd > tiffEnd) return null;
 
     const entries: TiffIfdEntry[] = [];
     for (let index = 0; index < entryCount; index += 1) {

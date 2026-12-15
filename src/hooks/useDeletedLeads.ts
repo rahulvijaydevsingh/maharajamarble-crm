@@ -25,7 +25,7 @@ export function useDeletedLeads() {
   const [deletedLeads, setDeletedLeads] = useState<DeletedLead[]>([]);
   const [loading, setLoading] = useState(true);
   const { toast } = useToast();
-  const { user, profile } = useAuth();
+  const { user, profile, isAdmin } = useAuth();
 
   const mirrorLeadLifecycleActivity = async (activityType: "lead_deleted" | "lead_restored", title: string, description: string, leadId: string) => {
     try {
@@ -232,6 +232,10 @@ export function useDeletedLeads() {
 
   const permanentlyDeleteLead = async (leadId: string, leadName: string) => {
     try {
+      const callerIsAdmin = typeof isAdmin === "function" ? isAdmin() : Boolean(isAdmin);
+      if (!callerIsAdmin) {
+        throw new Error("Only administrators can permanently delete leads.");
+      }
       // Delete all tasks linked to this lead. An empty child set is valid.
       const { error: taskDeleteError } = await supabase.from("tasks").delete().eq("lead_id", leadId);
       if (taskDeleteError) throw taskDeleteError;
@@ -243,6 +247,7 @@ export function useDeletedLeads() {
         .from("leads")
         .delete()
         .eq("id", leadId)
+        .eq("status", "deleted")
         .select("id")
         .maybeSingle();
 

@@ -308,10 +308,17 @@ export function markNeedsReview(
  * usable full name, so the write can never be attributed.
  */
 export function isMissingStaffProfileError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const message = (error as { message?: unknown }).message;
-  if (typeof message !== 'string') return false;
-  return message.toLowerCase().includes('staff profile needs a valid full name');
+  const message =
+    typeof error === 'string'
+      ? error
+      : error && typeof error === 'object' && "message" in error && typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : '';
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('staff profile needs a valid full name') ||
+    lower.includes('profile full_name is required')
+  );
 }
 
 /**
@@ -320,14 +327,18 @@ export function isMissingStaffProfileError(error: unknown): boolean {
  * The replay path can receive a raw `postgrestError` (`{ code }`), a thrown
  * `Error` whose message carries the SQLSTATE, or a nested `details` string.
  */
+const SQLSTATE_CONTEXT_PATTERN =
+  /(?:sqlstate|code|error)[:\s("]+(23503|42501|22P02|23514)\b|\((23503|42501|22P02|23514)\)|\b(23503|42501|22P02|23514)\b(?=[^\n]{0,80}(?:foreign key|row-level security|invalid input syntax|check constraint|violates|permission denied))/i;
+
 export function readOutboxSqlStateCode(error: unknown): string | null {
   if (!error || typeof error !== 'object') return null;
   const record = error as { code?: unknown; message?: unknown; details?: unknown };
   if (typeof record.code === 'string' && record.code.trim()) return record.code.trim();
   for (const candidate of [record.message, record.details]) {
     if (typeof candidate !== 'string') continue;
-    const match = candidate.match(/\b(?:23503|42501|22P02|23514)\b/);
-    if (match) return match[0];
+    const match = candidate.match(SQLSTATE_CONTEXT_PATTERN);
+    const extracted = match?.[1] || match?.[2] || match?.[3];
+    if (extracted) return extracted.toUpperCase();
   }
   return null;
 }
