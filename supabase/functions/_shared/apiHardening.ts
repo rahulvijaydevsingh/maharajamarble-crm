@@ -19,8 +19,9 @@ export const PRIVILEGED_API_ROLES = new Set(["admin", "super_admin"]);
 export const READ_ONLY_API_ROLES = new Set(["sales_viewer"]);
 
 export const VALID_API_LEAD_STATUSES: ReadonlySet<string> = new Set([
-  "new", "contacted", "qualified", "in_progress", "quoted", "negotiation",
-  "follow_up", "site_visit_scheduled", "site_visit_done", "lost",
+  "new", "contacted", "qualified", "in-progress", "quoted", "negotiation",
+  "follow_up", "site_visit_scheduled", "site_visit_done", "won", "on-hold",
+  "pending_lost", "lost",
 ]);
 
 export const VALID_API_REMINDER_ENTITY_TYPES: ReadonlySet<string> = new Set([
@@ -28,7 +29,11 @@ export const VALID_API_REMINDER_ENTITY_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 export const VALID_API_QUOTATION_STATUSES: ReadonlySet<string> = new Set([
-  "draft", "sent", "approved", "rejected", "expired", "revised",
+  "draft", "sent", "viewed", "accepted", "rejected", "expired",
+]);
+
+export const VALID_API_QUOTATION_CLIENT_TYPES: ReadonlySet<string> = new Set([
+  "lead", "customer",
 ]);
 
 /**
@@ -250,31 +255,44 @@ export function validateLeadStatusTransition(
   return { ok: true, status: normalized };
 }
 
+const CANONICAL_TASK_STATUS_MAP: Record<string, string> = {
+  "pending": "Pending",
+  "in progress": "In Progress",
+  "in_progress": "In Progress",
+  "in-progress": "In Progress",
+  "completed": "Completed",
+  "cancelled": "Cancelled",
+  "canceled": "Cancelled",
+};
+
 export function validateTaskStatusValue(
   status: unknown,
 ): { ok: true; status: string } | { ok: false; error: SafeApiError } {
   if (typeof status !== "string" || !status.trim()) {
-    return {
-      ok: false,
-      error: {
-        status: 400,
-        code: "INVALID_TASK_STATUS",
-        message: "Task status must be a non-empty string.",
-      },
-    };
+    return { ok: false, error: { status: 400, code: "INVALID_TASK_STATUS", message: "Task status must be a non-empty string." } };
   }
-  const trimmed = status.trim();
-  if (trimmed.toLowerCase() === "deleted") {
-    return {
-      ok: false,
-      error: {
-        status: 400,
-        code: "INVALID_TASK_STATUS",
-        message: "Task status cannot be set to 'deleted' directly.",
-      },
-    };
+  const normalized = status.trim().toLowerCase().replace(/\s+/g, " ");
+  if (normalized === "deleted") {
+    return { ok: false, error: { status: 400, code: "INVALID_TASK_STATUS", message: "Task status cannot be set to 'deleted' directly; use the delete endpoint." } };
   }
-  return { ok: true, status: trimmed };
+  const canonical = CANONICAL_TASK_STATUS_MAP[normalized];
+  if (!canonical) {
+    return { ok: false, error: { status: 400, code: "INVALID_TASK_STATUS", message: "Unsupported task status. Allowed: Pending, In Progress, Completed, Cancelled." } };
+  }
+  return { ok: true, status: canonical };
+}
+
+export function validateExternalActivityType(
+  activityType: unknown,
+): { ok: true; activityType: string } | { ok: false; error: SafeApiError } {
+  if (typeof activityType !== "string" || !activityType.trim()) {
+    return { ok: false, error: { status: 400, code: "VALIDATION_ERROR", message: "activity_type is required." } };
+  }
+  const trimmed = activityType.trim();
+  if (trimmed.toLowerCase() === "site_visit") {
+    return { ok: false, error: { status: 400, code: "SITE_VISIT_FORBIDDEN", message: "Site visits must be recorded through verified CRM mobile flows and cannot be created via /v1/activity." } };
+  }
+  return { ok: true, activityType: trimmed };
 }
 
 export function validateReminderEntityType(
@@ -341,6 +359,46 @@ export function validateQuotationStatusValue(
   return { ok: true, status: normalized };
 }
 
+/** Return the CRM business date in Asia/Kolkata, independent of host timezone. */
+export function getIstDateString(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(now);
+}
+
+export function getIstDayBoundsIso(now: Date = new Date()): {
+  date: string; startIso: string; endIso: string;
+} {
+  const date = getIstDateString(now);
+  const [year, month, day] = date.split("-").map(Number);
+  const nextDate = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+  return {
+    date,
+    startIso: `${date}T00:00:00+05:30`,
+    endIso: `${nextDate}T00:00:00+05:30`,
+  };
+}
+
+export function isValidIsoDateOrTimestamp(value: string): boolean {
+  const trimmed = value.trim();
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+  if (!dateMatch) return false;
+  const year = Number(dateMatch[1]), month = Number(dateMatch[2]), day = Number(dateMatch[3]);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return false;
+  if (trimmed === `${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}`) return true;
+  if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:?\d{2})?$/i.test(trimmed)) return false;
+  return Number.isFinite(Date.parse(trimmed));
+}
+
+export function parseStrictPositiveInt(value: string, min = 1, max = 5): number | null {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) return null;
+  return parsed;
+}
+
 /** Remove mobile visit-verification claims from external activity metadata. */
 export function sanitizeExternalActivityMetadata(
   rawMetadata: unknown,
@@ -385,12 +443,11 @@ export function toSafeApiError(
       message: "A record with the same unique identifier already exists.",
     };
   }
-  if (code === "22P02") {
-    return {
-      status: 400,
-      code: "INVALID_INPUT",
-      message: "One or more fields have an invalid format.",
-    };
+  if (code === "22P02" || code === "22007" || code === "22008") {
+    return { status: 400, code: "INVALID_INPUT", message: "One or more fields or filters have an invalid format." };
+  }
+  if (code === "42501") {
+    return { status: 403, code: "FORBIDDEN", message: "You do not have permission to perform this action." };
   }
   if (code === "23503") {
     return {

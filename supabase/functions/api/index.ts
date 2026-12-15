@@ -7,14 +7,19 @@ import {
   REMINDER_CREATE_FIELDS,
   REMINDER_UPDATE_FIELDS,
   TASK_MUTABLE_FIELDS,
+  VALID_API_QUOTATION_CLIENT_TYPES,
   assertCanonicalStaffName,
   buildSafeIlikeOrFilter,
   buildStaffScopeOrFilter,
   isPrivilegedApiRole,
   isReadOnlyApiRole,
+  getIstDateString,
+  getIstDayBoundsIso,
+  isValidIsoDateOrTimestamp,
   isValidUuid,
   parseBearerToken,
   parsePagination,
+  parseStrictPositiveInt,
   pickAllowedFields,
   quotePostgrestValue,
   sanitizeExternalActivityMetadata,
@@ -23,6 +28,7 @@ import {
   validateQuotationStatusValue,
   validateReminderEntityType,
   validateTaskStatusValue,
+  validateExternalActivityType,
 } from "../_shared/apiHardening.ts";
 
 const corsHeaders = {
@@ -48,16 +54,18 @@ type Actor = {
 class ApiHttpError extends Error {
   status: number;
   code: string;
+  rejectedFields?: string[];
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, rejectedFields?: string[]) {
     super(message);
     this.status = status;
     this.code = code;
+    this.rejectedFields = rejectedFields;
   }
 }
 
-function fail(status: number, code: string, message: string): never {
-  throw new ApiHttpError(status, code, message);
+function fail(status: number, code: string, message: string, rejectedFields?: string[]): never {
+  throw new ApiHttpError(status, code, message, rejectedFields);
 }
 
 function jsonRes(
@@ -176,12 +184,28 @@ async function checkRateLimit(
     };
   }
 
-  unwrap(await supabase.from("api_rate_limits").insert({
+  const windowStartIso = windowStart.toISOString();
+  const insertRes = await supabase.from("api_rate_limits").insert({
     key_id: keyId,
-    window_start: windowStart.toISOString(),
+    window_start: windowStartIso,
     request_count: 1,
-  }));
-  return { allowed: true, remaining: RATE_LIMIT - 1, resetAt };
+  });
+  if (!insertRes.error) return { allowed: true, remaining: RATE_LIMIT - 1, resetAt };
+  if (insertRes.error.code === "23505") {
+    const raced = unwrap<any>(await supabase.from("api_rate_limits")
+      .select("id, request_count")
+      .eq("key_id", keyId)
+      .eq("window_start", windowStartIso)
+      .maybeSingle());
+    if (raced) {
+      if (raced.request_count >= RATE_LIMIT) return { allowed: false, remaining: 0, resetAt };
+      unwrap(await supabase.from("api_rate_limits")
+        .update({ request_count: raced.request_count + 1 })
+        .eq("id", raced.id));
+      return { allowed: true, remaining: Math.max(0, RATE_LIMIT - raced.request_count - 1), resetAt };
+    }
+  }
+  throw insertRes.error;
 }
 
 function rateLimitHeaders(
@@ -228,7 +252,7 @@ function allowedFields(
 ): Record<string, unknown> {
   const picked = pickAllowedFields(body, allowlist, { allowEmpty });
   if (picked.ok === false) {
-    fail(picked.error.status, picked.error.code, picked.error.message);
+    fail(picked.error.status, picked.error.code, picked.error.message, picked.error.rejected_fields);
   }
   return picked.data;
 }
@@ -334,10 +358,12 @@ async function assertEntityAccessible(
     fail(400, "INVALID_ID", "A referenced entity id must be a valid UUID.");
   }
 
+  const normalizedEntityId = entityId.trim();
   const makeQuery = (scoped: boolean) => {
-    let query = supabase.from(table).select("id, assigned_to, created_by").eq("id", entityId);
+    let query = supabase.from(table).select("id, assigned_to, created_by").eq("id", normalizedEntityId);
     if (table === "leads") {
-      query = query.is("deleted_at", null).neq("status", "deleted");
+      query = query.is("deleted_at", null).neq("status", "deleted")
+        .not("is_converted", "is", true);
     }
     if (scoped && !isPrivilegedApiRole(actor.role)) {
       query = query.or(buildStaffScopeOrFilter(actor.fullName));
@@ -353,16 +379,43 @@ async function assertEntityAccessible(
   }
 }
 
+const RELATED_ENTITY_TABLE_MAP: Record<string, "leads" | "customers" | "professionals" | "quotations"> = {
+  lead: "leads", customer: "customers", professional: "professionals", quotation: "quotations",
+};
+
+async function verifyRelatedEntityReference(
+  supabase: ApiClient,
+  rawType: unknown,
+  rawId: unknown,
+  actor: Actor,
+): Promise<{ entityType: string | null; entityId: string | null }> {
+  const hasType = rawType !== undefined && rawType !== null && rawType !== "";
+  const hasId = rawId !== undefined && rawId !== null && rawId !== "";
+  if (!hasType && !hasId) return { entityType: null, entityId: null };
+  if (!hasType || !hasId) fail(400, "VALIDATION_ERROR", "related_entity_type and related_entity_id must be provided together.");
+  if (typeof rawType !== "string") fail(400, "INVALID_ENTITY_TYPE", "related_entity_type must be a string.");
+  const normalizedType = rawType.trim().toLowerCase();
+  const table = RELATED_ENTITY_TABLE_MAP[normalizedType];
+  if (!table) fail(400, "INVALID_ENTITY_TYPE", "Unsupported related_entity_type. Allowed: lead, customer, professional, quotation.");
+  await assertEntityAccessible(supabase, table, rawId, actor);
+  return { entityType: normalizedType, entityId: String(rawId).trim() };
+}
+
 async function verifyActivityReferences(
   supabase: ApiClient,
   body: Record<string, unknown>,
   actor: Actor,
 ): Promise<void> {
-  if (body.lead_id !== undefined && body.lead_id !== null) {
-    await assertEntityAccessible(supabase, "leads", body.lead_id, actor);
+  if (body.lead_id !== undefined && body.lead_id !== null) await assertEntityAccessible(supabase, "leads", body.lead_id, actor);
+  if (body.customer_id !== undefined && body.customer_id !== null) await assertEntityAccessible(supabase, "customers", body.customer_id, actor);
+  const related = await verifyRelatedEntityReference(supabase, body.related_entity_type, body.related_entity_id, actor);
+  if (body.lead_id !== undefined && body.lead_id !== null && related.entityType !== null &&
+    (related.entityType !== "lead" || related.entityId !== String(body.lead_id).trim())) {
+    fail(400, "VALIDATION_ERROR", "Conflicting lead_id and related_entity reference.");
   }
-  if (body.customer_id !== undefined && body.customer_id !== null) {
-    await assertEntityAccessible(supabase, "customers", body.customer_id, actor);
+  if (body.customer_id !== undefined && body.customer_id !== null && related.entityType !== null &&
+    (related.entityType !== "customer" || related.entityId !== String(body.customer_id).trim())) {
+    fail(400, "VALIDATION_ERROR", "Conflicting customer_id and related_entity reference.");
   }
 }
 
@@ -378,7 +431,7 @@ async function handleLeads(
   if (method === "GET" && !id && !subresource) {
     const range = pageRange(url);
     let query = supabase.from("leads").select("*", { count: "exact" })
-      .is("deleted_at", null).neq("status", "deleted");
+      .is("deleted_at", null).neq("status", "deleted").not("is_converted", "is", true);
     const status = url.searchParams.get("status");
     const assignedTo = url.searchParams.get("assigned_to");
     const search = url.searchParams.get("search");
@@ -395,7 +448,11 @@ async function handleLeads(
       if (filter === null) fail(400, "INVALID_SEARCH", "Search query is empty after sanitization.");
       query = query.or(filter);
     }
-    if (priority) query = query.eq("priority", Number.parseInt(priority, 10));
+    if (priority !== null) {
+      const parsedPriority = parseStrictPositiveInt(priority, 1, 5);
+      if (parsedPriority === null) fail(400, "INVALID_PRIORITY", "priority must be an integer from 1 to 5.");
+      query = query.eq("priority", parsedPriority);
+    }
     if (createdAfter) query = query.gte("created_at", createdAfter);
     if (createdBefore) query = query.lte("created_at", createdBefore);
     query = staffScope(query, actor)
@@ -412,7 +469,7 @@ async function handleLeads(
 
   if (method === "GET" && id && !subresource) {
     let query = supabase.from("leads").select("*").eq("id", id)
-      .is("deleted_at", null).neq("status", "deleted");
+      .is("deleted_at", null).neq("status", "deleted").not("is_converted", "is", true);
     query = staffScope(query, actor);
     const data = unwrap<any>(await query.maybeSingle());
     if (!data) fail(404, "NOT_FOUND", "Lead not found.");
@@ -453,7 +510,7 @@ async function handleLeads(
     if (assignedTo !== undefined) data.assigned_to = assignedTo;
     data.updated_by = actor.fullName;
     let query = supabase.from("leads").update(data).eq("id", id)
-      .is("deleted_at", null).neq("status", "deleted");
+      .is("deleted_at", null).neq("status", "deleted").not("is_converted", "is", true);
     query = staffScope(query, actor);
     const result = unwrap<any>(await query.select("*").maybeSingle());
     if (!result) fail(404, "NOT_FOUND", "Lead not found.");
@@ -461,11 +518,23 @@ async function handleLeads(
   }
 
   if (method === "DELETE" && id && !subresource) {
-    const result = unwrap<any>(await supabase.from("leads").delete()
-      .eq("id", id).is("deleted_at", null).neq("status", "deleted")
-      .select("id").maybeSingle());
+    let existingQuery = supabase.from("leads").select("id, status").eq("id", id)
+      .is("deleted_at", null).neq("status", "deleted").not("is_converted", "is", true);
+    existingQuery = staffScope(existingQuery, actor);
+    const existing = unwrap<any>(await existingQuery.maybeSingle());
+    if (!existing) fail(404, "NOT_FOUND", "Lead not found.");
+    let updateQuery = supabase.from("leads").update({
+      status: "deleted",
+      deleted_at: new Date().toISOString(),
+      deleted_by: actor.userId,
+      previous_status: existing.status || "new",
+      updated_by: actor.fullName,
+    }).eq("id", id).is("deleted_at", null).neq("status", "deleted")
+      .not("is_converted", "is", true);
+    updateQuery = staffScope(updateQuery, actor);
+    const result = unwrap<any>(await updateQuery.select("id").maybeSingle());
     if (!result) fail(404, "NOT_FOUND", "Lead not found.");
-    return { success: true, message: "Lead deleted" };
+    return { success: true, message: "Lead moved to Recycle Bin" };
   }
 
   if (method === "PATCH" && id && subresource === "status") {
@@ -473,7 +542,8 @@ async function handleLeads(
     const status = throwIfInvalidStatus(validateLeadStatusTransition(data.status));
     let query = supabase.from("leads")
       .update({ status, updated_by: actor.fullName })
-      .eq("id", id).is("deleted_at", null).neq("status", "deleted");
+      .eq("id", id).is("deleted_at", null).neq("status", "deleted")
+      .not("is_converted", "is", true);
     query = staffScope(query, actor);
     const result = unwrap<any>(await query.select("*").maybeSingle());
     if (!result) fail(404, "NOT_FOUND", "Lead not found.");
@@ -501,13 +571,13 @@ async function handleTasks(
     const dueBefore = url.searchParams.get("due_before");
     const dueAfter = url.searchParams.get("due_after");
     const leadId = url.searchParams.get("lead_id");
-    if (status) query = query.eq("status", status);
+    if (status) query = query.eq("status", throwIfInvalidStatus(validateTaskStatusValue(status)));
     if (assignedTo) query = query.eq("assigned_to", assignedTo);
     if (dueBefore) query = query.lte("due_date", dueBefore);
     if (dueAfter) query = query.gte("due_date", dueAfter);
     if (leadId) {
       if (!isValidUuid(leadId)) fail(400, "INVALID_ID", "lead_id must be a valid UUID.");
-      query = query.eq("related_entity_id", leadId);
+      query = query.eq("related_entity_type", "lead").eq("related_entity_id", leadId);
     }
     query = staffScope(query, actor)
       .order("created_at", { ascending: false })
@@ -536,13 +606,20 @@ async function handleTasks(
     }
     if (data.status !== undefined) {
       data.status = throwIfInvalidStatus(validateTaskStatusValue(data.status));
-    } else {
-      data.status = "pending";
-    }
+    } else data.status = "Pending";
     if (data.lead_id !== undefined && data.lead_id !== null) {
       await assertEntityAccessible(supabase, "leads", data.lead_id, actor);
-      data.related_entity_id = data.related_entity_id ?? data.lead_id;
+      const suppliedType = data.related_entity_type, suppliedId = data.related_entity_id;
+      if ((suppliedType !== undefined && (typeof suppliedType !== "string" || suppliedType.trim().toLowerCase() !== "lead")) ||
+          (suppliedId !== undefined && String(suppliedId).trim() !== String(data.lead_id).trim())) {
+        fail(400, "VALIDATION_ERROR", "Conflicting lead_id and related_entity reference.");
+      }
       data.related_entity_type = "lead";
+      data.related_entity_id = String(data.lead_id).trim();
+    } else if (data.related_entity_type !== undefined || data.related_entity_id !== undefined) {
+      const related = await verifyRelatedEntityReference(supabase, data.related_entity_type, data.related_entity_id, actor);
+      data.related_entity_type = related.entityType;
+      data.related_entity_id = related.entityId;
     }
     const assignedTo = await resolveAssignee(supabase, data.assigned_to, actor, true);
     const insertPayload: Record<string, unknown> = {
@@ -563,8 +640,28 @@ async function handleTasks(
     }
     if (data.lead_id !== undefined && data.lead_id !== null) {
       await assertEntityAccessible(supabase, "leads", data.lead_id, actor);
-      data.related_entity_id = data.related_entity_id ?? data.lead_id;
+      const suppliedType = data.related_entity_type, suppliedId = data.related_entity_id;
+      if ((suppliedType !== undefined && (typeof suppliedType !== "string" || suppliedType.trim().toLowerCase() !== "lead")) ||
+          (suppliedId !== undefined && String(suppliedId).trim() !== String(data.lead_id).trim())) {
+        fail(400, "VALIDATION_ERROR", "Conflicting lead_id and related_entity reference.");
+      }
       data.related_entity_type = "lead";
+      data.related_entity_id = String(data.lead_id).trim();
+    } else if (data.related_entity_type !== undefined || data.related_entity_id !== undefined) {
+      let rawType = data.related_entity_type, rawId = data.related_entity_id;
+      if (rawType === undefined || rawId === undefined) {
+        let existingQuery = supabase.from("tasks")
+          .select("related_entity_type, related_entity_id")
+          .eq("id", id).eq("is_deleted", false).is("deleted_at", null).neq("status", "deleted");
+        existingQuery = staffScope(existingQuery, actor);
+        const existing = unwrap<any>(await existingQuery.maybeSingle());
+        if (!existing) fail(404, "NOT_FOUND", "Task not found.");
+        if (rawType === undefined) rawType = existing.related_entity_type;
+        if (rawId === undefined) rawId = existing.related_entity_id;
+      }
+      const related = await verifyRelatedEntityReference(supabase, rawType, rawId, actor);
+      data.related_entity_type = related.entityType;
+      data.related_entity_id = related.entityId;
     }
     const assignedTo = await resolveAssignee(supabase, data.assigned_to, actor, false);
     if (assignedTo !== undefined) data.assigned_to = assignedTo;
@@ -578,9 +675,14 @@ async function handleTasks(
   }
 
   if (method === "DELETE" && id && !subresource) {
-    const result = unwrap<any>(await supabase.from("tasks").delete()
-      .eq("id", id).eq("is_deleted", false).is("deleted_at", null)
-      .neq("status", "deleted").select("id").maybeSingle());
+    let query = supabase.from("tasks").update({
+      is_deleted: true,
+      deleted_at: new Date().toISOString(),
+      deleted_by: actor.fullName,
+    }).eq("id", id).eq("is_deleted", false).is("deleted_at", null)
+      .neq("status", "deleted");
+    query = staffScope(query, actor);
+    const result = unwrap<any>(await query.select("id").maybeSingle());
     if (!result) fail(404, "NOT_FOUND", "Task not found.");
     return { success: true, message: "Task deleted" };
   }
@@ -589,7 +691,7 @@ async function handleTasks(
     allowedFields(body, new Set(), true);
     let query = supabase.from("tasks")
       .update({
-        status: "completed",
+        status: "Completed",
         completed_at: new Date().toISOString(),
         updated_by: actor.fullName,
       })
@@ -674,9 +776,19 @@ async function handleReminders(
 
   if (method === "PUT" && id && !subresource) {
     const data = allowedFields(body, REMINDER_UPDATE_FIELDS);
+    let existingQuery = supabase.from("reminders").select("id, entity_type, is_auto_task_reminder").eq("id", id);
+    existingQuery = staffScope(existingQuery, actor);
+    const existing = unwrap<any>(await existingQuery.maybeSingle());
+    if (!existing) fail(404, "NOT_FOUND", "Reminder not found.");
+    const entityType = String(existing.entity_type || "").trim().toLowerCase();
+    if (entityType === "task" || entityType === "tasks" || existing.is_auto_task_reminder === true) {
+      fail(400, "TASK_REMINDER_FORBIDDEN", "Task reminders are managed by the task lifecycle and cannot be modified or deleted via /v1/reminders.");
+    }
     const assignedTo = await resolveAssignee(supabase, data.assigned_to, actor, false);
     if (assignedTo !== undefined) data.assigned_to = assignedTo;
-    let query = supabase.from("reminders").update(data).eq("id", id);
+    let query = supabase.from("reminders").update(data).eq("id", id)
+      .neq("entity_type", "task").neq("entity_type", "tasks")
+      .not("is_auto_task_reminder", "is", true);
     query = staffScope(query, actor);
     const result = unwrap<any>(await query.select("*").maybeSingle());
     if (!result) fail(404, "NOT_FOUND", "Reminder not found.");
@@ -684,8 +796,19 @@ async function handleReminders(
   }
 
   if (method === "DELETE" && id && !subresource) {
-    const result = unwrap<any>(await supabase.from("reminders").delete()
-      .eq("id", id).select("id").maybeSingle());
+    let existingQuery = supabase.from("reminders").select("id, entity_type, is_auto_task_reminder").eq("id", id);
+    existingQuery = staffScope(existingQuery, actor);
+    const existing = unwrap<any>(await existingQuery.maybeSingle());
+    if (!existing) fail(404, "NOT_FOUND", "Reminder not found.");
+    const entityType = String(existing.entity_type || "").trim().toLowerCase();
+    if (entityType === "task" || entityType === "tasks" || existing.is_auto_task_reminder === true) {
+      fail(400, "TASK_REMINDER_FORBIDDEN", "Task reminders are managed by the task lifecycle and cannot be modified or deleted via /v1/reminders.");
+    }
+    let query = supabase.from("reminders").delete().eq("id", id)
+      .neq("entity_type", "task").neq("entity_type", "tasks")
+      .not("is_auto_task_reminder", "is", true);
+    query = staffScope(query, actor);
+    const result = unwrap<any>(await query.select("id").maybeSingle());
     if (!result) fail(404, "NOT_FOUND", "Reminder not found.");
     return { success: true, message: "Reminder deleted" };
   }
@@ -782,6 +905,14 @@ async function handleQuotations(
     const status = data.status === undefined
       ? "draft"
       : throwIfInvalidStatus(validateQuotationStatusValue(data.status));
+    const clientTypeRaw = data.client_type ?? "lead";
+    if (typeof clientTypeRaw !== "string" || !VALID_API_QUOTATION_CLIENT_TYPES.has(clientTypeRaw.trim().toLowerCase())) {
+      fail(400, "INVALID_CLIENT_TYPE", "client_type must be lead or customer.");
+    }
+    const clientType = clientTypeRaw.trim().toLowerCase();
+    if (data.client_id !== undefined && data.client_id !== null) {
+      await assertEntityAccessible(supabase, clientType === "customer" ? "customers" : "leads", data.client_id, actor);
+    }
     const assignedTo = await resolveAssignee(supabase, data.assigned_to, actor, true);
     const quotationNumber = data.quotation_number ??
       ("QT-" + Date.now().toString(36).toUpperCase());
@@ -791,8 +922,8 @@ async function handleQuotations(
       status,
       assigned_to: assignedTo,
       created_by: actor.fullName,
-      client_type: data.client_type ?? "lead",
-      quotation_date: data.quotation_date ?? new Date().toISOString().slice(0, 10),
+      client_type: clientType,
+      quotation_date: data.quotation_date ?? getIstDateString(),
       subtotal: data.subtotal ?? 0,
       gst_percentage: data.gst_percentage ?? 18,
       gst_amount: data.gst_amount ?? 0,
@@ -804,11 +935,21 @@ async function handleQuotations(
       .insert(insertPayload).select("*").single());
 
     if (items.length > 0) {
-      unwrap(await supabase.from("quotation_items").insert(items.map((item, index) => ({
-        ...item,
-        quotation_id: quotation.id,
-        sort_order: index,
-      }))));
+      try {
+        unwrap(await supabase.from("quotation_items").insert(items.map((item, index) => ({
+          ...item,
+          quotation_id: quotation.id,
+          sort_order: index,
+        }))));
+      } catch (error) {
+        try {
+          const rollback = await supabase.from("quotations").delete().eq("id", quotation.id);
+          if (rollback.error) console.error("[api] quotation header rollback failed", rollback.error);
+        } catch (rollbackError) {
+          console.error("[api] quotation header rollback failed", rollbackError);
+        }
+        throw error;
+      }
     }
     return { success: true, data: quotation };
   }
@@ -817,6 +958,23 @@ async function handleQuotations(
     const data = allowedFields(body, QUOTATION_MUTABLE_FIELDS);
     if (data.status !== undefined) {
       data.status = throwIfInvalidStatus(validateQuotationStatusValue(data.status));
+    }
+    if (data.client_id !== undefined || data.client_type !== undefined) {
+      let existingQuery = supabase.from("quotations").select("client_type, client_id").eq("id", id);
+      existingQuery = staffScope(existingQuery, actor);
+      const existing = unwrap<any>(await existingQuery.maybeSingle());
+      if (!existing) fail(404, "NOT_FOUND", "Quotation not found.");
+      const effectiveClientType = data.client_type !== undefined ? data.client_type : existing.client_type;
+      if (typeof effectiveClientType !== "string" ||
+          !VALID_API_QUOTATION_CLIENT_TYPES.has(effectiveClientType.trim().toLowerCase())) {
+        fail(400, "INVALID_CLIENT_TYPE", "client_type must be lead or customer.");
+      }
+      const normalizedClientType = effectiveClientType.trim().toLowerCase();
+      const effectiveClientId = data.client_id !== undefined ? data.client_id : existing.client_id;
+      if (effectiveClientId !== undefined && effectiveClientId !== null) {
+        await assertEntityAccessible(supabase, normalizedClientType === "customer" ? "customers" : "leads", effectiveClientId, actor);
+      }
+      if (data.client_type !== undefined) data.client_type = normalizedClientType;
     }
     const assignedTo = await resolveAssignee(supabase, data.assigned_to, actor, false);
     if (assignedTo !== undefined) data.assigned_to = assignedTo;
@@ -828,11 +986,10 @@ async function handleQuotations(
   }
 
   if (method === "DELETE" && id && !subresource) {
-    const existing = unwrap<any>(await supabase.from("quotations")
-      .select("id").eq("id", id).maybeSingle());
-    if (!existing) fail(404, "NOT_FOUND", "Quotation not found.");
-    unwrap(await supabase.from("quotation_items").delete().eq("quotation_id", id));
-    unwrap(await supabase.from("quotations").delete().eq("id", id));
+    let query = supabase.from("quotations").delete().eq("id", id);
+    query = staffScope(query, actor);
+    const deleted = unwrap<any>(await query.select("id").maybeSingle());
+    if (!deleted) fail(404, "NOT_FOUND", "Quotation not found.");
     return { success: true, message: "Quotation deleted" };
   }
 
@@ -879,6 +1036,9 @@ async function handleActivity(
     ) {
       fail(400, "VALIDATION_ERROR", "title and activity_type are required.");
     }
+    const activityType = validateExternalActivityType(data.activity_type);
+    if (activityType.ok === false) fail(activityType.error.status, activityType.error.code, activityType.error.message);
+    data.activity_type = activityType.activityType;
     await verifyActivityReferences(supabase, data, actor);
     const insertPayload: Record<string, unknown> = {
       ...data,
@@ -920,6 +1080,7 @@ async function handleSearch(
   let query = supabase.from("leads")
     .select("id, name, phone, email, firm_name, status, assigned_to")
     .is("deleted_at", null).neq("status", "deleted")
+    .not("is_converted", "is", true)
     .or(filter);
   query = staffScope(query, actor).limit(20);
   return { success: true, data: unwrap<any[]>(await query) ?? [] };
@@ -927,17 +1088,18 @@ async function handleSearch(
 
 async function handleStats(supabase: ApiClient, actor: Actor): Promise<unknown> {
   let leadsQuery = supabase.from("leads").select("status", { count: "exact" })
-    .is("deleted_at", null).neq("status", "deleted");
+    .is("deleted_at", null).neq("status", "deleted").not("is_converted", "is", true);
   leadsQuery = staffScope(leadsQuery, actor);
 
   let tasksQuery = supabase.from("tasks").select("id")
-    .eq("status", "pending").eq("is_deleted", false)
+    .in("status", ["Pending", "In Progress"]).eq("is_deleted", false)
     .is("deleted_at", null).neq("status", "deleted");
   tasksQuery = staffScope(tasksQuery, actor);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const { startIso, endIso } = getIstDayBoundsIso();
   let remindersQuery = supabase.from("reminders").select("id")
-    .eq("is_dismissed", false).gte("reminder_datetime", today);
+    .eq("is_dismissed", false).gte("reminder_datetime", startIso)
+    .lt("reminder_datetime", endIso);
   remindersQuery = staffScope(remindersQuery, actor);
 
   const [leadsResult, tasksResult, remindersResult] = await Promise.all([
@@ -977,60 +1139,53 @@ Deno.serve(async (req: Request) => {
   let rateHeaders: Record<string, string> = {};
 
   try {
+    const supabase = createClient(
+      Deno.env.get("SUPABASE_URL") ?? "",
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
+    );
+    const actor = await authenticateApiKey(supabase, req.headers.get("Authorization"));
+    const rateResult = await checkRateLimit(supabase, actor.keyId);
+    rateHeaders = rateLimitHeaders(rateResult.remaining, rateResult.resetAt);
+    if (!rateResult.allowed) {
+      return jsonRes({
+        success: false, error: "Rate limit exceeded.", code: "RATE_LIMITED",
+        retry_after: Math.max(1, rateResult.resetAt - Math.floor(Date.now() / 1000)),
+      }, 429, rateHeaders);
+    }
+    try {
+      unwrap(await supabase.from("api_keys")
+        .update({ last_used_at: new Date().toISOString() })
+        .eq("id", actor.keyId));
+    } catch (lastUsedError) {
+      console.error("[api] api key last_used_at update failed", lastUsedError);
+    }
+
+    if (isReadOnlyApiRole(actor.role) && req.method !== "GET") fail(403, "READ_ONLY_KEY", "This API key is read-only.");
+    if (req.method === "DELETE" && !isPrivilegedApiRole(actor.role)) fail(403, "ADMIN_REQUIRED", "Administrator access is required for DELETE.");
+
     const pathParts = path.split("/").filter(Boolean);
     const v1Index = pathParts.lastIndexOf("v1");
-    if (v1Index === -1) {
-      fail(404, "NOT_FOUND", "Invalid API path. Use /v1/...");
-    }
+    if (v1Index === -1) fail(404, "NOT_FOUND", "Invalid API path. Use /v1/...");
     const normalizedParts = pathParts.slice(v1Index);
     const resource = normalizedParts[1];
     const id = normalizedParts[2];
     const subresource = normalizedParts[3];
 
     if (!resource) fail(404, "NOT_FOUND", "Not found.");
-    if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
-      fail(405, "METHOD_NOT_ALLOWED", "Method not allowed.");
-    }
-
+    if (!["GET", "POST", "PUT", "PATCH", "DELETE"].includes(req.method)) fail(405, "METHOD_NOT_ALLOWED", "Method not allowed.");
     const idResources = new Set(["leads", "tasks", "reminders", "quotations"]);
-    if (id && idResources.has(resource) && !isValidUuid(id)) {
-      fail(400, "INVALID_ID", "Path id must be a valid UUID.");
-    }
-    if (
-      subresource !== undefined &&
-      !((resource === "leads" && subresource === "status") ||
-        (resource === "tasks" && subresource === "complete"))
-    ) {
+    if (id && idResources.has(resource) && !isValidUuid(id)) fail(400, "INVALID_ID", "Path id must be a valid UUID.");
+    if (subresource !== undefined &&
+        !((resource === "leads" && subresource === "status") || (resource === "tasks" && subresource === "complete"))) {
       fail(404, "NOT_FOUND", "Not found.");
     }
     if (normalizedParts.length > 4) fail(404, "NOT_FOUND", "Not found.");
 
-    const supabase = createClient(
-      Deno.env.get("SUPABASE_URL") ?? "",
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "",
-    );
-    const actor = await authenticateApiKey(supabase, req.headers.get("Authorization"));
-
-    if (isReadOnlyApiRole(actor.role) && req.method !== "GET") {
-      fail(403, "READ_ONLY_KEY", "This API key is read-only.");
-    }
-    if (req.method === "DELETE" && !isPrivilegedApiRole(actor.role)) {
-      fail(403, "ADMIN_REQUIRED", "Administrator access is required for DELETE.");
-    }
-
-    unwrap(await supabase.from("api_keys")
-      .update({ last_used_at: new Date().toISOString() })
-      .eq("id", actor.keyId));
-
-    const rateResult = await checkRateLimit(supabase, actor.keyId);
-    rateHeaders = rateLimitHeaders(rateResult.remaining, rateResult.resetAt);
-    if (!rateResult.allowed) {
-      return jsonRes({
-        success: false,
-        error: "Rate limit exceeded.",
-        code: "RATE_LIMITED",
-        retry_after: Math.max(1, rateResult.resetAt - Math.floor(Date.now() / 1000)),
-      }, 429, rateHeaders);
+    for (const parameter of ["created_after", "created_before", "due_before", "due_after", "from_date", "to_date"]) {
+      const value = url.searchParams.get(parameter);
+      if (value !== null && !isValidIsoDateOrTimestamp(value)) {
+        fail(400, "INVALID_DATE", `${parameter} must be a valid ISO date or timestamp.`);
+      }
     }
 
     const body = ["POST", "PUT", "PATCH"].includes(req.method)
@@ -1089,6 +1244,7 @@ Deno.serve(async (req: Request) => {
         success: false,
         error: error.message,
         code: error.code,
+        ...(error.rejectedFields ? { rejected_fields: error.rejectedFields } : {}),
       }, error.status, rateHeaders);
     }
 

@@ -16,7 +16,12 @@ import {
   parsePagination,
   pickAllowedFields,
   sanitizeExternalActivityMetadata,
+  getIstDateString,
+  getIstDayBoundsIso,
+  isValidIsoDateOrTimestamp,
+  parseStrictPositiveInt,
   toSafeApiError,
+  validateExternalActivityType,
   validateLeadStatusTransition,
   validateQuotationStatusValue,
   validateReminderEntityType,
@@ -85,21 +90,14 @@ describe("pickAllowedFields", () => {
 
 describe("lead, task, reminder and quotation value guards", () => {
   it.each([
-    "new",
-    "contacted",
-    "qualified",
-    "in_progress",
-    "quoted",
-    "negotiation",
-    "follow_up",
-    "site_visit_scheduled",
-    "site_visit_done",
-    "lost",
+    "new", "contacted", "qualified", "in-progress", "quoted", "negotiation",
+    "follow_up", "site_visit_scheduled", "site_visit_done", "won", "on-hold",
+    "pending_lost", "lost",
   ])("accepts active/lost lead status %s", (status) => {
     expect(validateLeadStatusTransition(status)).toEqual({ ok: true, status });
   });
 
-  it.each(["deleted", " Deleted ", "", " ", "unknown-status", null, 123])(
+  it.each(["deleted", " Deleted ", "in_progress", "", " ", "unknown-status", null, 123])(
     "rejects invalid lead status %s",
     (status) => {
       const result = validateLeadStatusTransition(status);
@@ -108,10 +106,18 @@ describe("lead, task, reminder and quotation value guards", () => {
     },
   );
 
-  it("rejects task status deleted and accepts ordinary task statuses", () => {
-    expect(validateTaskStatusValue("Pending")).toEqual({ ok: true, status: "Pending" });
-    expect(validateTaskStatusValue("deleted").ok).toBe(false);
-    expect(validateTaskStatusValue(" ").ok).toBe(false);
+  it.each([
+    ["pending", "Pending"], ["PENDING", "Pending"],
+    ["in_progress", "In Progress"], ["in progress", "In Progress"],
+    ["in-progress", "In Progress"], ["completed", "Completed"],
+    ["cancelled", "Cancelled"], ["canceled", "Cancelled"],
+  ])("normalizes task status %s to %s", (input, expected) => {
+    expect(validateTaskStatusValue(input)).toEqual({ ok: true, status: expected });
+  });
+  it.each(["deleted", "Deleted", "unknown", "", " ", null, 123])("rejects invalid task status %s", (status) => {
+    const result = validateTaskStatusValue(status);
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect(result.error.code).toBe("INVALID_TASK_STATUS");
   });
 
   it.each(["lead", "customer", "professional", "quotation"])(
@@ -135,10 +141,56 @@ describe("lead, task, reminder and quotation value guards", () => {
     },
   );
 
-  it("validates quotation status values", () => {
-    expect(validateQuotationStatusValue("draft")).toEqual({ ok: true, status: "draft" });
-    expect(validateQuotationStatusValue("approved")).toEqual({ ok: true, status: "approved" });
-    expect(validateQuotationStatusValue("invalid").ok).toBe(false);
+  it.each(["draft", "sent", "viewed", "accepted", "rejected", "expired"])("accepts quotation status %s", (status) => {
+    expect(validateQuotationStatusValue(status)).toEqual({ ok: true, status });
+  });
+  it.each(["approved", "revised", "invalid", ""])("rejects unsupported quotation status %s", (status) => {
+    const result = validateQuotationStatusValue(status);
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect(result.error.code).toBe("INVALID_QUOTATION_STATUS");
+  });
+});
+
+describe("external activity types", () => {
+  it.each(["call", "note", "meeting"])("accepts activity type %s", (activityType) => {
+    expect(validateExternalActivityType(activityType)).toEqual({ ok: true, activityType });
+  });
+  it.each(["site_visit", " SITE_VISIT "])("rejects external site visit %s", (activityType) => {
+    const result = validateExternalActivityType(activityType);
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect(result.error.code).toBe("SITE_VISIT_FORBIDDEN");
+  });
+});
+
+describe("IST dates and strict query values", () => {
+  it("calculates the IST midnight rollover", () => {
+    const before = new Date("2026-12-15T18:29:59Z");
+    expect(getIstDateString(before)).toBe("2026-12-15");
+    expect(getIstDayBoundsIso(before)).toEqual({
+      date: "2026-12-15", startIso: "2026-12-15T00:00:00+05:30", endIso: "2026-12-16T00:00:00+05:30",
+    });
+    const at = new Date("2026-12-15T18:30:00Z");
+    expect(getIstDateString(at)).toBe("2026-12-16");
+    expect(getIstDayBoundsIso(at)).toEqual({
+      date: "2026-12-16", startIso: "2026-12-16T00:00:00+05:30", endIso: "2026-12-17T00:00:00+05:30",
+    });
+  });
+  it("calculates the IST year rollover", () => {
+    const value = new Date("2026-12-31T19:00:00Z");
+    expect(getIstDateString(value)).toBe("2027-01-01");
+    expect(getIstDayBoundsIso(value)).toEqual({
+      date: "2027-01-01", startIso: "2027-01-01T00:00:00+05:30", endIso: "2027-01-02T00:00:00+05:30",
+    });
+  });
+  it("accepts ISO dates/timestamps and rejects malformed dates", () => {
+    expect(isValidIsoDateOrTimestamp("2026-12-15")).toBe(true);
+    expect(isValidIsoDateOrTimestamp("2026-12-15T10:30:00+05:30")).toBe(true);
+    expect(isValidIsoDateOrTimestamp("abc")).toBe(false);
+    expect(isValidIsoDateOrTimestamp("2026-02-30")).toBe(false);
+  });
+  it("parses strict positive integer values", () => {
+    expect(parseStrictPositiveInt("3")).toBe(3);
+    for (const value of ["abc", "1abc", "0", "6"]) expect(parseStrictPositiveInt(value, 1, 5)).toBeNull();
   });
 });
 
@@ -245,11 +297,11 @@ describe("toSafeApiError", () => {
   });
 
   it.each([
-    ["22P02", 400],
-    ["23503", 400],
-    ["PGRST116", 404],
-  ])("maps database code %s to status %s", (code, status) => {
-    expect(toSafeApiError({ code, message: "raw SQL and table names must not leak" }).status).toBe(status);
+    ["22P02", 400, "INVALID_INPUT"], ["22007", 400, "INVALID_INPUT"],
+    ["22008", 400, "INVALID_INPUT"], ["42501", 403, "FORBIDDEN"],
+    ["23503", 400, "INVALID_REFERENCE"], ["PGRST116", 404, "NOT_FOUND"],
+  ])("maps database code %s safely", (code, status, safeCode) => {
+    expect(toSafeApiError({ code, message: "raw SQL and table names must not leak" })).toMatchObject({ status, code: safeCode });
   });
 
   it("never exposes raw SQL, table names or database messages on an unknown failure", () => {
