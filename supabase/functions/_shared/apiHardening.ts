@@ -19,9 +19,15 @@ export const PRIVILEGED_API_ROLES = new Set(["admin", "super_admin"]);
 export const READ_ONLY_API_ROLES = new Set(["sales_viewer"]);
 
 export const VALID_API_LEAD_STATUSES: ReadonlySet<string> = new Set([
-  "new", "contacted", "qualified", "in-progress", "quoted", "negotiation",
-  "follow_up", "site_visit_scheduled", "site_visit_done", "won", "on-hold",
-  "pending_lost", "lost",
+  "new",
+  "in-progress",
+  "quoted",
+]);
+
+export const WORKFLOW_GATED_LEAD_STATUSES: ReadonlySet<string> = new Set([
+  "won",
+  "pending_lost",
+  "lost",
 ]);
 
 export const VALID_API_REMINDER_ENTITY_TYPES: ReadonlySet<string> = new Set([
@@ -76,7 +82,7 @@ export const QUOTATION_MUTABLE_FIELDS: ReadonlySet<string> = new Set([
 export const ACTIVITY_CREATE_FIELDS: ReadonlySet<string> = new Set([
   "activity_type", "activity_category", "title", "description", "lead_id",
   "customer_id", "related_entity_type", "related_entity_id",
-  "activity_timestamp", "metadata",
+  "metadata",
 ]);
 
 export const FORBIDDEN_EXTERNAL_ACTIVITY_METADATA_KEYS = [
@@ -230,27 +236,24 @@ export function validateLeadStatusTransition(
   status: unknown,
 ): { ok: true; status: string } | { ok: false; error: SafeApiError } {
   if (typeof status !== "string" || !status.trim()) {
+    return { ok: false, error: { status: 400, code: "INVALID_LEAD_STATUS", message: "Lead status must be a non-empty string." } };
+  }
+  const normalized = status.trim().toLowerCase();
+  if (normalized === "deleted") {
+    return { ok: false, error: { status: 400, code: "INVALID_LEAD_STATUS", message: "Lead status cannot be set to 'deleted' directly; use the delete endpoint." } };
+  }
+  if (WORKFLOW_GATED_LEAD_STATUSES.has(normalized)) {
     return {
       ok: false,
       error: {
-        status: 400,
-        code: "INVALID_LEAD_STATUS",
-        message: "Lead status must be a non-empty string.",
+        status: 422,
+        code: "USE_CRM_WORKFLOW",
+        message: "Lead status '" + normalized + "' requires the CRM conversion or lost-approval workflow and cannot be set directly via API.",
       },
     };
   }
-  const normalized = status.trim().toLowerCase();
-  if (normalized === "deleted" || !VALID_API_LEAD_STATUSES.has(normalized)) {
-    return {
-      ok: false,
-      error: {
-        status: 400,
-        code: "INVALID_LEAD_STATUS",
-        message: normalized === "deleted"
-          ? "Lead status cannot be set to 'deleted' directly; use the delete endpoint."
-          : "Unsupported lead status value.",
-      },
-    };
+  if (!VALID_API_LEAD_STATUSES.has(normalized)) {
+    return { ok: false, error: { status: 400, code: "INVALID_LEAD_STATUS", message: "Unsupported lead status value." } };
   }
   return { ok: true, status: normalized };
 }
@@ -280,6 +283,26 @@ export function validateTaskStatusValue(
     return { ok: false, error: { status: 400, code: "INVALID_TASK_STATUS", message: "Unsupported task status. Allowed: Pending, In Progress, Completed, Cancelled." } };
   }
   return { ok: true, status: canonical };
+}
+
+export function validateTaskPriorityValue(
+  priority: unknown,
+): { ok: true; priority: string } | { ok: false; error: SafeApiError } {
+  if (typeof priority !== "string" || !priority.trim()) {
+    return { ok: false, error: { status: 400, code: "INVALID_TASK_PRIORITY", message: "Task priority must be a non-empty string." } };
+  }
+  const normalized = priority.trim().toLowerCase();
+  const canonicalPriorities: Record<string, string> = {
+    low: "Low",
+    medium: "Medium",
+    high: "High",
+    urgent: "Urgent",
+  };
+  const canonical = canonicalPriorities[normalized];
+  if (!canonical) {
+    return { ok: false, error: { status: 400, code: "INVALID_TASK_PRIORITY", message: "Unsupported task priority. Allowed: Low, Medium, High, Urgent." } };
+  }
+  return { ok: true, priority: canonical };
 }
 
 export function validateExternalActivityType(
@@ -443,7 +466,7 @@ export function toSafeApiError(
       message: "A record with the same unique identifier already exists.",
     };
   }
-  if (code === "22P02" || code === "22007" || code === "22008") {
+  if (code === "22P02" || code === "22007" || code === "22008" || code === "22003") {
     return { status: 400, code: "INVALID_INPUT", message: "One or more fields or filters have an invalid format." };
   }
   if (code === "42501") {

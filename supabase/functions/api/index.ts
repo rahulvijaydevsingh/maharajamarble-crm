@@ -1,4 +1,4 @@
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 import {
   ACTIVITY_CREATE_FIELDS,
   LEAD_MUTABLE_FIELDS,
@@ -28,6 +28,7 @@ import {
   validateQuotationStatusValue,
   validateReminderEntityType,
   validateTaskStatusValue,
+  validateTaskPriorityValue,
   validateExternalActivityType,
 } from "../_shared/apiHardening.ts";
 
@@ -43,7 +44,7 @@ const securityHeaders = {
 };
 const RATE_LIMIT = 200;
 
-type ApiClient = ReturnType<typeof createClient>;
+type ApiClient = SupabaseClient<any, "public", any>;
 type Actor = {
   keyId: string;
   userId: string;
@@ -118,30 +119,28 @@ async function authenticateApiKey(
     fail(403, "API_KEY_OWNER_INVALID", "The API key owner is not an active staff profile.");
   }
 
-  const [profile, roleRecord] = await Promise.all([
-    supabase
-      .from("profiles")
-      .select("id, full_name, is_active")
-      .eq("id", keyRecord.user_id)
-      .maybeSingle(),
-    supabase
-      .from("user_roles")
-      .select("role")
-      .eq("user_id", keyRecord.user_id)
-      .maybeSingle(),
+  const [profile, roleRecords] = await Promise.all([
+    supabase.from("profiles").select("id, full_name, is_active")
+      .eq("id", keyRecord.user_id).maybeSingle(),
+    supabase.from("user_roles").select("role")
+      .eq("user_id", keyRecord.user_id),
   ]);
-
   const profileData = unwrap<any>(profile);
-  const roleData = unwrap<any>(roleRecord);
+  const roleRows = unwrap<any[]>(roleRecords) ?? [];
+  const roles = roleRows
+    .map((row) => typeof row?.role === "string" ? row.role.trim().toLowerCase() : "")
+    .filter((role) => role.length > 0);
   const fullName = assertCanonicalStaffName(profileData?.full_name);
-  if (
-    !profileData ||
-    profileData.is_active !== true ||
-    fullName === null ||
-    !roleData ||
-    typeof roleData.role !== "string" ||
-    !roleData.role.trim()
-  ) {
+  if (!profileData || profileData.is_active !== true || fullName === null || roles.length === 0) {
+    fail(403, "API_KEY_OWNER_INVALID", "The API key owner is not an active staff profile.");
+  }
+  const selectedRole = roles.includes("super_admin")
+    ? "super_admin"
+    : roles.includes("admin")
+    ? "admin"
+    : roles.find((role) => !isReadOnlyApiRole(role)) ??
+      roles.find((role) => isReadOnlyApiRole(role));
+  if (!selectedRole) {
     fail(403, "API_KEY_OWNER_INVALID", "The API key owner is not an active staff profile.");
   }
 
@@ -219,7 +218,10 @@ function rateLimitHeaders(
   };
 }
 
-async function parseJsonObjectBody(req: Request): Promise<Record<string, unknown>> {
+async function parseJsonObjectBody(
+  req: Request,
+  options: { allowEmpty?: boolean } = {},
+): Promise<Record<string, unknown>> {
   const contentLength = req.headers.get("Content-Length");
   if (contentLength !== null) {
     const declaredBytes = Number.parseInt(contentLength, 10);
@@ -233,6 +235,8 @@ async function parseJsonObjectBody(req: Request): Promise<Record<string, unknown
     fail(413, "PAYLOAD_TOO_LARGE", "Request body exceeds the 256 KiB limit.");
   }
 
+  if (options.allowEmpty === true && rawBody.trim() === "") return {};
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawBody);
@@ -243,6 +247,17 @@ async function parseJsonObjectBody(req: Request): Promise<Record<string, unknown
     fail(400, "INVALID_BODY", "Request body must be a JSON object.");
   }
   return parsed as Record<string, unknown>;
+}
+
+function validateOptionalIsoDateField(
+  data: Record<string, unknown>,
+  field: string,
+): void {
+  const value = data[field];
+  if (value === undefined || value === null) return;
+  if (typeof value !== "string" || !isValidIsoDateOrTimestamp(value)) {
+    fail(400, "VALIDATION_ERROR", field + " must be a valid ISO date or timestamp.");
+  }
 }
 
 function allowedFields(
@@ -288,7 +303,6 @@ async function resolveAssignee(
   if (typeof rawValue !== "string" || !rawValue.trim()) {
     fail(400, "INVALID_ASSIGNEE", "assigned_to must identify an active staff member.");
   }
-  if (rawValue.trim() === "Unassigned") return "Unassigned";
   const requestedName = assertCanonicalStaffName(rawValue);
   if (!requestedName) {
     fail(400, "INVALID_ASSIGNEE", "assigned_to must be an active staff full name.");
@@ -354,29 +368,15 @@ async function assertEntityAccessible(
   entityId: unknown,
   actor: Actor,
 ): Promise<void> {
-  if (!isValidUuid(entityId)) {
-    fail(400, "INVALID_ID", "A referenced entity id must be a valid UUID.");
+  if (!isValidUuid(entityId)) fail(400, "INVALID_ID", "A referenced entity id must be a valid UUID.");
+  let query = supabase.from(table).select("id, assigned_to, created_by").eq("id", entityId.trim());
+  if (table === "leads") {
+    query = query.is("deleted_at", null).neq("status", "deleted")
+      .not("is_converted", "is", true);
   }
-
-  const normalizedEntityId = entityId.trim();
-  const makeQuery = (scoped: boolean) => {
-    let query = supabase.from(table).select("id, assigned_to, created_by").eq("id", normalizedEntityId);
-    if (table === "leads") {
-      query = query.is("deleted_at", null).neq("status", "deleted")
-        .not("is_converted", "is", true);
-    }
-    if (scoped && !isPrivilegedApiRole(actor.role)) {
-      query = query.or(buildStaffScopeOrFilter(actor.fullName));
-    }
-    return query.maybeSingle();
-  };
-
-  const existing = unwrap<any>(await makeQuery(false));
+  query = staffScope(query, actor);
+  const existing = unwrap<any>(await query.maybeSingle());
   if (!existing) fail(404, "NOT_FOUND", "The referenced entity was not found.");
-  if (!isPrivilegedApiRole(actor.role)) {
-    const accessible = unwrap<any>(await makeQuery(true));
-    if (!accessible) fail(403, "FORBIDDEN", "The referenced entity is not accessible to this API key.");
-  }
 }
 
 const RELATED_ENTITY_TABLE_MAP: Record<string, "leads" | "customers" | "professionals" | "quotations"> = {
@@ -478,6 +478,7 @@ async function handleLeads(
 
   if (method === "POST" && !id) {
     const data = allowedFields(body, LEAD_MUTABLE_FIELDS);
+    validateOptionalIsoDateField(data, "next_follow_up");
     if (typeof data.name !== "string" || !data.name.trim() ||
         typeof data.phone !== "string" || !data.phone.trim()) {
       fail(400, "VALIDATION_ERROR", "name and phone are required.");
@@ -503,6 +504,7 @@ async function handleLeads(
 
   if (method === "PUT" && id && !subresource) {
     const data = allowedFields(body, LEAD_MUTABLE_FIELDS);
+    validateOptionalIsoDateField(data, "next_follow_up");
     if (data.status !== undefined) {
       data.status = throwIfInvalidStatus(validateLeadStatusTransition(data.status));
     }
@@ -534,6 +536,11 @@ async function handleLeads(
     updateQuery = staffScope(updateQuery, actor);
     const result = unwrap<any>(await updateQuery.select("id").maybeSingle());
     if (!result) fail(404, "NOT_FOUND", "Lead not found.");
+    unwrap(await supabase.from("tasks").update({
+      suspended_at: new Date().toISOString(),
+      suspension_reason: "Lead deleted — moved to Recycle Bin",
+      updated_by: actor.fullName,
+    }).eq("lead_id", id).in("status", ["Pending", "In Progress", "Overdue"]));
     return { success: true, message: "Lead moved to Recycle Bin" };
   }
 
@@ -577,7 +584,7 @@ async function handleTasks(
     if (dueAfter) query = query.gte("due_date", dueAfter);
     if (leadId) {
       if (!isValidUuid(leadId)) fail(400, "INVALID_ID", "lead_id must be a valid UUID.");
-      query = query.eq("related_entity_type", "lead").eq("related_entity_id", leadId);
+      query = query.or("lead_id.eq." + leadId + ",and(related_entity_type.eq.lead,related_entity_id.eq." + leadId + ")");
     }
     query = staffScope(query, actor)
       .order("created_at", { ascending: false })
@@ -604,6 +611,14 @@ async function handleTasks(
     if (typeof data.title !== "string" || !data.title.trim()) {
       fail(400, "VALIDATION_ERROR", "title is required.");
     }
+    if (typeof data.due_date !== "string" || !isValidIsoDateOrTimestamp(data.due_date)) {
+      fail(400, "VALIDATION_ERROR", "due_date is required and must be a valid ISO date.");
+    }
+    const priorityResult = validateTaskPriorityValue(data.priority ?? "Medium");
+    if (priorityResult.ok === false) {
+      fail(priorityResult.error.status, priorityResult.error.code, priorityResult.error.message);
+    }
+    data.priority = priorityResult.priority;
     if (data.status !== undefined) {
       data.status = throwIfInvalidStatus(validateTaskStatusValue(data.status));
     } else data.status = "Pending";
@@ -626,7 +641,6 @@ async function handleTasks(
       ...data,
       assigned_to: assignedTo,
       created_by: actor.fullName,
-      priority: data.priority ?? "medium",
     };
     const result = unwrap<any>(await supabase.from("tasks")
       .insert(insertPayload).select("*").single());
@@ -635,8 +649,16 @@ async function handleTasks(
 
   if (method === "PUT" && id && !subresource) {
     const data = allowedFields(body, TASK_MUTABLE_FIELDS);
+    validateOptionalIsoDateField(data, "due_date");
     if (data.status !== undefined) {
       data.status = throwIfInvalidStatus(validateTaskStatusValue(data.status));
+    }
+    if (data.priority !== undefined) {
+      const priorityResult = validateTaskPriorityValue(data.priority);
+      if (priorityResult.ok === false) {
+        fail(priorityResult.error.status, priorityResult.error.code, priorityResult.error.message);
+      }
+      data.priority = priorityResult.priority;
     }
     if (data.lead_id !== undefined && data.lead_id !== null) {
       await assertEntityAccessible(supabase, "leads", data.lead_id, actor);
@@ -679,6 +701,7 @@ async function handleTasks(
       is_deleted: true,
       deleted_at: new Date().toISOString(),
       deleted_by: actor.fullName,
+      updated_by: actor.fullName,
     }).eq("id", id).eq("is_deleted", false).is("deleted_at", null)
       .neq("status", "deleted");
     query = staffScope(query, actor);
@@ -746,6 +769,8 @@ async function handleReminders(
         typeof data.reminder_datetime !== "string" || !data.reminder_datetime.trim()) {
       fail(400, "VALIDATION_ERROR", "title and reminder_datetime are required.");
     }
+    validateOptionalIsoDateField(data, "reminder_datetime");
+    validateOptionalIsoDateField(data, "recurrence_end_date");
     if (!isValidUuid(data.entity_id)) {
       fail(400, "INVALID_ID", "entity_id must be a valid UUID.");
     }
@@ -776,6 +801,9 @@ async function handleReminders(
 
   if (method === "PUT" && id && !subresource) {
     const data = allowedFields(body, REMINDER_UPDATE_FIELDS);
+    validateOptionalIsoDateField(data, "reminder_datetime");
+    validateOptionalIsoDateField(data, "snooze_until");
+    validateOptionalIsoDateField(data, "recurrence_end_date");
     let existingQuery = supabase.from("reminders").select("id, entity_type, is_auto_task_reminder").eq("id", id);
     existingQuery = staffScope(existingQuery, actor);
     const existing = unwrap<any>(await existingQuery.maybeSingle());
@@ -899,6 +927,8 @@ async function handleQuotations(
     const rowBody = { ...rawBody };
     delete rowBody.items;
     const data = allowedFields(rowBody, QUOTATION_MUTABLE_FIELDS);
+    validateOptionalIsoDateField(data, "quotation_date");
+    validateOptionalIsoDateField(data, "valid_until");
     if (typeof data.client_name !== "string" || !data.client_name.trim()) {
       fail(400, "VALIDATION_ERROR", "client_name is required.");
     }
@@ -914,11 +944,8 @@ async function handleQuotations(
       await assertEntityAccessible(supabase, clientType === "customer" ? "customers" : "leads", data.client_id, actor);
     }
     const assignedTo = await resolveAssignee(supabase, data.assigned_to, actor, true);
-    const quotationNumber = data.quotation_number ??
-      ("QT-" + Date.now().toString(36).toUpperCase());
     const insertPayload: Record<string, unknown> = {
       ...data,
-      quotation_number: quotationNumber,
       status,
       assigned_to: assignedTo,
       created_by: actor.fullName,
@@ -944,9 +971,20 @@ async function handleQuotations(
       } catch (error) {
         try {
           const rollback = await supabase.from("quotations").delete().eq("id", quotation.id);
-          if (rollback.error) console.error("[api] quotation header rollback failed", rollback.error);
+          if (rollback.error) console.error("[api] quotation header rollback failed", {
+            method,
+            path: url.pathname,
+            code: typeof rollback.error.code === "string" ? rollback.error.code : undefined,
+          });
         } catch (rollbackError) {
-          console.error("[api] quotation header rollback failed", rollbackError);
+          const rollbackErrorRecord = rollbackError && typeof rollbackError === "object"
+            ? rollbackError as { code?: unknown }
+            : null;
+          console.error("[api] quotation header rollback failed", {
+            method,
+            path: url.pathname,
+            code: typeof rollbackErrorRecord?.code === "string" ? rollbackErrorRecord.code : undefined,
+          });
         }
         throw error;
       }
@@ -956,6 +994,8 @@ async function handleQuotations(
 
   if (method === "PUT" && id && !subresource) {
     const data = allowedFields(body, QUOTATION_MUTABLE_FIELDS);
+    validateOptionalIsoDateField(data, "quotation_date");
+    validateOptionalIsoDateField(data, "valid_until");
     if (data.status !== undefined) {
       data.status = throwIfInvalidStatus(validateQuotationStatusValue(data.status));
     }
@@ -1087,42 +1127,49 @@ async function handleSearch(
 }
 
 async function handleStats(supabase: ApiClient, actor: Actor): Promise<unknown> {
-  let leadsQuery = supabase.from("leads").select("status", { count: "exact" })
+  let leadsQuery = supabase.from("leads")
+    .select("id", { count: "exact", head: true })
     .is("deleted_at", null).neq("status", "deleted").not("is_converted", "is", true);
   leadsQuery = staffScope(leadsQuery, actor);
-
-  let tasksQuery = supabase.from("tasks").select("id")
-    .in("status", ["Pending", "In Progress"]).eq("is_deleted", false)
-    .is("deleted_at", null).neq("status", "deleted");
+  const leadStatuses = ["new", "in-progress", "quoted", "pending_lost", "lost"];
+  const statusQueries = leadStatuses.map(async (status) => {
+    let query = supabase.from("leads")
+      .select("id", { count: "exact", head: true })
+      .eq("status", status)
+      .is("deleted_at", null).neq("status", "deleted").not("is_converted", "is", true);
+    query = staffScope(query, actor);
+    const result = await query;
+    if (result.error) throw result.error;
+    return [status, result.count ?? 0] as const;
+  });
+  let tasksQuery = supabase.from("tasks")
+    .select("id", { count: "exact", head: true })
+    .in("status", ["Pending", "In Progress"])
+    .eq("is_deleted", false).is("deleted_at", null).neq("status", "deleted");
   tasksQuery = staffScope(tasksQuery, actor);
-
   const { startIso, endIso } = getIstDayBoundsIso();
-  let remindersQuery = supabase.from("reminders").select("id")
-    .eq("is_dismissed", false).gte("reminder_datetime", startIso)
-    .lt("reminder_datetime", endIso);
+  let remindersQuery = supabase.from("reminders")
+    .select("id", { count: "exact", head: true })
+    .eq("is_dismissed", false)
+    .gte("reminder_datetime", startIso).lt("reminder_datetime", endIso);
   remindersQuery = staffScope(remindersQuery, actor);
-
-  const [leadsResult, tasksResult, remindersResult] = await Promise.all([
-    leadsQuery,
-    tasksQuery,
-    remindersQuery,
+  const [leadsResult, tasksResult, remindersResult, statusResults] = await Promise.all([
+    leadsQuery, tasksQuery, remindersQuery, Promise.all(statusQueries),
   ]);
-  const leads = unwrap<any[]>(leadsResult) ?? [];
-  const tasks = unwrap<any[]>(tasksResult) ?? [];
-  const reminders = unwrap<any[]>(remindersResult) ?? [];
-  const statusCounts: Record<string, number> = {};
-  for (const lead of leads) {
-    const status = typeof lead.status === "string" ? lead.status : "unknown";
-    statusCounts[status] = (statusCounts[status] ?? 0) + 1;
+  if (leadsResult.error) throw leadsResult.error;
+  if (tasksResult.error) throw tasksResult.error;
+  if (remindersResult.error) throw remindersResult.error;
+  const leadsByStatus: Record<string, number> = {};
+  for (const [status, count] of statusResults) {
+    if (count > 0) leadsByStatus[status] = count;
   }
-
   return {
     success: true,
     data: {
       total_leads: leadsResult.count ?? 0,
-      leads_by_status: statusCounts,
-      pending_tasks: tasks.length,
-      reminders_today: reminders.length,
+      leads_by_status: leadsByStatus,
+      pending_tasks: tasksResult.count ?? 0,
+      reminders_today: remindersResult.count ?? 0,
     },
   };
 }
@@ -1157,7 +1204,14 @@ Deno.serve(async (req: Request) => {
         .update({ last_used_at: new Date().toISOString() })
         .eq("id", actor.keyId));
     } catch (lastUsedError) {
-      console.error("[api] api key last_used_at update failed", lastUsedError);
+      const lastUsedErrorRecord = lastUsedError && typeof lastUsedError === "object"
+        ? lastUsedError as { code?: unknown }
+        : null;
+      console.error("[api] api key last_used_at update failed", {
+        method: req.method,
+        path,
+        code: typeof lastUsedErrorRecord?.code === "string" ? lastUsedErrorRecord.code : undefined,
+      });
     }
 
     if (isReadOnlyApiRole(actor.role) && req.method !== "GET") fail(403, "READ_ONLY_KEY", "This API key is read-only.");
@@ -1189,7 +1243,9 @@ Deno.serve(async (req: Request) => {
     }
 
     const body = ["POST", "PUT", "PATCH"].includes(req.method)
-      ? await parseJsonObjectBody(req)
+      ? await parseJsonObjectBody(req, {
+        allowEmpty: resource === "tasks" && subresource === "complete" && req.method === "PATCH",
+      })
       : null;
 
     let result: unknown;

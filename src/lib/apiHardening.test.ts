@@ -26,6 +26,7 @@ import {
   validateQuotationStatusValue,
   validateReminderEntityType,
   validateTaskStatusValue,
+  validateTaskPriorityValue,
 } from "../../supabase/functions/_shared/apiHardening.ts";
 
 describe("pickAllowedFields", () => {
@@ -85,24 +86,25 @@ describe("pickAllowedFields", () => {
     expect(QUOTATION_MUTABLE_FIELDS.has("lead_id")).toBe(false);
     expect(ACTIVITY_CREATE_FIELDS.has("user_name")).toBe(false);
     expect(ACTIVITY_CREATE_FIELDS.has("attachments")).toBe(false);
+    expect(ACTIVITY_CREATE_FIELDS.has("activity_timestamp")).toBe(false);
   });
 });
 
 describe("lead, task, reminder and quotation value guards", () => {
-  it.each([
-    "new", "contacted", "qualified", "in-progress", "quoted", "negotiation",
-    "follow_up", "site_visit_scheduled", "site_visit_done", "won", "on-hold",
-    "pending_lost", "lost",
-  ])("accepts active/lost lead status %s", (status) => {
+  it.each(["new", "in-progress", "quoted"])("accepts editable lead status %s", (status) => {
     expect(validateLeadStatusTransition(status)).toEqual({ ok: true, status });
   });
-
-  it.each(["deleted", " Deleted ", "in_progress", "", " ", "unknown-status", null, 123])(
-    "rejects invalid lead status %s",
+  it.each(["won", "pending_lost", "lost"])("requires the CRM workflow for %s", (status) => {
+    const result = validateLeadStatusTransition(status);
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect(result.error).toMatchObject({ status: 422, code: "USE_CRM_WORKFLOW" });
+  });
+  it.each(["deleted", "Deleted", "contacted", "qualified", "in_progress", "on-hold", "", " ", "unknown-status", null, 123])(
+    "rejects non-editable lead status %s",
     (status) => {
       const result = validateLeadStatusTransition(status);
       expect(result.ok).toBe(false);
-      if (result.ok === false) expect(result.error.code).toBe("INVALID_LEAD_STATUS");
+      if (result.ok === false) expect(result.error).toMatchObject({ status: 400, code: "INVALID_LEAD_STATUS" });
     },
   );
 
@@ -118,6 +120,20 @@ describe("lead, task, reminder and quotation value guards", () => {
     const result = validateTaskStatusValue(status);
     expect(result.ok).toBe(false);
     if (result.ok === false) expect(result.error.code).toBe("INVALID_TASK_STATUS");
+  });
+
+  it.each([
+    ["low", "Low"],
+    ["MEDIUM", "Medium"],
+    ["high", "High"],
+    ["urgent", "Urgent"],
+  ])("normalizes task priority %s to %s", (input, expected) => {
+    expect(validateTaskPriorityValue(input)).toEqual({ ok: true, priority: expected });
+  });
+  it.each(["", " ", "critical", "p1", null, 123])("rejects invalid task priority %s", (priority) => {
+    const result = validateTaskPriorityValue(priority);
+    expect(result.ok).toBe(false);
+    if (result.ok === false) expect(result.error).toMatchObject({ status: 400, code: "INVALID_TASK_PRIORITY" });
   });
 
   it.each(["lead", "customer", "professional", "quotation"])(
@@ -298,7 +314,8 @@ describe("toSafeApiError", () => {
 
   it.each([
     ["22P02", 400, "INVALID_INPUT"], ["22007", 400, "INVALID_INPUT"],
-    ["22008", 400, "INVALID_INPUT"], ["42501", 403, "FORBIDDEN"],
+    ["22008", 400, "INVALID_INPUT"], ["22003", 400, "INVALID_INPUT"],
+    ["42501", 403, "FORBIDDEN"],
     ["23503", 400, "INVALID_REFERENCE"], ["PGRST116", 404, "NOT_FOUND"],
   ])("maps database code %s safely", (code, status, safeCode) => {
     expect(toSafeApiError({ code, message: "raw SQL and table names must not leak" })).toMatchObject({ status, code: safeCode });
