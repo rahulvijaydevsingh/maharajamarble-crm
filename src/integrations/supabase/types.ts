@@ -3199,6 +3199,7 @@ export type Database = {
           reminder_time: string | null
           reschedule_count: number
           reschedule_reason: string | null
+          snooze_count: number
           snoozed_until: string | null
           status: string
           status_override: string | null
@@ -3264,6 +3265,7 @@ export type Database = {
           reminder_time?: string | null
           reschedule_count?: number
           reschedule_reason?: string | null
+          snooze_count?: number
           snoozed_until?: string | null
           status?: string
           status_override?: string | null
@@ -3328,6 +3330,7 @@ export type Database = {
           reminder_time?: string | null
           reschedule_count?: number
           reschedule_reason?: string | null
+          snooze_count?: number
           snoozed_until?: string | null
           status?: string
           status_override?: string | null
@@ -3936,6 +3939,14 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: boolean
       }
+      check_active_lead_phone_duplicate: {
+        Args: {
+          p_designation?: string
+          p_exclude_lead_id?: string
+          p_phone: string
+        }
+        Returns: Json
+      }
       claim_backup_table: {
         Args: { p_job_id: string; p_table_name: string }
         Returns: number
@@ -4019,17 +4030,17 @@ export type Database = {
       }
       snooze_task: {
         Args: {
-          p_due_date: string
-          p_due_time: string
-          p_hours_added: number
+          p_due_date?: string
+          p_due_time?: string
+          p_hours_added?: number
           p_lead_id?: string
           p_related_entity_id?: string
           p_related_entity_type?: string
           p_snoozed_until: string
           p_task_id: string
           p_task_title?: string
-          p_user_id: string
-          p_user_name: string
+          p_user_id?: string
+          p_user_name?: string
         }
         Returns: {
           actual_time_spent_minutes: number | null
@@ -4082,6 +4093,7 @@ export type Database = {
           reminder_time: string | null
           reschedule_count: number
           reschedule_reason: string | null
+          snooze_count: number
           snoozed_until: string | null
           status: string
           status_override: string | null
