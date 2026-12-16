@@ -1,4 +1,3 @@
-import * as XLSX from "xlsx";
 import { Professional } from "@/hooks/useProfessionals";
 import { format } from "date-fns";
 
@@ -45,11 +44,11 @@ function escapeHtml(value: unknown): string {
     .replace(/'/g, "&#039;");
 }
 
-export function exportProfessionals(
+export async function exportProfessionals(
   professionals: Professional[],
   config: ExportConfig,
   taskData?: { [professionalId: string]: { total: number; overdue: number; pending: number } }
-) {
+): Promise<{ fileName: string; rowCount: number; error?: string }> {
   const timestamp = format(new Date(), "yyyy-MM-dd_HH-mm-ss");
   const fileName = `professionals_export_${timestamp}`;
 
@@ -168,12 +167,11 @@ export function exportProfessionals(
   }
 
   try {
-    // Create workbook and worksheet
+    const XLSX = await import("xlsx");
     const worksheet = XLSX.utils.json_to_sheet(rows);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Professionals");
 
-    // Auto-size columns
     const colWidths = Object.keys(rows[0] || {}).map((key) => ({
       wch: Math.max(key.length, ...rows.map((r) => String(r[key] || "").length)),
     }));
@@ -186,8 +184,12 @@ export function exportProfessionals(
     }
 
     return { fileName, rowCount: professionals.length };
-  } catch (e) {
-    console.error("[export-excel/csv]", e);
-    return { fileName, rowCount: professionals.length, error: "Export failed." };
+  } catch (error) {
+    console.error("[export-excel/csv]", error);
+    return {
+      fileName,
+      rowCount: professionals.length,
+      error: "Could not load the export tool or complete the download. Please check your connection and try again.",
+    };
   }
 }

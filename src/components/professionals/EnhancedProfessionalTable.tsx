@@ -551,36 +551,40 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
     }
   };
 
-  const handleExport = (config: any) => {
-    // tasksByProfessional already has exactly this shape —
-    // remap upcoming→pending for the export util's expected key
-    const taskData: Record<string,
-      { total: number; overdue: number; pending: number }
-    > = {};
-    Object.entries(tasksByProfessional).forEach(([id, t]) => {
-      taskData[id] = {
-        total: t.total,
-        overdue: t.overdue,
-        pending: t.upcoming,
-      };
-    });
+  const handleExport = async (config: any) => {
+    try {
+      const taskData: Record<string, { total: number; overdue: number; pending: number }> = {};
+      Object.entries(tasksByProfessional).forEach(([id, t]) => {
+        taskData[id] = {
+          total: t.total,
+          overdue: t.overdue,
+          pending: t.upcoming,
+        };
+      });
 
-    const profsToExport =
-      config.scope === "selected"
-        ? filteredProfessionals.filter(p => selectedItems.includes(p.id))
-        : config.scope === "filtered"
-        ? filteredProfessionals
-        : professionals;
+      const profsToExport =
+        config.scope === "selected"
+          ? filteredProfessionals.filter(p => selectedItems.includes(p.id))
+          : config.scope === "filtered"
+          ? filteredProfessionals
+          : professionals;
 
-    const result = exportProfessionals(profsToExport, config, taskData);
-
-    if (result.error) {
-      toast({ title: "Export failed", description: result.error,
-              variant: "destructive" });
-    } else {
-      toast({ title: `Exported ${result.rowCount} professionals` });
+      const result = await exportProfessionals(profsToExport, config, taskData);
+      if (result.error) {
+        toast({ title: "Export failed", description: result.error, variant: "destructive" });
+      } else {
+        toast({ title: `Exported ${result.rowCount} professionals` });
+      }
+    } catch (error) {
+      console.error("Professional export failed:", error);
+      toast({
+        title: "Export unavailable",
+        description: "Could not load the export tool. Please check your connection and try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setExportDialogOpen(false);
     }
-    setExportDialogOpen(false);
   };
 
   const handleSelectAll = (checked: boolean) => {

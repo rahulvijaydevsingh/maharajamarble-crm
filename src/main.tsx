@@ -13,7 +13,10 @@ if (typeof crypto !== 'undefined' && typeof (crypto as any).randomUUID !== 'func
 
 import { createRoot } from 'react-dom/client'
 import App from './App.tsx'
+import { registerVitePreloadErrorGuard } from './lib/preloadErrorHandler'
 import './index.css'
+
+registerVitePreloadErrorGuard();
 
 // Prevent Lovable script from overriding our favicon
 const forceFavicon = () => {

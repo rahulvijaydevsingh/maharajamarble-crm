@@ -17,10 +17,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Download } from "lucide-react";
-import { useToast } from "@/hooks/use-toast";
+import { Download, Loader2 } from "lucide-react";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { ExportConfig } from "@/lib/exportProfessionals";
+import type { ExportConfig } from "@/lib/exportProfessionals";
 
 interface ExportProfessionalsDialogProps {
   open: boolean;
@@ -28,7 +27,7 @@ interface ExportProfessionalsDialogProps {
   totalProfessionals: number;
   filteredProfessionals: number;
   selectedProfessionals: number;
-  onExport: (config: ExportConfig) => void;
+  onExport: (config: ExportConfig) => void | Promise<void>;
 }
 
 export function ExportProfessionalsDialog({
@@ -47,17 +46,16 @@ export function ExportProfessionalsDialog({
     includeTimestamp: true
   });
 
-  const { toast } = useToast();
+  const [isExporting, setIsExporting] = useState(false);
 
-  const handleExport = () => {
-    onExport(exportConfig);
-
-    toast({
-      title: "Export Started",
-      description: "Your export is being processed and will be ready shortly.",
-    });
-
-    onOpenChange(false);
+  const handleExport = async () => {
+    setIsExporting(true);
+    try {
+      await onExport(exportConfig);
+      onOpenChange(false);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   const handleColumnToggle = (column: string) => {
@@ -256,9 +254,10 @@ export function ExportProfessionalsDialog({
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button onClick={handleExport}>
+          <Button onClick={handleExport} disabled={isExporting}>
+            {isExporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
             <Download className="mr-2 h-4 w-4" />
-            Export {
+            {isExporting ? "Exporting " : "Export "}{
               exportConfig.scope === 'selected' ? selectedProfessionals :
               exportConfig.scope === 'filtered' ? filteredProfessionals :
               totalProfessionals

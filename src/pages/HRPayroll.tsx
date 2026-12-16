@@ -15,7 +15,6 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCompanySettings } from "@/hooks/useCompanySettings";
 import { Wallet, Download, FileText, RefreshCw, ChevronDown, ChevronRight, Pencil, Plus, Minus, Lock, Loader2 } from "lucide-react";
-import * as XLSX from "xlsx";
 import { format } from "date-fns";
 
 interface SalaryRecord {
@@ -63,6 +62,7 @@ export default function HRPayroll() {
   const [records, setRecords] = useState<SalaryRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [expandedRow, setExpandedRow] = useState<string | null>(null);
   const [dayBreakdown, setDayBreakdown] = useState<AttendanceDay[]>([]);
   const [breakdownLoading, setBreakdownLoading] = useState(false);
@@ -248,24 +248,38 @@ export default function HRPayroll() {
     fetchRecords();
   };
 
-  const exportExcel = () => {
-    const data = records.map((r) => ({
-      Name: r.staff_name,
-      "Days Present": r.days_present,
-      "Days Leave": r.days_leave,
-      "Days LWP": r.days_lwp,
-      "Days Absent": r.days_absent,
-      "Base Salary": r.base_salary,
-      "OT Pay": r.overtime_pay,
-      Additions: r.bonuses,
-      Deductions: r.deductions,
-      "Net Salary": r.net_salary,
-      Status: r.status,
-    }));
-    const ws = XLSX.utils.json_to_sheet(data);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Payroll");
-    XLSX.writeFile(wb, `Payroll_${months[selectedMonth - 1]}_${selectedYear}.xlsx`);
+  const exportExcel = async () => {
+    setExporting(true);
+    try {
+      const XLSX = await import("xlsx");
+      const data = records.map((r) => ({
+        Name: r.staff_name,
+        "Days Present": r.days_present,
+        "Days Leave": r.days_leave,
+        "Days LWP": r.days_lwp,
+        "Days Absent": r.days_absent,
+        "Base Salary": r.base_salary,
+        "OT Pay": r.overtime_pay,
+        Additions: r.bonuses,
+        Deductions: r.deductions,
+        "Net Salary": r.net_salary,
+        Status: r.status,
+      }));
+      const ws = XLSX.utils.json_to_sheet(data);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Payroll");
+      XLSX.writeFile(wb, `Payroll_${months[selectedMonth - 1]}_${selectedYear}.xlsx`);
+      toast({ title: "Payroll export complete", description: `Exported ${data.length} payroll records.` });
+    } catch (error) {
+      console.error("Payroll export failed:", error);
+      toast({
+        title: "Export unavailable",
+        description: "Could not load the export tool. Please check your connection and try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setExporting(false);
+    }
   };
 
   const printPayslip = (record: SalaryRecord) => {
@@ -358,8 +372,9 @@ export default function HRPayroll() {
         {/* Action Buttons */}
         {records.length > 0 && (
           <div className="flex gap-2 flex-wrap">
-            <Button variant="outline" onClick={exportExcel}>
-              <Download className="h-4 w-4 mr-2" /> Export Excel
+            <Button variant="outline" onClick={exportExcel} disabled={exporting}>
+              {exporting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
+              {exporting ? "Loading export..." : "Export Excel"}
             </Button>
             <Button variant="outline" onClick={() => records.forEach(printPayslip)}>
               <FileText className="h-4 w-4 mr-2" /> Print All Payslips

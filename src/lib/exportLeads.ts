@@ -1,4 +1,3 @@
-import * as XLSX from "xlsx";
 import { Lead } from "@/hooks/useLeads";
 import { format } from "date-fns";
 
@@ -49,11 +48,11 @@ function escapeHtml(value: unknown): string {
     .replace(/'/g, "&#039;");
 }
 
-export function exportLeads(
+export async function exportLeads(
   leads: Lead[],
   config: ExportConfig,
   taskData?: { [leadId: string]: { total: number; overdue: number; pending: number } }
-): { fileName: string; rowCount: number; error?: string } {
+): Promise<{ fileName: string; rowCount: number; error?: string }> {
   const timestamp = format(new Date(), "yyyy-MM-dd_HH-mm-ss");
   const fileName = `leads_export_${timestamp}`;
 
@@ -149,17 +148,6 @@ export function exportLeads(
     });
   }
 
-  // Create workbook and worksheet
-  const worksheet = XLSX.utils.json_to_sheet(rows);
-  const workbook = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(workbook, worksheet, "Leads");
-
-  // Auto-size columns
-  const colWidths = Object.keys(rows[0] || {}).map((key) => ({
-    wch: Math.max(key.length, ...rows.map((r) => String(r[key] || "").length)),
-  }));
-  worksheet["!cols"] = colWidths;
-
   if (config.format === "pdf") {
     try {
       const printWindow = window.open("", "_blank");
@@ -226,17 +214,27 @@ export function exportLeads(
   }
 
   try {
+    const XLSX = await import("xlsx");
+    const worksheet = XLSX.utils.json_to_sheet(rows);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Leads");
+
+    const colWidths = Object.keys(rows[0] || {}).map((key) => ({
+      wch: Math.max(key.length, ...rows.map((r) => String(r[key] || "").length)),
+    }));
+    worksheet["!cols"] = colWidths;
+
     if (config.format === "csv") {
       XLSX.writeFile(workbook, `${fileName}.csv`, { bookType: "csv" });
     } else if (config.format === "excel") {
       XLSX.writeFile(workbook, `${fileName}.xlsx`, { bookType: "xlsx" });
     }
-  } catch (writeError) {
-    console.error("[exportLeads] write failed:", writeError);
+  } catch (exportError) {
+    console.error("[exportLeads] export failed:", exportError);
     return {
       fileName,
       rowCount: leads.length,
-      error: "File download failed. Check browser download permissions.",
+      error: "Could not load the export tool or complete the download. Please check your connection and try again.",
     };
   }
 

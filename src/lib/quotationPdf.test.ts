@@ -50,9 +50,9 @@ const quotationWith = (overrides: Record<string, unknown>): PdfInput => ({
 }) as PdfInput;
 
 describe("WhatsApp quotation PDF", () => {
-  it("prints the Mohali business identity and never the wrong city", () => {
+  it("prints the Mohali business identity and never the wrong city", async () => {
     drawn.length = 0;
-    createQuotationJsPdf(quotationWith({}));
+    await createQuotationJsPdf(quotationWith({}));
     const text = drawn.map((entry) => entry.text).join("\n");
     expect(text).toContain(QUOTATION_PDF_COMPANY.name);
     expect(text).toContain("Mohali");
@@ -60,12 +60,12 @@ describe("WhatsApp quotation PDF", () => {
     expect(text).not.toContain("Ludhiana");
   });
 
-  it("keeps every Terms clause and never draws below the footer reserve", () => {
+  it("keeps every Terms clause and never draws below the footer reserve", async () => {
     drawn.length = 0;
     const terms = Array.from({ length: 16 }, (_, index) =>
       (index + 1) + ". Clause " + (index + 1) + ": payment is due in full before dispatch; delivery timelines are indicative and subject to stock, transport and weather; breakage in transit is covered only if reported on the delivery challan at unloading; slabs are natural products and shade or veining variation is not a defect. [END" + (index + 1) + "]",
     ).join("\n");
-    const doc = createQuotationJsPdf(quotationWith({ notes: "Note line.\n".repeat(6), terms_and_conditions: terms }));
+    const doc = await createQuotationJsPdf(quotationWith({ notes: "Note line.\n".repeat(6), terms_and_conditions: terms }));
     const pageHeight = doc.internal.pageSize.getHeight();
     expect(doc.getNumberOfPages()).toBeGreaterThan(1);
     const joined = drawn.map((entry) => entry.text).join(" ");
@@ -79,9 +79,9 @@ describe("WhatsApp quotation PDF", () => {
     }
   });
 
-  it("draws a footer with the bank line and page numbers on every page", () => {
+  it("draws a footer with the bank line and page numbers on every page", async () => {
     drawn.length = 0;
-    const doc = createQuotationJsPdf(quotationWith({ notes: "Note line.\n".repeat(60) }));
+    const doc = await createQuotationJsPdf(quotationWith({ notes: "Note line.\n".repeat(60) }));
     const pages = doc.getNumberOfPages();
     expect(pages).toBeGreaterThan(1);
     const bankLines = drawn.filter((entry) => entry.text === QUOTATION_PDF_COMPANY.bank);
