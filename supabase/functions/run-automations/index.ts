@@ -291,6 +291,7 @@ async function executeAction(
   supabase: any,
   action: AutomationAction,
   newRow: Record<string, unknown>,
+  oldRow: Record<string, unknown> | null,
   entityType: string,
   entityId: string,
   ruleId: string
@@ -855,7 +856,7 @@ Deno.serve(async (req) => {
 
       for (const action of sortedActions) {
         console.log(`[Automation] Executing action: ${action.type}`);
-        const result = await executeAction(supabase, action, evaluationRecord, entityType, entity_id, rule.id);
+        const result = await executeAction(supabase, action, evaluationRecord, old_row || null, entityType, entity_id, rule.id);
 
         executionLog.push({
           timestamp: new Date().toISOString(),
