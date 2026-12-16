@@ -148,7 +148,7 @@ async function authenticateApiKey(
     keyId: keyRecord.id,
     userId: keyRecord.user_id,
     fullName,
-    role: roleData.role.trim(),
+    role: selectedRole,
   };
 }
 
@@ -540,7 +540,7 @@ async function handleLeads(
       suspended_at: new Date().toISOString(),
       suspension_reason: "Lead deleted — moved to Recycle Bin",
       updated_by: actor.fullName,
-    }).eq("lead_id", id).in("status", ["Pending", "In Progress", "Overdue"]));
+    }).eq("lead_id", id).in("status", ["Pending", "In Progress", "Overdue"]).eq("is_deleted", false).is("suspended_at", null));
     return { success: true, message: "Lead moved to Recycle Bin" };
   }
 
@@ -1131,7 +1131,7 @@ async function handleStats(supabase: ApiClient, actor: Actor): Promise<unknown> 
     .select("id", { count: "exact", head: true })
     .is("deleted_at", null).neq("status", "deleted").not("is_converted", "is", true);
   leadsQuery = staffScope(leadsQuery, actor);
-  const leadStatuses = ["new", "in-progress", "quoted", "pending_lost", "lost"];
+  const leadStatuses = ["new", "in-progress", "quoted", "on-hold", "pending_lost", "lost"];
   const statusQueries = leadStatuses.map(async (status) => {
     let query = supabase.from("leads")
       .select("id", { count: "exact", head: true })
