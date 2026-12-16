@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { verifyInternalSecret } from "../_shared/internalSecretAuth.ts";
 import { toAuditFlaggedBoolean } from "../_shared/siteVisitAudit.ts";
 import { resolveActiveProfilesByRoles } from "../_shared/staffRecipients.ts";
 
@@ -710,48 +711,23 @@ async function executeAction(
   }
 }
 
-function constantTimeEqual(a: string, b: string): boolean {
-  const encoder = new TextEncoder();
-  const aBytes = encoder.encode(a);
-  const bBytes = encoder.encode(b);
-
-  if (aBytes.length === 0 || aBytes.length !== bBytes.length) {
-    return false;
-  }
-
-  let difference = 0;
-  for (let i = 0; i < aBytes.length; i++) {
-    difference |= aBytes[i] ^ bBytes[i];
-  }
-  return difference === 0;
-}
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
   }
 
-  // Dual-mode internal-secret auth. Defaults to disabled so behavior is unchanged
-  // until AUTOMATION_REQUIRE_SECRET=true is set manually in the dashboard.
-  const REQUIRE_SECRET = Deno.env.get("AUTOMATION_REQUIRE_SECRET") === "true";
-  const EXPECTED_SECRET = Deno.env.get("AUTOMATION_INTERNAL_SECRET");
-  const providedSecret = req.headers.get("x-internal-secret");
-  const expectedSecret = EXPECTED_SECRET?.trim() ?? "";
-  const presentedSecret = providedSecret?.trim() ?? "";
-  const secretValid = constantTimeEqual(presentedSecret, expectedSecret);
+  const authCheck = await verifyInternalSecret({
+    requireEnvFlag: Deno.env.get("AUTOMATION_REQUIRE_SECRET"),
+    expectedSecret: Deno.env.get("AUTOMATION_INTERNAL_SECRET"),
+    providedSecret: req.headers.get("x-internal-secret"),
+  });
 
   console.log(
-    `[Automation] secret_provided=${!!providedSecret} secret_valid=${secretValid} require=${REQUIRE_SECRET}`
+    `[Automation] secret_provided=${authCheck.secretProvided} secret_valid=${authCheck.secretValid} require=${authCheck.requireSecret}`
   );
 
-  if (REQUIRE_SECRET && !expectedSecret) {
-    return new Response(JSON.stringify({ error: "Internal automation secret is not configured" }), {
-      status: 500,
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-    });
-  }
-
-  if (REQUIRE_SECRET && !secretValid) {
+  if (!authCheck.allowed) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), {
       status: 401,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
