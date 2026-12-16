@@ -227,6 +227,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   const [selectedLeads, setSelectedLeads] = useState<string[]>([]);
   const [columnManagerOpen, setColumnManagerOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
   
   // Sorting state
   const [sortField, setSortField] = useState<SortField>(null);
@@ -594,19 +595,20 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   };
 
   const handleExport = async (format: 'excel' | 'csv' | 'pdf') => {
-    const { exportLeads } = await import("@/lib/exportLeads");
-    const leadsToExport = selectedLeads.length > 0 
-      ? filteredLeads.filter(l => selectedLeads.includes(l.id))
-      : filteredLeads;
-    
+    setIsExporting(true);
     try {
+      const { exportLeads } = await import("@/lib/exportLeads");
+      const leadsToExport = selectedLeads.length > 0
+        ? filteredLeads.filter(l => selectedLeads.includes(l.id))
+        : filteredLeads;
+
       const taskData: { [leadId: string]: { total: number; overdue: number; pending: number } } = {};
       leadsToExport.forEach(lead => {
         const info = getLeadTasks(lead.id);
         taskData[lead.id] = { total: info.total, overdue: info.overdue, pending: info.upcoming };
       });
 
-      const result = exportLeads(leadsToExport, {
+      const result = await exportLeads(leadsToExport, {
         scope: selectedLeads.length > 0 ? 'selected' : 'filtered',
         format,
         columns: ['name', 'phone', 'email', 'status', 'assignedTo', 'source', 'address', 'priority', 'nextFollowUp', 'createdDate', 'materials', 'designation', 'firmName', 'notes'],
@@ -616,11 +618,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
       }, taskData);
 
       if (result.error) {
-        toast({
-          title: "Export failed",
-          description: result.error,
-          variant: "destructive",
-        });
+        toast({ title: "Export failed", description: result.error, variant: "destructive" });
       } else {
         toast({
           title: "Export complete",
@@ -629,7 +627,13 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
       }
     } catch (error) {
       console.error("Export error:", error);
-      toast({ title: "Export failed", variant: "destructive" });
+      toast({
+        title: "Export unavailable",
+        description: "Could not load the export tool. Please check your connection and try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsExporting(false);
     }
   };
 
@@ -1233,17 +1237,17 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm">
-                <Download className="mr-2 h-4 w-4" />
-                Export
+              <Button variant="outline" size="sm" disabled={isExporting}>
+                {isExporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
+                {isExporting ? "Loading export..." : "Export"}
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent>
               <DropdownMenuLabel>Export Format</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => handleExport('excel')}>Export as Excel</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => handleExport('csv')}>Export as CSV</DropdownMenuItem>
-              <DropdownMenuItem onClick={() => handleExport('pdf')}>Export as PDF</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => handleExport('excel')} disabled={isExporting}>Export as Excel</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => handleExport('csv')} disabled={isExporting}>Export as CSV</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => handleExport('pdf')} disabled={isExporting}>Export as PDF</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
 

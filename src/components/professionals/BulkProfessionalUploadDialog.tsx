@@ -1,5 +1,4 @@
 import React, { useRef, useState } from "react";
-import * as XLSX from "xlsx";
 import { AlertTriangle, CheckCircle, Download, FileSpreadsheet, Loader2, Upload, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -102,9 +101,51 @@ export function BulkProfessionalUploadDialog({ open, onOpenChange, onProfessiona
   };
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]; if (!file) return; if (file.size > 5 * 1024 * 1024) { toast({ title: "File too large", description: "Maximum file size is 5MB", variant: "destructive" }); return; }
-    const extension = file.name.split(".").pop()?.toLowerCase(); if (!extension || !["xlsx", "xls", "csv"].includes(extension)) { toast({ title: "Invalid file type", description: "Only .xlsx, .xls, and .csv files are allowed", variant: "destructive" }); return; }
-    try { const workbook = XLSX.read(await file.arrayBuffer()); const rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { header: 0, defval: "" }) as Record<string, unknown>[]; const fileHeaders = Object.keys(rows[0] || {}); if (!fileHeaders.length) throw new Error("The first row must contain column headers."); const detectedMapping = detectBulkProfessionalColumns(fileHeaders); setRawRows(rows); setHeaders(fileHeaders); setMapping(detectedMapping); if (professionalMappingScore(detectedMapping) >= 0.7) await validateRows(rows, detectedMapping); else setStep("mapping"); } catch (error) { console.error("Professional file parsing failed:", error); toast({ title: "Error parsing file", description: error instanceof Error ? error.message : undefined, variant: "destructive" }); setStep("upload"); }
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      toast({ title: "File too large", description: "Maximum file size is 5MB", variant: "destructive" });
+      return;
+    }
+    const extension = file.name.split(".").pop()?.toLowerCase();
+    if (!extension || !["xlsx", "xls", "csv"].includes(extension)) {
+      toast({ title: "Invalid file type", description: "Only .xlsx, .xls, and .csv files are allowed", variant: "destructive" });
+      return;
+    }
+
+    setIsValidating(true);
+    setStep("validate");
+    try {
+      const XLSX = await import("xlsx");
+      const workbook = XLSX.read(await file.arrayBuffer());
+      const rows = XLSX.utils.sheet_to_json(
+        workbook.Sheets[workbook.SheetNames[0]],
+        { header: 0, defval: "" },
+      ) as Record<string, unknown>[];
+      const fileHeaders = Object.keys(rows[0] || {});
+      if (!fileHeaders.length) throw new Error("The first row must contain column headers.");
+      const detectedMapping = detectBulkProfessionalColumns(fileHeaders);
+      setRawRows(rows);
+      setHeaders(fileHeaders);
+      setMapping(detectedMapping);
+      if (professionalMappingScore(detectedMapping) >= 0.7) {
+        await validateRows(rows, detectedMapping);
+      } else {
+        setStep("mapping");
+      }
+    } catch (error) {
+      console.error("Professional file parsing failed:", error);
+      toast({
+        title: "Error parsing file",
+        description: error instanceof Error
+          ? error.message
+          : "Could not load spreadsheet tools. Please check your connection and try again.",
+        variant: "destructive",
+      });
+      setStep("upload");
+    } finally {
+      setIsValidating(false);
+    }
   };
 
   const updateLeadDecision = (index: number, decision: LeadDecision, leadId?: string) => setParsedProfessionals((current) => current.map((professional, itemIndex) => itemIndex !== index || professional.leadMatch.kind !== "review" ? professional : { ...professional, leadDecision: decision, selectedLeadId: decision === "link-existing" ? leadId : undefined }));

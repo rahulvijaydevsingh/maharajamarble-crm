@@ -4,7 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/hooks/use-toast";
-import { Copy, ChevronDown, ChevronRight, BookOpen, Zap, Key, Download } from "lucide-react";
+import { Copy, ChevronDown, ChevronRight, BookOpen, Zap, Key, Download, Loader2 } from "lucide-react";
 import { generateApiDocx } from "@/lib/generateApiDocx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 
@@ -185,6 +185,26 @@ function EndpointCard({ ep }: { ep: Endpoint }) {
 
 export default function ApiDocs() {
   const { toast } = useToast();
+  const [isGeneratingDocx, setIsGeneratingDocx] = useState(false);
+
+  const handleDownloadDocx = async () => {
+    setIsGeneratingDocx(true);
+    try {
+      await generateApiDocx(BASE_URL, endpoints);
+      toast({ title: "API documentation downloaded" });
+    } catch (error) {
+      console.error("API DOCX download failed:", error);
+      toast({
+        title: "DOCX export unavailable",
+        description: error instanceof Error
+          ? error.message
+          : "Could not load the DOCX export tool. Please check your connection and try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsGeneratingDocx(false);
+    }
+  };
 
   const quickStart = `You are a CRM assistant for Maharaja Marble.
 API Base URL: ${BASE_URL}
@@ -206,8 +226,9 @@ Always confirm actions before destructive operations like delete.`;
             <p className="text-muted-foreground">
               Complete REST API reference for external AI tool integration
             </p>
-            <Button variant="outline" onClick={() => generateApiDocx(BASE_URL, endpoints)}>
-              <Download className="h-4 w-4 mr-2" /> Download DOCX
+            <Button variant="outline" onClick={handleDownloadDocx} disabled={isGeneratingDocx}>
+              {isGeneratingDocx ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Download className="h-4 w-4 mr-2" />}
+              {isGeneratingDocx ? "Loading DOCX..." : "Download DOCX"}
             </Button>
           </div>
         </div>

@@ -12,6 +12,7 @@ import { QuotationPDFTemplate } from "./QuotationPDFTemplate";
 import { QuotationWhatsAppButton } from "./QuotationWhatsAppButton";
 import { downloadQuotationPdf } from "@/lib/quotationPdf";
 import { supabase } from "@/integrations/supabase/client";
+import { useToast } from "@/hooks/use-toast";
 
 interface Props {
   open: boolean;
@@ -21,6 +22,7 @@ interface Props {
 
 export function QuotationViewDialog({ open, onOpenChange, quotation }: Props) {
   const templateRef = useRef<HTMLDivElement>(null);
+  const { toast } = useToast();
   const [isDownloading, setIsDownloading] = useState(false);
   const [attachments, setAttachments] = useState<QuotationAttachment[]>([]);
   const [urls, setUrls] = useState<Record<string, string>>({});
@@ -65,6 +67,15 @@ export function QuotationViewDialog({ open, onOpenChange, quotation }: Props) {
       await downloadQuotationPdf({
         element: templateRef.current,
         fileName: quotation.quotation_number + ".pdf",
+      });
+    } catch (error) {
+      console.error("Quotation PDF download failed:", error);
+      toast({
+        title: "PDF export unavailable",
+        description: error instanceof Error
+          ? error.message
+          : "Could not load the PDF export tool. Please check your connection and try again.",
+        variant: "destructive",
       });
     } finally {
       setIsDownloading(false);

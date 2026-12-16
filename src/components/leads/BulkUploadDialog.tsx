@@ -1,5 +1,4 @@
 import React, { useState, useRef, useCallback, useEffect } from "react";
-import * as XLSX from "xlsx";
 import { format, addDays } from "date-fns";
 import { Button } from "@/components/ui/button";
 import {
@@ -543,8 +542,11 @@ export function BulkUploadDialog({
     }
 
     setExcelFile(file);
+    setIsValidating(true);
+    setStep("validate");
 
     try {
+      const XLSX = await import("xlsx");
       const data = await file.arrayBuffer();
       const workbook = XLSX.read(data);
       const sheetName = workbook.SheetNames[0];
@@ -559,6 +561,7 @@ export function BulkUploadDialog({
       const headers = Object.keys(jsonData[0] ?? {});
       if (headers.length === 0) {
         toast({ title: "No columns found", description: "The first row must contain column headers.", variant: "destructive" });
+        setStep("upload");
         return;
       }
 
@@ -575,8 +578,16 @@ export function BulkUploadDialog({
       }
     } catch (error) {
       console.error("Error parsing Excel:", error);
-      toast({ title: "Error parsing file", variant: "destructive" });
+      toast({
+        title: "Error parsing file",
+        description: error instanceof Error
+          ? error.message
+          : "Could not load spreadsheet tools. Please check your connection and try again.",
+        variant: "destructive",
+      });
       setStep("upload");
+    } finally {
+      setIsValidating(false);
     }
   };
 

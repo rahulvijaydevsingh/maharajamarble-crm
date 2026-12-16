@@ -105,7 +105,6 @@ import { supabase } from "@/integrations/supabase/client";
 import { useSavedFilters, SavedFilter, FilterConfig } from "@/hooks/useSavedFilters";
 import { useTablePreferences } from "@/hooks/useTablePreferences";
 import { useToast } from "@/hooks/use-toast";
-import * as XLSX from "xlsx";
 import { usePermissions } from "@/hooks/usePermissions";
 import { ScrollableTableContainer } from "@/components/shared/ScrollableTableContainer";
 import { ColumnManagerDialog } from "@/components/shared/ColumnManagerDialog";
@@ -510,6 +509,7 @@ export function EnhancedTaskTable({
 
   const [searchTerm, setSearchTerm] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
   
   // Filter states
   const [selectedTypes, setSelectedTypes] = useState<string[]>([]);
@@ -1029,35 +1029,48 @@ export function EnhancedTaskTable({
     setRelatedToFilter(null);
   };
 
-  const exportToExcel = () => {
-    const tasksToExport = selectedTasks.length > 0 
-      ? filteredTasks.filter(t => selectedTasks.includes(t.id))
-      : filteredTasks;
+  const exportToExcel = async () => {
+    setIsExporting(true);
+    try {
+      const XLSX = await import("xlsx");
+      const tasksToExport = selectedTasks.length > 0
+        ? filteredTasks.filter(t => selectedTasks.includes(t.id))
+        : filteredTasks;
 
-    const exportData = tasksToExport.map(task => {
-      const relatedEntity = getRelatedEntityInfo(task);
-      return {
-        'Title': task.title,
-        'Type': task.type,
-        'Priority': task.priority,
-        'Assigned To': task.assigned_to,
-        'Related To': relatedEntity?.name || '-',
-        'Phone': relatedEntity?.phone || '-',
-        'Due Date': task.due_date,
-        'Due Time': task.due_time || '-',
-        'Status': task.computedStatus,
-        'Description': task.description || '',
-        'Created At': format(new Date(task.created_at), 'yyyy-MM-dd'),
-        'Created By': task.created_by,
-      };
-    });
+      const exportData = tasksToExport.map(task => {
+        const relatedEntity = getRelatedEntityInfo(task);
+        return {
+          'Title': task.title,
+          'Type': task.type,
+          'Priority': task.priority,
+          'Assigned To': task.assigned_to,
+          'Related To': relatedEntity?.name || '-',
+          'Phone': relatedEntity?.phone || '-',
+          'Due Date': task.due_date,
+          'Due Time': task.due_time || '-',
+          'Status': task.computedStatus,
+          'Description': task.description || '',
+          'Created At': format(new Date(task.created_at), 'yyyy-MM-dd'),
+          'Created By': task.created_by,
+        };
+      });
 
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(exportData);
-    XLSX.utils.book_append_sheet(wb, ws, "Tasks");
-    XLSX.writeFile(wb, `tasks_export_${format(new Date(), 'yyyy-MM-dd_HH-mm')}.xlsx`);
-    
-    toast({ title: "Export Complete", description: `Exported ${exportData.length} tasks` });
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(exportData);
+      XLSX.utils.book_append_sheet(wb, ws, "Tasks");
+      XLSX.writeFile(wb, `tasks_export_${format(new Date(), 'yyyy-MM-dd_HH-mm')}.xlsx`);
+
+      toast({ title: "Export Complete", description: `Exported ${exportData.length} tasks` });
+    } catch (error) {
+      console.error("Task export failed:", error);
+      toast({
+        title: "Export unavailable",
+        description: "Could not load the export tool. Please check your connection and try again.",
+        variant: "destructive",
+      });
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   const toggleColumnVisibility = (column: keyof ColumnVisibility) => {
@@ -1648,8 +1661,9 @@ export function EnhancedTaskTable({
                   <DropdownMenuSeparator />
                 </>
               )}
-              <DropdownMenuItem onClick={exportToExcel}>
-                <Download className="mr-2 h-4 w-4" /> Export Selected
+              <DropdownMenuItem onClick={exportToExcel} disabled={isExporting}>
+                {isExporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
+                {isExporting ? "Loading export..." : "Export Selected"}
               </DropdownMenuItem>
               {canDelete("tasks") && (
                 <>
@@ -1710,9 +1724,9 @@ export function EnhancedTaskTable({
             <Settings className="mr-1 h-4 w-4" /> Columns
           </Button>
           
-          <Button onClick={exportToExcel} variant="outline" size="sm">
-            <Download className="mr-1 h-4 w-4" />
-            Export
+          <Button onClick={exportToExcel} variant="outline" size="sm" disabled={isExporting}>
+            {isExporting ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Download className="mr-1 h-4 w-4" />}
+            {isExporting ? "Loading..." : "Export"}
           </Button>
         </div>
       </div>

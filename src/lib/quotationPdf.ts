@@ -1,5 +1,4 @@
-import html2canvas from "html2canvas";
-import { jsPDF } from "jspdf";
+import type { jsPDF } from "jspdf";
 
 export interface QuotationLineItemPdfInput {
   id?: string;
@@ -181,8 +180,17 @@ function addPagedText(
   return y;
 }
 
-export function createQuotationJsPdf(quotation: QuotationPdfInput): jsPDF {
-  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+export async function createQuotationJsPdf(quotation: QuotationPdfInput): Promise<jsPDF> {
+  let JsPdfConstructor: typeof import("jspdf").jsPDF;
+  try {
+    const pdfModule = await import("jspdf");
+    JsPdfConstructor = pdfModule.jsPDF;
+  } catch (error) {
+    console.error("[quotationPdf] jsPDF chunk load failed:", error);
+    throw new Error("Could not load the PDF export tool. Please check your connection and try again.");
+  }
+
+  const doc = new JsPdfConstructor({ orientation: "portrait", unit: "mm", format: "a4" });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const left = 13;
@@ -378,7 +386,7 @@ export function createQuotationJsPdf(quotation: QuotationPdfInput): jsPDF {
 export async function buildQuotationPdfBlob(
   quotation: QuotationPdfInput,
 ): Promise<BuiltQuotationPdfResult> {
-  const doc = createQuotationJsPdf(quotation);
+  const doc = await createQuotationJsPdf(quotation);
   const blob = new Blob([doc.output("arraybuffer")], { type: "application/pdf" });
   const fileName = sanitizeQuotationFileName(quotation.quotation_number);
   return { blob, fileName, byteSize: blob.size };
@@ -387,6 +395,20 @@ export async function buildQuotationPdfBlob(
 export const buildQuotationPdf = buildQuotationPdfBlob;
 
 async function downloadExistingTemplatePdf(options: DownloadQuotationPdfOptions): Promise<void> {
+  let html2canvas: typeof import("html2canvas").default;
+  let JsPdfConstructor: typeof import("jspdf").jsPDF;
+  try {
+    const [canvasModule, pdfModule] = await Promise.all([
+      import("html2canvas"),
+      import("jspdf"),
+    ]);
+    html2canvas = canvasModule.default;
+    JsPdfConstructor = pdfModule.jsPDF;
+  } catch (error) {
+    console.error("[quotationPdf] PDF chunk load failed:", error);
+    throw new Error("Could not load the PDF export tool. Please check your connection and try again.");
+  }
+
   const canvas = await html2canvas(options.element, {
     backgroundColor: "#ffffff",
     scale: Math.min(window.devicePixelRatio || 1, 2),
@@ -394,7 +416,7 @@ async function downloadExistingTemplatePdf(options: DownloadQuotationPdfOptions)
     logging: false,
   });
 
-  const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
+  const pdf = new JsPdfConstructor({ orientation: "portrait", unit: "mm", format: "a4" });
   const pageWidth = pdf.internal.pageSize.getWidth();
   const pageHeight = pdf.internal.pageSize.getHeight();
   const margin = 8;
@@ -418,12 +440,12 @@ async function downloadExistingTemplatePdf(options: DownloadQuotationPdfOptions)
 }
 
 export function downloadQuotationPdf(options: DownloadQuotationPdfOptions): Promise<void>;
-export function downloadQuotationPdf(quotation: QuotationPdfInput): string;
-export function downloadQuotationPdf(
+export function downloadQuotationPdf(quotation: QuotationPdfInput): Promise<string>;
+export async function downloadQuotationPdf(
   input: DownloadQuotationPdfOptions | QuotationPdfInput,
-): Promise<void> | string {
+): Promise<void | string> {
   if ("element" in input) return downloadExistingTemplatePdf(input);
-  const doc = createQuotationJsPdf(input);
+  const doc = await createQuotationJsPdf(input);
   const fileName = sanitizeQuotationFileName(input.quotation_number);
   doc.save(fileName);
   return fileName;
