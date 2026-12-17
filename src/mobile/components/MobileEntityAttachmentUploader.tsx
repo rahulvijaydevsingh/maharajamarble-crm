@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, FileUp, Loader2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/hooks/use-toast';
@@ -17,11 +17,24 @@ import {
   isSupportedMobileLeadAttachment,
 } from '@/mobile/lib/mobileAttachmentActions';
 import { resolveSafeStaffName } from '@/mobile/lib/staffAttribution';
+import { MobileLocationUpdateCard } from '@/mobile/components/MobileLocationUpdateCard';
+import {
+  captureCurrentSiteLocation,
+  fillBlankLeadSitePlusCode,
+  isSitePhotoImageFile,
+  overwriteLeadSitePlusCode,
+  type LeadLocationUpdateResult,
+  type MobileGpsCaptureResult,
+} from '@/mobile/lib/mobileLocationCapture';
 
 export interface MobileEntityAttachmentUploaderProps {
   entityType: MobileUploadEntityType;
   entityId: string;
   onUploaded: () => void;
+  currentSitePlusCode?: string | null;
+  canReviewLocationUpdate?: boolean;
+  staffFullName?: string | null;
+  onLocationUpdated?: () => void | Promise<void>;
 }
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -60,6 +73,10 @@ export function MobileEntityAttachmentUploader({
   entityType,
   entityId,
   onUploaded,
+  currentSitePlusCode = null,
+  canReviewLocationUpdate = false,
+  staffFullName,
+  onLocationUpdated,
 }: MobileEntityAttachmentUploaderProps) {
   const { profile } = useAuth();
   const { toast } = useToast();
@@ -67,11 +84,121 @@ export function MobileEntityAttachmentUploader({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [progressLabel, setProgressLabel] = useState('');
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [locationMessage, setLocationMessage] = useState<string | null>(null);
+  const [pendingLocation, setPendingLocation] = useState<{
+    plusCode: string; lat: number; lng: number; accuracyM: number; existingPlusCode: string;
+  } | null>(null);
+  const [savingLocation, setSavingLocation] = useState(false);
+  const locationRequestIdRef = useRef(0);
+  const mountedRef = useRef(false);
+  const overwriteInFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      locationRequestIdRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    locationRequestIdRef.current += 1;
+    setPendingLocation(null);
+    setLocationError(null);
+    setLocationMessage(null);
+  }, [entityId]);
 
   const resetInputs = useCallback(() => {
     if (cameraInputRef.current) cameraInputRef.current.value = '';
     if (fileInputRef.current) fileInputRef.current.value = '';
   }, []);
+
+  const captureLocationForSitePhoto = useCallback(async () => {
+    if (entityType !== 'lead') return;
+    const requestId = ++locationRequestIdRef.current;
+    setLocationError(null);
+    setLocationMessage(null);
+    let result: MobileGpsCaptureResult;
+    try {
+      result = await captureCurrentSiteLocation();
+    } catch {
+      if (mountedRef.current && locationRequestIdRef.current === requestId) {
+        setLocationError('Could not detect GPS location. Check that Location is turned on and retry.');
+      }
+      return;
+    }
+    if (!mountedRef.current || locationRequestIdRef.current !== requestId) return;
+    if (!result.ok) {
+      setLocationError(result.message);
+      return;
+    }
+
+    const existing = currentSitePlusCode?.trim() ?? '';
+    if (existing) {
+      setPendingLocation({ ...result, existingPlusCode: existing });
+      return;
+    }
+
+    let update: LeadLocationUpdateResult;
+    try {
+      update = await fillBlankLeadSitePlusCode(
+        entityId,
+        result.plusCode,
+        staffFullName ?? profile?.full_name,
+      );
+    } catch (error) {
+      if (mountedRef.current && locationRequestIdRef.current === requestId) {
+        setLocationError(error instanceof Error ? error.message : 'Could not save site location.');
+      }
+      return;
+    }
+    if (!mountedRef.current || locationRequestIdRef.current !== requestId) return;
+    if (update.status === 'updated') {
+      setLocationMessage(`Site location added · ${update.plusCode}`);
+      try {
+        await onLocationUpdated?.();
+      } catch {
+        setLocationError('Site location was saved, but the profile could not refresh. Refresh the profile to see it.');
+      }
+    } else if (update.status === 'already_filled') {
+      setPendingLocation({ ...result, existingPlusCode: update.existingPlusCode });
+      try {
+        await onLocationUpdated?.();
+      } catch {
+        setLocationError('The existing site location was found, but the profile could not refresh.');
+      }
+    } else {
+      setLocationError(update.message);
+    }
+  }, [currentSitePlusCode, entityId, entityType, onLocationUpdated, profile?.full_name, staffFullName]);
+
+  const confirmLocationOverwrite = useCallback(async () => {
+    const pending = pendingLocation;
+    if (!pending || !canReviewLocationUpdate || overwriteInFlightRef.current) return;
+    overwriteInFlightRef.current = true;
+    setSavingLocation(true);
+    setLocationError(null);
+    try {
+      const update = await overwriteLeadSitePlusCode(
+        entityId,
+        pending.plusCode,
+        staffFullName ?? profile?.full_name,
+      );
+      if (update.status !== 'updated') {
+        setLocationError(update.message);
+        return;
+      }
+      setPendingLocation(null);
+      setLocationMessage(`Site location updated · ${update.plusCode}`);
+      await onLocationUpdated?.();
+    } catch (error) {
+      setLocationError(error instanceof Error ? error.message : 'Could not update site location.');
+    } finally {
+      overwriteInFlightRef.current = false;
+      setSavingLocation(false);
+    }
+  }, [canReviewLocationUpdate, entityId, onLocationUpdated, pendingLocation, profile?.full_name, staffFullName]);
 
   const handleFiles = useCallback(
     async (filesLike: FileList | null) => {
@@ -192,6 +319,15 @@ export function MobileEntityAttachmentUploader({
           uploadedBy,
         });
         if (result.uploaded > 0) onUploaded();
+        // Only successfully uploaded Lead images trigger GPS. PDF-only uploads,
+        // Customers, and Professionals never capture or update a site location.
+        if (
+          entityType === 'lead' &&
+          result.uploaded > 0 &&
+          validFiles.some((file) => isSitePhotoImageFile(file))
+        ) {
+          void captureLocationForSitePhoto();
+        }
 
         const summary = buildMobileAttachmentBatchToast({
           uploaded: result.uploaded,
@@ -217,7 +353,7 @@ export function MobileEntityAttachmentUploader({
         setUploading(false);
       }
     },
-    [entityId, entityType, onUploaded, profile?.full_name, resetInputs, toast, uploading],
+    [captureLocationForSitePhoto, entityId, entityType, onUploaded, profile?.full_name, resetInputs, toast, uploading],
   );
 
   const helperText =
@@ -278,6 +414,35 @@ export function MobileEntityAttachmentUploader({
         </button>
       </div>
       <p className="text-xs text-[#47464C]">{uploading ? progressLabel : helperText}</p>
+      {locationError ? (
+        <div role="alert" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50/10 p-3 text-xs text-amber-900">
+          <p>{locationError}</p>
+          <button
+            type="button"
+            onClick={() => void captureLocationForSitePhoto()}
+            className="min-h-[44px] rounded-md border border-amber-700 px-3 font-semibold"
+          >
+            Retry Location
+          </button>
+        </div>
+      ) : null}
+      {locationMessage ? (
+        <p className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+          {locationMessage}
+        </p>
+      ) : null}
+      {pendingLocation ? (
+        <MobileLocationUpdateCard
+          existingPlusCode={pendingLocation.existingPlusCode}
+          capturedPlusCode={pendingLocation.plusCode}
+          accuracyM={pendingLocation.accuracyM}
+          canReviewUpdate={canReviewLocationUpdate}
+          saving={savingLocation}
+          error={locationError}
+          onConfirmUpdate={confirmLocationOverwrite}
+          onDismiss={() => { setPendingLocation(null); setLocationError(null); }}
+        />
+      ) : null}
     </section>
   );
 }

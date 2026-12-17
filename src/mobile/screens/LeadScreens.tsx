@@ -73,6 +73,7 @@ import {
 
 import { normalizePhone10 } from '@/lib/phone';
 import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
+import { MobileLocationUpdateCard } from '@/mobile/components/MobileLocationUpdateCard';
 import {
   isProfessionalDesignation,
   mapDesignationToProfessionalType,
@@ -84,8 +85,19 @@ import {
   preservedLeadProfessionalIds,
   staleLeadProfessionalIds,
 } from '@/mobile/lib/professionalLinks';
-import { coordinatesToPlusCode } from '@/lib/plusCode';
 import { extractExifThenCompress } from '@/mobile/lib/photoPipeline';
+import {
+  captureCurrentSiteLocation,
+  fillBlankLeadSitePlusCode,
+  findCanonicalSourceOption,
+  isMobileLocationReviewRole,
+  isSamePlusCode,
+  isSitePhotoImageFile,
+  normalizeSourceToken,
+  overwriteLeadSitePlusCode,
+  resolveAutoFieldVisitSource,
+  type MobileGpsCaptureResult,
+} from '@/mobile/lib/mobileLocationCapture';
 import {
   findDuplicateLead as findDuplicateLeadCandidate,
   shouldBlockOnDuplicate,
@@ -487,7 +499,7 @@ export const MobileLeadForm: React.FC<{
   /** Records the intent to call — shared with the mobile shell. */
   onBeginCall?: (target: CallIntentTarget) => void;
 }> = ({ mode, leadId, onCancel, onNavigate, onOpenQuickAddMode, onBeginCall }) => {
-  const { leads, loading: leadsLoading, addLead, updateLead } = useLeads();
+  const { leads, loading: leadsLoading, addLead, updateLead, refetch: refetchLeads } = useLeads();
   const { professionals } = useProfessionals();
   const { addTask } = useTasks();
   const { addReminder } = useReminders();
@@ -496,7 +508,7 @@ export const MobileLeadForm: React.FC<{
   const { options: staffOptions } = useActiveStaffOptions();
   const { staffMembers } = useActiveStaff();
   const { hasPermission } = usePermissions();
-  const { user, profile } = useAuth();
+  const { user, profile, role } = useAuth();
   const { logActivity } = useLogActivity();
   const { isOnline, enqueue } = useWeakSignalOutbox();
   const { toast } = useToast();
@@ -510,6 +522,7 @@ export const MobileLeadForm: React.FC<{
   const canCreateLead = hasPermission('leads.create');
   const canEditLead = hasPermission('leads.edit');
   const canWriteThisLead = mode === 'create' ? canCreateLead : canEditLead;
+  const canReviewLocationUpdate = isMobileLocationReviewRole(role);
 
   /* ----------------------------- option lists ---------------------------- */
 
@@ -604,6 +617,14 @@ export const MobileLeadForm: React.FC<{
   const [siteLng, setSiteLng] = useState<number | null>(null);
   const [isLocating, setIsLocating] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
+  const [gpsState, setGpsState] = useState<'idle' | 'locating' | 'captured' | 'error'>('idle');
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [gpsAccuracyM, setGpsAccuracyM] = useState(0);
+  const [pendingLocationReview, setPendingLocationReview] = useState<{
+    plusCode: string; lat: number; lng: number; accuracyM: number;
+  } | null>(null);
+  const [savingLocationReview, setSavingLocationReview] = useState(false);
+  const [locationReviewError, setLocationReviewError] = useState<string | null>(null);
 
   const [materialInterests, setMaterialInterests] = useState<string[]>([]);
   const [constructionStage, setConstructionStage] = useState('');
@@ -646,6 +667,19 @@ export const MobileLeadForm: React.FC<{
   const [savedPostLead, setSavedPostLead] = useState<Lead | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const savingRef = useRef(false);
+  const mountedRef = useRef(false);
+  const gpsRequestIdRef = useRef(0);
+  const gpsPendingRef = useRef(false);
+  const inFlightGpsRef = useRef<{ requestId: number; promise: Promise<MobileGpsCaptureResult> } | null>(null);
+  const locationReviewSavingRef = useRef(false);
+  const sourceManuallyChangedRef = useRef(false);
+  const gpsLocationCapturedRef = useRef(false);
+  const plusCodeValueRef = useRef('');
+  const savedNewLeadRef = useRef(false);
+  const setPlusCodeValue = (value: string) => {
+    plusCodeValueRef.current = value;
+    setPlusCodeValue(value);
+  };
 
   /** Object URLs created for the staged previews — every one is revoked again. */
   const objectUrlsRef = useRef<string[]>([]);
@@ -792,7 +826,18 @@ export const MobileLeadForm: React.FC<{
     setProfessionalSearchQuery('');
     setProfessionalDropdownOpen(false);
     setSiteLocation('');
-    setPlusCode('');
+    setPlusCodeValue('');
+    setPendingLocationReview(null);
+    setGpsState('idle');
+    setGpsError(null);
+    setGpsAccuracyM(0);
+    setLocationReviewError(null);
+    sourceManuallyChangedRef.current = false;
+    gpsLocationCapturedRef.current = false;
+    savedNewLeadRef.current = false;
+    gpsRequestIdRef.current += 1;
+    gpsPendingRef.current = false;
+    inFlightGpsRef.current = null;
     setSiteLat(null);
     setSiteLng(null);
     setMaterialInterests([]);
@@ -832,7 +877,11 @@ export const MobileLeadForm: React.FC<{
   // Revoke every preview URL when the screen goes away — the prototype leaked
   // them, this one does not.
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      gpsRequestIdRef.current += 1;
+      gpsPendingRef.current = false;
       objectUrlsRef.current.forEach((url) => {
         try {
           URL.revokeObjectURL(url);
@@ -843,6 +892,21 @@ export const MobileLeadForm: React.FC<{
       objectUrlsRef.current = [];
     };
   }, []);
+
+  useEffect(() => {
+    gpsRequestIdRef.current += 1;
+    gpsPendingRef.current = false;
+    inFlightGpsRef.current = null;
+    setPendingLocationReview(null);
+    setGpsState('idle');
+    setGpsError(null);
+    setLocationReviewError(null);
+    if (mode === 'create') {
+      sourceManuallyChangedRef.current = false;
+      gpsLocationCapturedRef.current = false;
+      savedNewLeadRef.current = false;
+    }
+  }, [mode, leadId]);
 
   // Hydrate the form once the edited lead has arrived.
   useEffect(() => {
@@ -863,7 +927,7 @@ export const MobileLeadForm: React.FC<{
     setProfessionalId(null);
     setProfessionalSearchQuery('');
     setSiteLocation(editingLead.site_location || editingLead.address || '');
-    setPlusCode(editingLead.site_plus_code ?? '');
+    setPlusCodeValue(editingLead.site_plus_code ?? '');
     setSiteLat(null);
     setSiteLng(null);
     setMaterialInterests(
@@ -968,7 +1032,24 @@ export const MobileLeadForm: React.FC<{
     setConstructionStage((prev) =>
       stageOptions.some((o) => o.value === prev) ? prev : defaultStage,
     );
-    setLeadSource((prev) => (sourceOptions.some((o) => o.value === prev) ? prev : defaultSource));
+    setLeadSource((prev) => {
+      if (!sourceManuallyChangedRef.current && gpsLocationCapturedRef.current) {
+        const resolved = resolveAutoFieldVisitSource({
+          mode,
+          isFormSavedOrClosed: savingRef.current || savedNewLeadRef.current || Boolean(savedPostLead),
+          sourceManuallyChanged: false,
+          currentSource: prev,
+          defaultSource,
+          sourceOptions,
+        });
+        if (resolved) return resolved;
+      }
+      const canonicalFieldVisit = findCanonicalSourceOption(sourceOptions, 'field_visit') ?? 'field_visit';
+      if (!sourceManuallyChangedRef.current && normalizeSourceToken(prev) === 'field_visit') {
+        return canonicalFieldVisit;
+      }
+      return sourceOptions.some((o) => o.value === prev) ? prev : defaultSource;
+    });
 
     if (!materialDefaultsAppliedRef.current && hasMaterialOptions) {
       materialDefaultsAppliedRef.current = true;
@@ -1162,39 +1243,110 @@ export const MobileLeadForm: React.FC<{
     setErrors((prev) => ({ ...prev, materialInterests: '' }));
   };
 
-  const handleUseCurrentLocation = () => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      toast({
-        title: 'Location unavailable',
-        description: 'This device does not expose a GPS location.',
-        variant: 'destructive',
-      });
-      return;
-    }
+  const applyFieldVisitSourceForLocation = () => {
+    if (mode !== 'create' || savingRef.current || savedNewLeadRef.current || savedPostLead || sourceManuallyChangedRef.current) return;
+    gpsLocationCapturedRef.current = true;
+    const nextSource = resolveAutoFieldVisitSource({
+      mode,
+      isFormSavedOrClosed: false,
+      sourceManuallyChanged: sourceManuallyChangedRef.current,
+      currentSource: leadSource,
+      defaultSource,
+      sourceOptions,
+    });
+    if (nextSource) setLeadSource(nextSource);
+  };
+
+  const captureGpsForCurrentLead = (requestId: number): Promise<MobileGpsCaptureResult> => {
+    setGpsState('locating');
+    setGpsError(null);
+    setLocationReviewError(null);
     setIsLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const { latitude, longitude } = position.coords;
-        try {
-          setPlusCode(coordinatesToPlusCode(latitude, longitude));
-          setSiteLat(latitude);
-          setSiteLng(longitude);
-          setErrors((prev) => ({ ...prev, siteLocation: '' }));
-        } catch {
-          /* the coordinates were out of range — keep the manual address */
-        }
-        setIsLocating(false);
-      },
-      () => {
-        setIsLocating(false);
-        toast({
-          title: 'Location unavailable',
-          description: 'Could not read the GPS position. Enter the address manually.',
-          variant: 'destructive',
+    gpsPendingRef.current = true;
+    const promise = captureCurrentSiteLocation();
+    inFlightGpsRef.current = { requestId, promise };
+
+    void promise.then((result) => {
+      if (gpsRequestIdRef.current !== requestId) return;
+      gpsPendingRef.current = false;
+      setIsLocating(false);
+      if (!mountedRef.current || savedNewLeadRef.current) return;
+      if (!result.ok) {
+        setGpsState('error');
+        setGpsError(result.message);
+        return;
+      }
+
+      setGpsState('captured');
+      setGpsError(null);
+      setGpsAccuracyM(result.accuracyM);
+      setErrors((previous) => ({ ...previous, siteLocation: '' }));
+      if (plusCodeValueRef.current.trim()) {
+        setPendingLocationReview({
+          plusCode: result.plusCode,
+          lat: result.lat,
+          lng: result.lng,
+          accuracyM: result.accuracyM,
         });
-      },
-      { enableHighAccuracy: true, timeout: 15000 },
-    );
+        // A matching GPS fix verifies the saved value without requiring an overwrite.
+        if (isSamePlusCode(plusCodeValueRef.current, result.plusCode)) {
+          applyFieldVisitSourceForLocation();
+        }
+        return;
+      }
+
+      setPlusCodeValue(result.plusCode);
+      setSiteLat(result.lat);
+      setSiteLng(result.lng);
+      applyFieldVisitSourceForLocation();
+    }).catch(() => {
+      if (gpsRequestIdRef.current !== requestId || !mountedRef.current) return;
+      gpsPendingRef.current = false;
+      setIsLocating(false);
+      setGpsState('error');
+      setGpsError('Could not detect GPS location. Check that Location is turned on and retry.');
+    });
+
+    return promise;
+  };
+
+  const handleUseCurrentLocation = () => {
+    const requestId = ++gpsRequestIdRef.current;
+    inFlightGpsRef.current = null;
+    gpsPendingRef.current = false;
+    void captureGpsForCurrentLead(requestId);
+  };
+
+  const handleConfirmLocationReview = async () => {
+    const pending = pendingLocationReview;
+    if (!pending || !canReviewLocationUpdate || locationReviewSavingRef.current) return;
+    locationReviewSavingRef.current = true;
+    setSavingLocationReview(true);
+    setLocationReviewError(null);
+    try {
+      if (mode === 'edit' && leadId) {
+        const result = await overwriteLeadSitePlusCode(leadId, pending.plusCode, profile?.full_name);
+        if (result.status !== 'updated') {
+          setLocationReviewError(result.message);
+          return;
+        }
+        setPlusCodeValue(result.plusCode);
+        await refetchLeads();
+      } else {
+        setPlusCodeValue(pending.plusCode);
+        applyFieldVisitSourceForLocation();
+      }
+      setSiteLat(pending.lat);
+      setSiteLng(pending.lng);
+      setPendingLocationReview(null);
+      setGpsState('captured');
+      toast({ title: 'Site location updated', description: pending.plusCode });
+    } catch (error) {
+      setLocationReviewError(error instanceof Error ? error.message : 'Could not update site location.');
+    } finally {
+      locationReviewSavingRef.current = false;
+      setSavingLocationReview(false);
+    }
   };
 
   /**
@@ -1209,6 +1361,18 @@ export const MobileLeadForm: React.FC<{
     event.target.value = '';
     if (!rawFile) return;
 
+    // A new file invalidates older location callbacks. PDFs are staged normally
+    // and never initiate GPS capture or source switching.
+    const requestId = ++gpsRequestIdRef.current;
+    inFlightGpsRef.current = null;
+    gpsPendingRef.current = false;
+    if (isSitePhotoImageFile(rawFile)) {
+      void captureGpsForCurrentLead(requestId);
+    } else {
+      setGpsState('idle');
+      setGpsError(null);
+    }
+
     setPhotoBusy(true);
     try {
       // `extractExifThenCompress` guarantees the order: the EXIF GPS block is
@@ -1220,12 +1384,11 @@ export const MobileLeadForm: React.FC<{
       objectUrlsRef.current.push(previewUrl);
 
       const exifPlusCode = exifGps?.plusCode;
-      if (exifGps) {
-        if (!plusCode) {
-          setPlusCode(exifPlusCode ?? '');
-          setSiteLat(exifGps.latitude);
-          setSiteLng(exifGps.longitude);
-        }
+      if (exifGps && !plusCodeValueRef.current.trim()) {
+        setPlusCodeValue(exifPlusCode ?? '');
+        setSiteLat(exifGps.latitude);
+        setSiteLng(exifGps.longitude);
+        applyFieldVisitSourceForLocation();
       }
 
       const attachment: LeadAttachment = {
@@ -1890,6 +2053,27 @@ export const MobileLeadForm: React.FC<{
       if (!savedLead) throw new Error('The lead could not be saved.');
 
       if (mode === 'create') {
+        savedNewLeadRef.current = true;
+        // Online create only: one already-running GPS request may fill the new
+        // lead when the submitted form had no site location. Never change source here.
+        if (!formInput.plus_code?.trim() && inFlightGpsRef.current) {
+          const pendingGpsPromise = inFlightGpsRef.current.promise;
+          const createdLeadId = savedLead.id;
+          void pendingGpsPromise.then(async (result) => {
+            if (!result.ok) return;
+            const update = await fillBlankLeadSitePlusCode(
+              createdLeadId,
+              result.plusCode,
+              profile?.full_name,
+            );
+            if (update.status === 'updated') await refetchLeads();
+          }).catch((error) => {
+            console.warn('[mobile lead] late GPS location save failed.', error);
+          });
+        }
+      }
+
+      if (mode === 'create') {
         // Desktop parity: the lead is saved first, then the professionals, the
         // referral, the follow-up task, the reminder and the notification.
         // A failing step never loses the lead — it is reported and can be
@@ -2003,6 +2187,9 @@ export const MobileLeadForm: React.FC<{
   };
 
   const handleCancel = () => {
+    gpsRequestIdRef.current += 1;
+    gpsPendingRef.current = false;
+    inFlightGpsRef.current = null;
     resetFormState();
     onCancel();
   };
@@ -2477,11 +2664,37 @@ export const MobileLeadForm: React.FC<{
                 id="lead-pluscode"
                 type="text"
                 value={plusCode}
-                onChange={(e) => setPlusCode(e.target.value)}
+                onChange={(e) => setPlusCodeValue(e.target.value)}
                 placeholder="e.g., 7JRQWR7M+4C"
                 className="w-full min-h-[48px] px-3.5 rounded-[12px] border border-[#E2E8F0] bg-white text-base font-utility text-[#191C1D]"
               />
             </div>
+
+            {gpsError ? (
+              <div role="alert" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50/10 p-3 text-xs text-amber-900">
+                <p>{gpsError}</p>
+                <button type="button" onClick={handleUseCurrentLocation} className="min-h-[44px] rounded-md border border-amber-700 px-3 font-semibold">
+                  Retry Location
+                </button>
+              </div>
+            ) : null}
+            {gpsState === 'captured' && !pendingLocationReview ? (
+              <p className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                Location captured · {plusCode}{gpsAccuracyM > 0 ? ` (±${gpsAccuracyM}m)` : ''}
+              </p>
+            ) : null}
+            {pendingLocationReview ? (
+              <MobileLocationUpdateCard
+                existingPlusCode={plusCode}
+                capturedPlusCode={pendingLocationReview.plusCode}
+                accuracyM={pendingLocationReview.accuracyM}
+                canReviewUpdate={canReviewLocationUpdate}
+                saving={savingLocationReview}
+                error={locationReviewError}
+                onConfirmUpdate={handleConfirmLocationReview}
+                onDismiss={() => { setPendingLocationReview(null); setLocationReviewError(null); }}
+              />
+            ) : null}
 
             {(siteLocation || plusCode) && (
               <a
@@ -2659,7 +2872,11 @@ export const MobileLeadForm: React.FC<{
             <select
               id="lead-source"
               value={leadSource}
-              onChange={(e) => setLeadSource(e.target.value)}
+              onChange={(e) => {
+                sourceManuallyChangedRef.current = true;
+                gpsLocationCapturedRef.current = false;
+                setLeadSource(e.target.value);
+              }}
               className="w-full min-h-[48px] px-3 rounded-[12px] border border-[#E2E8F0] bg-white text-base text-[#191C1D]"
             >
               {sourceOptions.length === 0 && <option value="">Loading…</option>}

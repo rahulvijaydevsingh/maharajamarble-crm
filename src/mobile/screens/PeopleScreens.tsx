@@ -81,6 +81,7 @@ import { usePermissions } from '@/hooks/usePermissions';
 import { SecureAttachmentUploader } from '@/components/customers/SecureAttachmentUploader';
 import { EntityProfileTaskCard } from '@/mobile/components/EntityProfileTaskCard';
 import { MobileEntityAttachmentUploader } from '@/mobile/components/MobileEntityAttachmentUploader';
+import { isMobileLocationReviewRole } from '@/mobile/lib/mobileLocationCapture';
 import { MobileAttachmentPreviewModal } from '@/mobile/components/MobileAttachmentPreviewModal';
 import { MobileAddActivitySheet } from '@/mobile/components/MobileAddActivitySheet';
 import { MobileLogVisitSheet } from '@/mobile/components/MobileLogVisitSheet';
@@ -642,7 +643,7 @@ export const EntityProfilePage: React.FC<{
   onBeginCall,
   onOpenQuickTask,
 }) => {
-  const { leads, loading: leadsLoading } = useLeads();
+  const { leads, loading: leadsLoading, refetch: refetchLeads } = useLeads();
   const { customers, loading: customersLoading } = useCustomers();
   const { professionals, loading: professionalsLoading } = useProfessionals();
   const { tasks } = useTasks();
@@ -656,7 +657,8 @@ export const EntityProfilePage: React.FC<{
   });
 
   const { hasPermission } = usePermissions();
-  const { isAdmin: checkIsAdmin } = useAuth();
+  const { isAdmin: checkIsAdmin, role, profile } = useAuth();
+  const canReviewLocationUpdate = isMobileLocationReviewRole(role);
   const { isOnline, enqueue } = useWeakSignalOutbox();
   const { toast } = useToast();
   /**
@@ -926,6 +928,22 @@ export const EntityProfilePage: React.FC<{
     if (row) return toMobileLead(row);
     return directLead;
   }, [entityType, entityId, leads, directLead]);
+
+  const refreshLeadLocation = useCallback(async () => {
+    if (entityType !== 'lead') return;
+    await refetchLeads();
+    const { data, error } = await supabase
+      .from('leads')
+      .select('*')
+      .eq('id', entityId)
+      .is('deleted_at', null)
+      .maybeSingle();
+    if (error) {
+      console.error('[mobile lead profile] failed to refresh site location', error);
+      return;
+    }
+    setDirectLead(data ? toMobileLead(data) : null);
+  }, [entityId, entityType, refetchLeads]);
 
   const customer = useMemo(() => {
     if (entityType !== 'customer') return null;
@@ -2363,8 +2381,15 @@ export const EntityProfilePage: React.FC<{
                     <FolderOpen className="w-4 h-4 text-[#47464C]" />
                   </div>
                   {entityType === 'lead' && Boolean(lead) && hasPermission('leads.edit') ? (
-                    <MobileEntityAttachmentUploader entityType="lead" entityId={entityId}
-                      onUploaded={() => { void refetchEntityFiles(); }} />
+                    <MobileEntityAttachmentUploader
+                      entityType="lead"
+                      entityId={entityId}
+                      currentSitePlusCode={lead?.plus_code ?? null}
+                      canReviewLocationUpdate={canReviewLocationUpdate}
+                      staffFullName={profile?.full_name ?? null}
+                      onLocationUpdated={refreshLeadLocation}
+                      onUploaded={() => { void refetchEntityFiles(); }}
+                    />
                   ) : null}
                   {/* A field agent may attach a file to a professional without
                       editing the professional master record, which is the same
