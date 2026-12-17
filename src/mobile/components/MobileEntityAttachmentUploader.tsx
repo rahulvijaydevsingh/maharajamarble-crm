@@ -312,20 +312,36 @@ export function MobileEntityAttachmentUploader({
         }
 
         setProgressLabel(`Uploading ${describeFileCount(validFiles.length)}…`);
-        const result = await uploadMobileEntityAttachmentFiles({
-          entityType,
-          entityId,
-          files: validFiles,
-          uploadedBy,
-        });
+        // Separate the Lead photo batch so a successfully uploaded PDF cannot
+        // accidentally trigger GPS when every selected image failed to upload.
+        const sitePhotoFiles = entityType === 'lead'
+          ? validFiles.filter((file) => isSitePhotoImageFile(file))
+          : [];
+        const otherFiles = validFiles.filter((file) => !sitePhotoFiles.includes(file));
+        const photoResult = sitePhotoFiles.length > 0
+          ? await uploadMobileEntityAttachmentFiles({
+              entityType,
+              entityId,
+              files: sitePhotoFiles,
+              uploadedBy,
+            })
+          : { uploaded: 0, failed: 0 };
+        const otherResult = otherFiles.length > 0
+          ? await uploadMobileEntityAttachmentFiles({
+              entityType,
+              entityId,
+              files: otherFiles,
+              uploadedBy,
+            })
+          : { uploaded: 0, failed: 0 };
+        const result = {
+          uploaded: photoResult.uploaded + otherResult.uploaded,
+          failed: photoResult.failed + otherResult.failed,
+        };
         if (result.uploaded > 0) onUploaded();
-        // Only successfully uploaded Lead images trigger GPS. PDF-only uploads,
+        // Only a successfully uploaded Lead image triggers GPS. PDF-only uploads,
         // Customers, and Professionals never capture or update a site location.
-        if (
-          entityType === 'lead' &&
-          result.uploaded > 0 &&
-          validFiles.some((file) => isSitePhotoImageFile(file))
-        ) {
+        if (entityType === 'lead' && photoResult.uploaded > 0) {
           void captureLocationForSitePhoto();
         }
 

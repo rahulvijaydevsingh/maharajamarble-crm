@@ -2,10 +2,10 @@ import { useState, useEffect, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import {
+  executeTodoStarMutation,
   getTodoStarUpdatePayload,
-  rollbackTodoStarState,
   shouldApplyIncomingTodoItem,
-  shouldStartTodoStarMutation,
+  type TodoStarRow,
   type TodoTimestampRow,
 } from "@/hooks/todoItemReconciliation";
 
@@ -210,52 +210,38 @@ export function useTodoItems(listId?: string, refreshToken?: number) {
   };
 
   const toggleStar = async (id: string, targetStarred?: boolean) => {
-    if (!shouldStartTodoStarMutation(id, starInFlightRef.current)) return;
-    const current = itemsRef.current.find((item) => item.id === id);
-    if (!current) return;
-    const previousStarred = current.is_starred;
-    const nextStarred = typeof targetStarred === "boolean" ? targetStarred : !previousStarred;
-    if (nextStarred === previousStarred) return;
-
-    starInFlightRef.current.add(id);
-    commitItems((currentItems) =>
-      currentItems.map((item) => item.id === id ? { ...item, is_starred: nextStarred } : item),
-    );
-
-    try {
-      const { data, error } = await supabase
-        .from("todo_items")
-        .update(getTodoStarUpdatePayload(nextStarred))
-        .eq("id", id)
-        .select()
-        .single();
-      if (error) throw error;
-      if (!data) throw new Error("The item was not updated. Refresh and try again.");
-
-      const confirmed = data as TodoItem;
-      const confirmedAt = timestampValue(confirmed.updated_at);
-      lastConfirmedAtRef.current.set(
-        id,
-        Number.isFinite(confirmedAt) ? confirmedAt : Date.now(),
-      );
-      commitItems((currentItems) =>
-        currentItems.map((item) => item.id === id ? { ...item, ...confirmed } : item).sort(todoSort),
-      );
-      return confirmed;
-    } catch (error: unknown) {
-      commitItems((currentItems) =>
-        rollbackTodoStarState(currentItems, id, previousStarred),
-      );
-      const message = error instanceof Error ? error.message : "Unknown error";
-      toast({
-        title: "Error updating star",
-        description: message,
-        variant: "destructive",
-      });
-      throw error;
-    } finally {
-      starInFlightRef.current.delete(id);
-    }
+    return executeTodoStarMutation<TodoItem & TodoStarRow>({
+      id,
+      targetStarred,
+      items: itemsRef.current,
+      inFlight: starInFlightRef.current,
+      commitItems,
+      persist: async (nextStarred) => {
+        const { data, error } = await supabase
+          .from("todo_items")
+          .update(getTodoStarUpdatePayload(nextStarred))
+          .eq("id", id)
+          .select()
+          .single();
+        if (error) throw error;
+        return (data as TodoItem | null) ?? null;
+      },
+      recordConfirmed: (confirmedId, updatedAt) => {
+        const confirmedAt = timestampValue(updatedAt);
+        lastConfirmedAtRef.current.set(
+          confirmedId,
+          Number.isFinite(confirmedAt) ? confirmedAt : Date.now(),
+        );
+      },
+      onError: (error) => {
+        const message = error instanceof Error ? error.message : "Unknown error";
+        toast({
+          title: "Error updating star",
+          description: message,
+          variant: "destructive",
+        });
+      },
+    });
   };
 
   const markAsConverted = async (id: string, taskId: string) => {

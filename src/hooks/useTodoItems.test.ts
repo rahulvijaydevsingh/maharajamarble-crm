@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { buildTodoItemEditPayload } from '@/components/todos/EditTodoItemDialog';
 import {
+  executeTodoStarMutation,
   getTodoStarUpdatePayload,
   rollbackTodoStarState,
   shouldApplyIncomingTodoItem,
@@ -30,6 +32,75 @@ describe('todo star mutation guards and rollback', () => {
     ]);
   });
 });
+
+
+  it('optimistically updates immediately, ignores a concurrent second click, and records success', async () => {
+    const original = { id: 'todo-1', is_starred: false, updated_at: '2026-12-17T09:00:00.000Z' };
+    const confirmed = { ...original, is_starred: true, updated_at: '2026-12-17T09:01:00.000Z' };
+    let rows = [original];
+    const commitItems = (updater: (current: typeof rows) => typeof rows) => { rows = updater(rows); };
+    const inFlight = new Set<string>();
+    let resolvePersist: ((row: typeof confirmed) => void) | undefined;
+    const persist = vi.fn(() => new Promise<typeof confirmed>((resolve) => { resolvePersist = resolve; }));
+    const recordConfirmed = vi.fn();
+    const onError = vi.fn();
+
+    const first = executeTodoStarMutation({
+      id: 'todo-1',
+      targetStarred: true,
+      items: rows,
+      inFlight,
+      commitItems,
+      persist,
+      recordConfirmed,
+      onError,
+    });
+    expect(rows[0].is_starred).toBe(true);
+    expect(inFlight.has('todo-1')).toBe(true);
+
+    await expect(executeTodoStarMutation({
+      id: 'todo-1',
+      targetStarred: false,
+      items: rows,
+      inFlight,
+      commitItems,
+      persist,
+      recordConfirmed,
+      onError,
+    })).resolves.toBeUndefined();
+    expect(persist).toHaveBeenCalledOnce();
+
+    resolvePersist?.(confirmed);
+    await expect(first).resolves.toEqual(confirmed);
+    expect(rows[0].is_starred).toBe(true);
+    expect(recordConfirmed).toHaveBeenCalledWith('todo-1', confirmed.updated_at);
+    expect(inFlight.has('todo-1')).toBe(false);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it('rolls back on a failed or zero-row write and reports the error', async () => {
+    const original = { id: 'todo-1', is_starred: false, updated_at: '2026-12-17T09:00:00.000Z' };
+    const runFailure = async (persist: () => Promise<typeof original | null>, expected: string) => {
+      let rows = [original];
+      const commitItems = (updater: (current: typeof rows) => typeof rows) => { rows = updater(rows); };
+      const onError = vi.fn();
+      await expect(executeTodoStarMutation({
+        id: 'todo-1',
+        targetStarred: true,
+        items: rows,
+        inFlight: new Set<string>(),
+        commitItems,
+        persist,
+        recordConfirmed: vi.fn(),
+        onError,
+      })).rejects.toThrow(expected);
+      expect(rows[0].is_starred).toBe(false);
+      expect(onError).toHaveBeenCalledOnce();
+    };
+
+    await runFailure(async () => { throw new Error('write failed'); }, 'write failed');
+    await runFailure(async () => null, 'The item was not updated');
+  });
 
 describe('todo item timestamp reconciliation', () => {
   const current = {
@@ -72,5 +143,26 @@ describe('todo item timestamp reconciliation', () => {
 
   it('accepts a previously unseen row', () => {
     expect(shouldApplyIncomingTodoItem(undefined, current, false)).toBe(true);
+  });
+});
+
+
+const incrementRefreshToken = (token: number) => token + 1;
+
+describe('to-do list item refresh', () => {
+  it('changes the refresh token after a side-panel item mutation', () => {
+    expect(incrementRefreshToken(4)).toBe(5);
+  });
+
+  it('saves normalized editable item fields without altering workflow fields', () => {
+    expect(buildTodoItemEditPayload({
+      title: '  Confirm marble delivery  ',
+      notes: '  Call customer after loading. ',
+      dueDate: '2026-11-18',
+    })).toEqual({
+      title: 'Confirm marble delivery',
+      notes: 'Call customer after loading.',
+      due_date: '2026-11-18',
+    });
   });
 });

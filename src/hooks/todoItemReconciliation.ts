@@ -46,3 +46,71 @@ export function rollbackTodoStarState<T extends { id: string; is_starred: boolea
     item.id === id ? { ...item, is_starred: previousStarred } : item,
   );
 }
+
+
+export interface TodoStarRow extends TodoTimestampRow {
+  is_starred: boolean;
+}
+
+/**
+ * Executes one optimistic star mutation with a per-item in-flight gate,
+ * explicit persistence callback, timestamp confirmation, and targeted rollback.
+ */
+export async function executeTodoStarMutation<T extends TodoStarRow>(params: {
+  id: string;
+  targetStarred?: boolean;
+  items: readonly T[];
+  inFlight: Set<string>;
+  commitItems: (updater: (current: T[]) => T[]) => void;
+  persist: (nextStarred: boolean) => Promise<T | null>;
+  recordConfirmed: (id: string, updatedAt: string | null) => void;
+  onError: (error: unknown) => void;
+}): Promise<T | undefined> {
+  const {
+    id,
+    targetStarred,
+    items,
+    inFlight,
+    commitItems,
+    persist,
+    recordConfirmed,
+    onError,
+  } = params;
+
+  if (!shouldStartTodoStarMutation(id, inFlight)) return undefined;
+  const current = items.find((item) => item.id === id);
+  if (!current) return undefined;
+
+  const previousStarred = current.is_starred;
+  const nextStarred = typeof targetStarred === 'boolean'
+    ? targetStarred
+    : !previousStarred;
+  if (nextStarred === previousStarred) return undefined;
+
+  inFlight.add(id);
+  commitItems((currentItems) =>
+    currentItems.map((item) => item.id === id
+      ? { ...item, is_starred: nextStarred }
+      : item),
+  );
+
+  try {
+    const confirmed = await persist(nextStarred);
+    if (!confirmed) {
+      throw new Error('The item was not updated. Refresh and try again.');
+    }
+    recordConfirmed(id, confirmed.updated_at);
+    commitItems((currentItems) =>
+      currentItems.map((item) => item.id === id ? { ...item, ...confirmed } : item),
+    );
+    return confirmed;
+  } catch (error) {
+    commitItems((currentItems) =>
+      rollbackTodoStarState(currentItems, id, previousStarred),
+    );
+    onError(error);
+    throw error;
+  } finally {
+    inFlight.delete(id);
+  }
+}
