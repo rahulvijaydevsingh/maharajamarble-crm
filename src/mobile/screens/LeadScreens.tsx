@@ -678,7 +678,7 @@ export const MobileLeadForm: React.FC<{
   const savedNewLeadRef = useRef(false);
   const setPlusCodeValue = (value: string) => {
     plusCodeValueRef.current = value;
-    setPlusCodeValue(value);
+    setPlusCode(value);
   };
 
   /** Object URLs created for the staged previews — every one is revoked again. */
@@ -1246,15 +1246,18 @@ export const MobileLeadForm: React.FC<{
   const applyFieldVisitSourceForLocation = () => {
     if (mode !== 'create' || savingRef.current || savedNewLeadRef.current || savedPostLead || sourceManuallyChangedRef.current) return;
     gpsLocationCapturedRef.current = true;
-    const nextSource = resolveAutoFieldVisitSource({
-      mode,
-      isFormSavedOrClosed: false,
-      sourceManuallyChanged: sourceManuallyChangedRef.current,
-      currentSource: leadSource,
-      defaultSource,
-      sourceOptions,
-    });
-    if (nextSource) setLeadSource(nextSource);
+    // Functional update: a late GPS fix must read the source the user actually
+    // has right now, never the stale closure captured when the capture began.
+    setLeadSource((prev) =>
+      resolveAutoFieldVisitSource({
+        mode,
+        isFormSavedOrClosed: false,
+        sourceManuallyChanged: sourceManuallyChangedRef.current,
+        currentSource: prev,
+        defaultSource,
+        sourceOptions,
+      }) ?? prev,
+    );
   };
 
   const captureGpsForCurrentLead = (requestId: number): Promise<MobileGpsCaptureResult> => {
@@ -1269,9 +1272,12 @@ export const MobileLeadForm: React.FC<{
     void promise.then((result) => {
       if (gpsRequestIdRef.current !== requestId) return;
       gpsPendingRef.current = false;
+      if (inFlightGpsRef.current?.requestId === requestId) inFlightGpsRef.current = null;
       setIsLocating(false);
       if (!mountedRef.current || savedNewLeadRef.current) return;
-      if (!result.ok) {
+      // `ok === false` (not truthiness): with strictNullChecks off, a
+      // truthiness check does not narrow this union to its failure member.
+      if (result.ok === false) {
         setGpsState('error');
         setGpsError(result.message);
         return;
@@ -1302,6 +1308,7 @@ export const MobileLeadForm: React.FC<{
     }).catch(() => {
       if (gpsRequestIdRef.current !== requestId || !mountedRef.current) return;
       gpsPendingRef.current = false;
+      if (inFlightGpsRef.current?.requestId === requestId) inFlightGpsRef.current = null;
       setIsLocating(false);
       setGpsState('error');
       setGpsError('Could not detect GPS location. Check that Location is turned on and retry.');
@@ -1383,13 +1390,11 @@ export const MobileLeadForm: React.FC<{
       const previewUrl = URL.createObjectURL(compressed);
       objectUrlsRef.current.push(previewUrl);
 
+      // EXIF GPS stays metadata-only on Mobile: the form's Plus Code comes
+      // solely from the live captureGpsForCurrentLead() request started above,
+      // so a photo's EXIF block can never pre-fill the field and then collide
+      // with the live fix arriving a moment later as a bogus review card.
       const exifPlusCode = exifGps?.plusCode;
-      if (exifGps && !plusCodeValueRef.current.trim()) {
-        setPlusCodeValue(exifPlusCode ?? '');
-        setSiteLat(exifGps.latitude);
-        setSiteLng(exifGps.longitude);
-        applyFieldVisitSourceForLocation();
-      }
 
       const attachment: LeadAttachment = {
         id: `latt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -2056,7 +2061,7 @@ export const MobileLeadForm: React.FC<{
         savedNewLeadRef.current = true;
         // Online create only: one already-running GPS request may fill the new
         // lead when the submitted form had no site location. Never change source here.
-        if (!formInput.plus_code?.trim() && inFlightGpsRef.current) {
+        if (!formInput.plus_code?.trim() && gpsPendingRef.current && inFlightGpsRef.current) {
           const pendingGpsPromise = inFlightGpsRef.current.promise;
           const createdLeadId = savedLead.id;
           void pendingGpsPromise.then(async (result) => {
@@ -2678,7 +2683,7 @@ export const MobileLeadForm: React.FC<{
                 </button>
               </div>
             ) : null}
-            {gpsState === 'captured' && !pendingLocationReview ? (
+            {gpsState === 'captured' && !pendingLocationReview && Boolean(plusCode.trim()) ? (
               <p className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
                 Location captured · {plusCode}{gpsAccuracyM > 0 ? ` (±${gpsAccuracyM}m)` : ''}
               </p>
