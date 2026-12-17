@@ -86,16 +86,20 @@ export function TodoItemRow({
         </Badge>
       )}
 
-      <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+      <div className="flex items-center gap-1">
         <Button
+          type="button"
           variant="ghost"
           size="sm"
-          className={cn("h-7 w-7 p-0", item.is_starred && "text-yellow-500")}
+          aria-label={item.is_starred ? "Unstar item" : "Star item"}
+          aria-pressed={Boolean(item.is_starred)}
+          className={cn("h-7 w-7 p-0 opacity-100", item.is_starred && "text-yellow-500")}
           onClick={onToggleStar}
         >
           <Star className={cn("h-3.5 w-3.5", item.is_starred && "fill-current")} />
         </Button>
 
+        <div className="flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
         {!isConverted && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -119,6 +123,7 @@ export function TodoItemRow({
             </DropdownMenuContent>
           </DropdownMenu>
         )}
+        </div>
       </div>
     </div>
   );
