@@ -53,8 +53,22 @@ export interface DesktopTaskPartition<T extends PartitionableTask> {
 }
 
 /** A missing joined row is an orphan only when the task is Lead-owned. */
-export function isOrphanLeadTask(task: PartitionableTask): boolean {
+export function isOrphanLeadTask(task: PartitionableTask, now: Date = new Date()): boolean {
+  if (isTerminalTaskStatus(calculateTaskStatus(task, now))) return false;
   return isLeadOwnedTask(task) && task.lead_id != null && task.lead == null;
+}
+
+/** Open Lead-owned revisit tasks on lost leads stay in Active Tasks. */
+export function isLostLeadRevisitTask(
+  task: PartitionableTask,
+  now: Date = new Date(),
+): boolean {
+  return !task.is_deleted &&
+    isLeadOwnedTask(task) &&
+    isRevisitTaskType(task.type) &&
+    !isSuspendedTask(task) &&
+    !isTerminalTaskStatus(calculateTaskStatus(task, now)) &&
+    String(task.lead?.status ?? "").trim().toLowerCase() === "lost";
 }
 
 /** A suspended task is frozen: it is never an open revisit. */

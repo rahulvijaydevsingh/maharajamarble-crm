@@ -116,6 +116,7 @@ import {
   filterTasksByScope,
   getTaskUrgency,
   isTaskActiveAndNotOrphan,
+  isLostLeadRevisitTask,
   isTaskCancelledForBin,
   sortTasksByUrgency,
   taskTypeLabel,
@@ -705,6 +706,11 @@ const TaskCard: React.FC<{
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 flex-wrap">
           <StatusBadge tone={badgeTone} label={badgeLabel} />
+          {isLostLeadRevisitTask({ ...task, type: task.task_type, due_date: task.due_at?.slice(0, 10) }) && (
+            <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 font-utility text-[11px] font-semibold text-amber-800 whitespace-nowrap">
+              Lost Lead Revisit
+            </span>
+          )}
           {task.is_recurring && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EEF2F6] text-[#1A1A2E] font-utility text-[11px] font-semibold whitespace-nowrap">
               <Repeat className="w-3 h-3 shrink-0" />
