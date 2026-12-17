@@ -42,6 +42,14 @@ function todoSort(a: TodoItem, b: TodoItem): number {
   return Number(a.is_completed) - Number(b.is_completed) || a.sort_order - b.sort_order;
 }
 
+/**
+ * Every subscription gets a unique channel topic: opening TodoListSheet on top
+ * of a TodoListCard/Row for the SAME listId used to reuse one topic, which
+ * crashes with "cannot add postgres_changes callbacks for RealtimeChannel
+ * after subscribe()" and let closing the sheet tear down the card's channel.
+ */
+let todoItemsChannelSeq = 0;
+
 function timestampValue(value: string | null | undefined): number {
   if (!value) return Number.NEGATIVE_INFINITY;
   const parsed = Date.parse(value);
@@ -271,8 +279,9 @@ export function useTodoItems(listId?: string, refreshToken?: number) {
 
   useEffect(() => {
     if (!listId) return undefined;
+    const channelName = `todo-items-${listId}-${++todoItemsChannelSeq}`;
     const channel = supabase
-      .channel(`todo-items-${listId}`)
+      .channel(channelName)
       .on(
         "postgres_changes",
         {
@@ -284,14 +293,10 @@ export function useTodoItems(listId?: string, refreshToken?: number) {
         (payload) => {
           if (payload.eventType === "DELETE") {
             const deleted = payload.old as Partial<TodoItem>;
+            // Postgres DELETE payloads carry no updated_at, so timestamp
+            // guards cannot validate them. An in-flight optimistic star is
+            // the only reason to keep a row the server says was deleted.
             if (!deleted.id || starInFlightRef.current.has(deleted.id)) return;
-            const current = itemsRef.current.find((item) => item.id === deleted.id);
-            const confirmedAt = lastConfirmedAtRef.current.get(deleted.id);
-            const deletedAt = timestampValue(deleted.updated_at);
-            // DELETE payloads may omit updated_at. With a newer confirmation we
-            // cannot prove an unknown/older payload is current, so preserve the row.
-            if (confirmedAt !== undefined && (!deleted.updated_at || deletedAt < confirmedAt)) return;
-            if (deleted.updated_at && current && deletedAt < timestampValue(current.updated_at)) return;
             commitItems((currentItems) => currentItems.filter((item) => item.id !== deleted.id));
             return;
           }

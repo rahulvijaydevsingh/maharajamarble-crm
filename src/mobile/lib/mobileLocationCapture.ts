@@ -169,6 +169,7 @@ export async function fillBlankLeadSitePlusCode(
     .from('leads')
     .update({ site_plus_code: cleanedCode, updated_by: actor })
     .eq('id', leadId)
+    .is('deleted_at', null)
     .or('site_plus_code.is.null,site_plus_code.eq.')
     .select('id, site_plus_code');
 
@@ -180,10 +181,12 @@ export async function fillBlankLeadSitePlusCode(
   }
 
   // Zero updated rows: distinguish a concurrent fill from RLS denial or a missing lead.
+  // The soft-delete filter keeps a deleted lead in the denied_or_missing bucket.
   const { data: current, error: probeError } = await supabase
     .from('leads')
     .select('id, site_plus_code')
     .eq('id', leadId)
+    .is('deleted_at', null)
     .maybeSingle();
 
   if (!probeError && current?.site_plus_code?.trim()) {
@@ -196,12 +199,16 @@ export async function fillBlankLeadSitePlusCode(
   };
 }
 
-/** Explicit overwrite; UI callers must gate this to Admin/Manager roles. */
+/** Explicit overwrite; UI callers must gate this to Admin/Manager roles.
+ *
+ * Never reports `already_filled` (that outcome belongs to the blank-fill
+ * helper), so callers can rely on `message` after excluding `updated`.
+ */
 export async function overwriteLeadSitePlusCode(
   leadId: string,
   plusCode: string,
   signedInFullName: string | null | undefined,
-): Promise<LeadLocationUpdateResult> {
+): Promise<Exclude<LeadLocationUpdateResult, { status: 'already_filled' }>> {
   const cleanedCode = plusCode.trim();
   if (!leadId || !cleanedCode) {
     return { status: 'error', message: 'Missing lead ID or Plus Code.' };
@@ -219,6 +226,7 @@ export async function overwriteLeadSitePlusCode(
     .from('leads')
     .update({ site_plus_code: cleanedCode, updated_by: actor })
     .eq('id', leadId)
+    .is('deleted_at', null)
     .select('id, site_plus_code');
 
   if (error) {

@@ -84,7 +84,12 @@ export function MobileEntityAttachmentUploader({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [progressLabel, setProgressLabel] = useState('');
-  const [locationError, setLocationError] = useState<string | null>(null);
+  // Two distinct failure surfaces: gpsError is a device/DB failure on the
+  // capture path and owns the amber Retry Location banner; locationReviewError
+  // is a failure of the explicit overwrite action and must never resurrect
+  // that banner (it surfaces inside the review card only).
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const [locationReviewError, setLocationReviewError] = useState<string | null>(null);
   const [locationMessage, setLocationMessage] = useState<string | null>(null);
   const [pendingLocation, setPendingLocation] = useState<{
     plusCode: string; lat: number; lng: number; accuracyM: number; existingPlusCode: string;
@@ -105,7 +110,8 @@ export function MobileEntityAttachmentUploader({
   useEffect(() => {
     locationRequestIdRef.current += 1;
     setPendingLocation(null);
-    setLocationError(null);
+    setGpsError(null);
+    setLocationReviewError(null);
     setLocationMessage(null);
   }, [entityId]);
 
@@ -117,20 +123,23 @@ export function MobileEntityAttachmentUploader({
   const captureLocationForSitePhoto = useCallback(async () => {
     if (entityType !== 'lead') return;
     const requestId = ++locationRequestIdRef.current;
-    setLocationError(null);
+    setGpsError(null);
+    setLocationReviewError(null);
     setLocationMessage(null);
     let result: MobileGpsCaptureResult;
     try {
       result = await captureCurrentSiteLocation();
     } catch {
       if (mountedRef.current && locationRequestIdRef.current === requestId) {
-        setLocationError('Could not detect GPS location. Check that Location is turned on and retry.');
+        setGpsError('Could not detect GPS location. Check that Location is turned on and retry.');
       }
       return;
     }
     if (!mountedRef.current || locationRequestIdRef.current !== requestId) return;
-    if (!result.ok) {
-      setLocationError(result.message);
+    // `ok === false` (not truthiness): with strictNullChecks off, a truthiness
+    // check does not narrow this discriminated union to its failure member.
+    if (result.ok === false) {
+      setGpsError(result.message);
       return;
     }
 
@@ -149,7 +158,7 @@ export function MobileEntityAttachmentUploader({
       );
     } catch (error) {
       if (mountedRef.current && locationRequestIdRef.current === requestId) {
-        setLocationError(error instanceof Error ? error.message : 'Could not save site location.');
+        setGpsError(error instanceof Error ? error.message : 'Could not save site location.');
       }
       return;
     }
@@ -159,17 +168,17 @@ export function MobileEntityAttachmentUploader({
       try {
         await onLocationUpdated?.();
       } catch {
-        setLocationError('Site location was saved, but the profile could not refresh. Refresh the profile to see it.');
+        setGpsError('Site location was saved, but the profile could not refresh. Refresh the profile to see it.');
       }
     } else if (update.status === 'already_filled') {
       setPendingLocation({ ...result, existingPlusCode: update.existingPlusCode });
       try {
         await onLocationUpdated?.();
       } catch {
-        setLocationError('The existing site location was found, but the profile could not refresh.');
+        setGpsError('The existing site location was found, but the profile could not refresh.');
       }
     } else {
-      setLocationError(update.message);
+      setGpsError(update.message);
     }
   }, [currentSitePlusCode, entityId, entityType, onLocationUpdated, profile?.full_name, staffFullName]);
 
@@ -178,7 +187,7 @@ export function MobileEntityAttachmentUploader({
     if (!pending || !canReviewLocationUpdate || overwriteInFlightRef.current) return;
     overwriteInFlightRef.current = true;
     setSavingLocation(true);
-    setLocationError(null);
+    setLocationReviewError(null);
     try {
       const update = await overwriteLeadSitePlusCode(
         entityId,
@@ -186,14 +195,14 @@ export function MobileEntityAttachmentUploader({
         staffFullName ?? profile?.full_name,
       );
       if (update.status !== 'updated') {
-        setLocationError(update.message);
+        setLocationReviewError(update.message);
         return;
       }
       setPendingLocation(null);
       setLocationMessage(`Site location updated · ${update.plusCode}`);
       await onLocationUpdated?.();
     } catch (error) {
-      setLocationError(error instanceof Error ? error.message : 'Could not update site location.');
+      setLocationReviewError(error instanceof Error ? error.message : 'Could not update site location.');
     } finally {
       overwriteInFlightRef.current = false;
       setSavingLocation(false);
@@ -430,9 +439,9 @@ export function MobileEntityAttachmentUploader({
         </button>
       </div>
       <p className="text-xs text-[#47464C]">{uploading ? progressLabel : helperText}</p>
-      {locationError ? (
+      {gpsError ? (
         <div role="alert" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50/10 p-3 text-xs text-amber-900">
-          <p>{locationError}</p>
+          <p>{gpsError}</p>
           <button
             type="button"
             onClick={() => void captureLocationForSitePhoto()}
@@ -454,9 +463,9 @@ export function MobileEntityAttachmentUploader({
           accuracyM={pendingLocation.accuracyM}
           canReviewUpdate={canReviewLocationUpdate}
           saving={savingLocation}
-          error={locationError}
+          error={locationReviewError}
           onConfirmUpdate={confirmLocationOverwrite}
-          onDismiss={() => { setPendingLocation(null); setLocationError(null); }}
+          onDismiss={() => { setPendingLocation(null); setGpsError(null); setLocationReviewError(null); }}
         />
       ) : null}
     </section>

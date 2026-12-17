@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildTodoItemEditPayload } from '@/components/todos/EditTodoItemDialog';
 import {
   executeTodoStarMutation,
@@ -33,7 +33,7 @@ describe('todo star mutation guards and rollback', () => {
   });
 });
 
-
+describe('todo star mutation execution', () => {
   it('optimistically updates immediately, ignores a concurrent second click, and records success', async () => {
     const original = { id: 'todo-1', is_starred: false, updated_at: '2026-12-17T09:00:00.000Z' };
     const confirmed = { ...original, is_starred: true, updated_at: '2026-12-17T09:01:00.000Z' };
@@ -101,6 +101,7 @@ describe('todo star mutation guards and rollback', () => {
     await runFailure(async () => { throw new Error('write failed'); }, 'write failed');
     await runFailure(async () => null, 'The item was not updated');
   });
+});
 
 describe('todo item timestamp reconciliation', () => {
   const current = {

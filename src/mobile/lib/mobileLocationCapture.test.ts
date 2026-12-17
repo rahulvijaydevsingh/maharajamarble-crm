@@ -27,18 +27,20 @@ import {
 function setLeadWriteResult(result: { data: unknown; error: unknown }) {
   const select = vi.fn().mockResolvedValue(result);
   const or = vi.fn().mockReturnValue({ select });
-  const eq = vi.fn().mockReturnValue({ or });
+  const is = vi.fn().mockReturnValue({ or });
+  const eq = vi.fn().mockReturnValue({ is });
   const update = vi.fn().mockReturnValue({ eq });
   vi.mocked(supabase.from).mockReturnValueOnce({ update } as never);
-  return { update, eq, or, select };
+  return { update, eq, is, or, select };
 }
 
 function setLeadProbeResult(result: { data: unknown; error: unknown }) {
   const maybeSingle = vi.fn().mockResolvedValue(result);
-  const eq = vi.fn().mockReturnValue({ maybeSingle });
+  const is = vi.fn().mockReturnValue({ maybeSingle });
+  const eq = vi.fn().mockReturnValue({ is });
   const select = vi.fn().mockReturnValue({ eq });
   vi.mocked(supabase.from).mockReturnValueOnce({ select } as never);
-  return { select, eq, maybeSingle };
+  return { select, eq, is, maybeSingle };
 }
 
 function mockGeolocation(
@@ -181,22 +183,37 @@ describe('empty-only and explicit lead location updates', () => {
       site_plus_code: '7JRQWR7M+4C',
       updated_by: 'Alex Morgan',
     });
+    expect(write.is).toHaveBeenCalledWith('deleted_at', null);
     expect(write.or).toHaveBeenCalledWith('site_plus_code.is.null,site_plus_code.eq.');
   });
 
   it('distinguishes a concurrent fill from a denied/missing lead', async () => {
     setLeadWriteResult({ data: [], error: null });
-    setLeadProbeResult({
+    const probe = setLeadProbeResult({
       data: { id: 'lead-1', site_plus_code: 'OLD+CODE' },
       error: null,
     });
     await expect(fillBlankLeadSitePlusCode('lead-1', 'NEW+CODE', 'Alex Morgan'))
       .resolves.toEqual({ status: 'already_filled', existingPlusCode: 'OLD+CODE' });
+    expect(probe.is).toHaveBeenCalledWith('deleted_at', null);
+    expect(probe.maybeSingle).toHaveBeenCalledOnce();
 
     setLeadWriteResult({ data: [], error: null });
     setLeadProbeResult({ data: null, error: null });
     await expect(fillBlankLeadSitePlusCode('lead-1', 'NEW+CODE', 'Alex Morgan'))
       .resolves.toMatchObject({ status: 'denied_or_missing' });
+  });
+
+  it('never reports already_filled for a soft-deleted lead', async () => {
+    // Both the write and the probe filter deleted_at, so a soft-deleted row
+    // returns zero updated rows and a null probe — denied_or_missing, never
+    // already_filled with a stale location from a deleted lead.
+    const write = setLeadWriteResult({ data: [], error: null });
+    const probe = setLeadProbeResult({ data: null, error: null });
+    await expect(fillBlankLeadSitePlusCode('lead-1', 'NEW+CODE', 'Alex Morgan'))
+      .resolves.toMatchObject({ status: 'denied_or_missing' });
+    expect(write.is).toHaveBeenCalledWith('deleted_at', null);
+    expect(probe.is).toHaveBeenCalledWith('deleted_at', null);
   });
 
   it('returns database errors and rejects a missing staff full name', async () => {
@@ -215,7 +232,8 @@ describe('empty-only and explicit lead location updates', () => {
       data: [{ id: 'lead-1', site_plus_code: 'NEW+CODE' }],
       error: null,
     });
-    const eq = vi.fn().mockReturnValue({ select });
+    const is = vi.fn().mockReturnValue({ select });
+    const eq = vi.fn().mockReturnValue({ is });
     const update = vi.fn().mockReturnValue({ eq });
     vi.mocked(supabase.from).mockReturnValue({ update } as never);
     await expect(overwriteLeadSitePlusCode('lead-1', 'NEW+CODE', 'Alex Morgan'))
@@ -224,11 +242,15 @@ describe('empty-only and explicit lead location updates', () => {
       site_plus_code: 'NEW+CODE',
       updated_by: 'Alex Morgan',
     });
+    expect(eq).toHaveBeenCalledWith('id', 'lead-1');
+    expect(is).toHaveBeenCalledWith('deleted_at', null);
 
     const emptySelect = vi.fn().mockResolvedValue({ data: [], error: null });
     vi.mocked(supabase.from).mockReturnValue({
       update: vi.fn().mockReturnValue({
-        eq: vi.fn().mockReturnValue({ select: emptySelect }),
+        eq: vi.fn().mockReturnValue({
+          is: vi.fn().mockReturnValue({ select: emptySelect }),
+        }),
       }),
     } as never);
     await expect(overwriteLeadSitePlusCode('missing-lead', 'NEW+CODE', 'Alex Morgan'))
