@@ -17,6 +17,7 @@ import { isSameLocalDay } from '@/mobile/lib/format';
 import { isDesktopHandoffRole } from '@/mobile/lib/roleGating';
 import { isEntityTypeMatch, normalizeEntityType } from '@/lib/entityType';
 import { isLeadOwnedTask } from '@/lib/taskPartition';
+export { isLostLeadRevisitTask } from '@/lib/taskPartition';
 import { getStaffAliases, matchesStaffAssignment, type StaffIdentityRecord } from '@/lib/staffIdentity';
 
 export type TaskUrgency = 'overdue' | 'due_today' | 'upcoming' | 'completed' | 'cancelled';
@@ -56,7 +57,8 @@ export function isTaskActiveAndNotOrphan(task: CrmTask): boolean {
     // The mobile lead shape carries no `deleted_at` column today; read it
     // defensively so a future supabase join cannot silently break the gate.
     const mobileLead = task.lead as (typeof task.lead & { deleted_at?: string | null }) | null | undefined;
-    if (task.lead_id != null && task.lead_id !== undefined && task.lead === null) return false;
+    if (task.lead_id != null && task.lead_id !== undefined && task.lead === null &&
+      task.status !== COMPLETED_TASK_STATUS && task.status !== CANCELLED_TASK_STATUS) return false;
     if (mobileLead && (mobileLead.status === 'deleted' || Boolean(mobileLead.deleted_at))) return false;
   }
   if (task.status === CANCELLED_TASK_STATUS) return false;

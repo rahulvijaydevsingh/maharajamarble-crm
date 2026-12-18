@@ -17,7 +17,8 @@ export type ActionType =
   | "send_email"
   | "execute_webhook"
   | "trigger_automation"
-  | "handle_lead_tasks";
+  | "handle_lead_tasks"
+  | "auto_add_collaborator";
 
 export type ConditionLogic = "and" | "or";
 

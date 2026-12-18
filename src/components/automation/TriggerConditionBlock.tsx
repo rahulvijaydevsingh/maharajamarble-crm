@@ -75,6 +75,19 @@ export const TriggerConditionBlock = ({
   }, [entityType, staffMembers]);
   const selectedField = entityFields.find(f => f.name === condition.triggerConfig.field);
 
+  /**
+   * Entity-scoped trigger types. The run-automations engine evaluates
+   * field/record conditions from row events ONLY — an activity_log rule with a
+   * time-based, count-based, saved-filter or performance trigger would never
+   * be executed, so the builder must not offer those options for `activity`.
+   */
+  const availableTriggerTypes = useMemo(
+    () => (entityType === "activity"
+      ? TRIGGER_TYPES.filter(t => t.value === "field_change")
+      : TRIGGER_TYPES),
+    [entityType],
+  );
+
   const getTriggerIcon = (type: TriggerType) => {
     switch (type) {
       case "field_change": return <Zap className="h-4 w-4" />;
@@ -197,7 +210,7 @@ export const TriggerConditionBlock = ({
               <div className="space-y-2">
                 <Label className="text-xs text-muted-foreground">Trigger Type</Label>
                 <div className="grid grid-cols-2 gap-2">
-                  {TRIGGER_TYPES.map(t => (
+                  {availableTriggerTypes.map(t => (
                     <Button
                       key={t.value}
                       variant={condition.triggerType === t.value ? "default" : "outline"}

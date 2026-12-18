@@ -10,6 +10,7 @@ import {
   Download,
   Eye,
   Paperclip,
+  UserPlus,
 } from "lucide-react";
 import { format } from "date-fns";
 import { 
@@ -35,6 +36,7 @@ interface ActivityLogItemProps {
   onDelete?: (activity: ActivityLogEntry) => void;
   onViewTask?: (taskId: string) => void;
   onViewReminder?: (reminderId: string) => void;
+  onGrantCollaboration?: () => void;
 }
 
 export function ActivityLogItem({ 
@@ -44,6 +46,7 @@ export function ActivityLogItem({
   onDelete,
   onViewTask,
   onViewReminder,
+  onGrantCollaboration,
 }: ActivityLogItemProps) {
   const navigate = useNavigate();
   const { staffMembers } = useActiveStaff();
@@ -168,6 +171,7 @@ export function ActivityLogItem({
       activity.related_entity_type !== "task" &&
       activity.related_entity_type !== "reminder") ||
     (activity.attachments && activity.attachments.length > 0);
+  const hasQuickActions = hasQuickLinks || Boolean(onGrantCollaboration);
 
   return (
     /* outer wrapper — the dot sits here, the card is to the right */
@@ -327,8 +331,13 @@ export function ActivityLogItem({
         )}
 
         {/* ── Quick-link row (only renders when links exist) ── */}
-        {hasQuickLinks && (
+        {hasQuickActions && (
           <div className="flex flex-wrap gap-3 px-3 pb-2 -mt-0.5">
+            {onGrantCollaboration && (
+              <Button variant="link" size="sm" className="h-auto p-0 text-[11px] text-primary" onClick={onGrantCollaboration}>
+                <UserPlus className="h-3 w-3 mr-1" />Grant Collaboration
+              </Button>
+            )}
             {taskId && onViewTask && (
               <Button
                 variant="link"

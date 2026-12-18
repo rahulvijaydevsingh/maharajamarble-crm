@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { CalendarClock, Camera, Check, Loader2, MapPin, Paperclip, X } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
+import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { MANUAL_ACTIVITY_TYPES } from "@/constants/activityLogConstants";
 import {
@@ -10,6 +11,7 @@ import {
   validateManualActivityInput,
   type ManualActivityEntityType,
 } from "@/lib/manualActivityService";
+import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment } from "@/lib/leadCollaboration";
 
 /**
  * The manual activity types the mobile sheet may file.
@@ -36,6 +38,7 @@ export interface MobileAddActivitySheetProps {
    * simply does not offer the site-visit shortcut.
    */
   onSwitchToLogVisit?: () => void;
+  blindDrop?: boolean;
 }
 
 export function MobileAddActivitySheet({
@@ -46,6 +49,7 @@ export function MobileAddActivitySheet({
   onOpenChange,
   onLogged,
   onSwitchToLogVisit,
+  blindDrop = false,
 }: MobileAddActivitySheetProps) {
   const { user, profile } = useAuth();
   const { toast } = useToast();
@@ -56,6 +60,8 @@ export function MobileAddActivitySheet({
   const [attachments, setAttachments] = useState<File[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [requestCollaboration, setRequestCollaboration] = useState(false);
+  const [requestMessage, setRequestMessage] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -65,6 +71,8 @@ export function MobileAddActivitySheet({
     setShowBackdate(false);
     setAttachments([]);
     setError(null);
+    setRequestCollaboration(false);
+    setRequestMessage("");
   }, [open, entityId]);
 
   const selectedActivity = useMemo(
@@ -104,21 +112,50 @@ export function MobileAddActivitySheet({
     setIsSubmitting(true);
     setError(null);
     try {
-      await submitManualActivity({
-        entityType,
-        entityId,
-        entityName,
-        activityType,
-        description: description.trim(),
-        activityTimestamp: timestamp.toISOString(),
-        attachments,
-        userId: user?.id ?? null,
-        userEmail: user?.email ?? null,
-        profileFullName: profile?.full_name ?? null,
-        metadata: { manual_entry: true, source: "mobile_activity_sheet" },
-      });
+      if (blindDrop) {
+        if (entityType !== "lead" || !user?.id) throw new Error("Sign in to log activity on this lead.");
+        const uploaded: CrossOwnerActivityAttachment[] = [];
+        try {
+          for (const file of attachments) {
+            const safeName = `${crypto.randomUUID()}-${file.name.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+            const filePath = buildCrossOwnerAttachmentPath(entityId, user.id, safeName);
+            const { error: uploadError } = await supabase.storage.from("crm-attachments").upload(filePath, file, { upsert: false, contentType: file.type || "application/octet-stream" });
+            if (uploadError) throw uploadError;
+            uploaded.push({ id: crypto.randomUUID(), file_path: filePath, file_name: file.name, mime_type: file.type || "application/octet-stream", file_size: file.size });
+          }
+          await logCrossOwnerLeadActivity({
+            leadId: entityId,
+            activityType: activityType as "phone_call" | "meeting" | "email_sent" | "custom_note" | "showroom_visit",
+            title: selectedActivity?.label || activityType,
+            description: description.trim(),
+            metadata: { manual_entry: true, cross_owner_drop: true, source: "mobile_activity_sheet", activity_timestamp: timestamp.toISOString() },
+            attachments: uploaded,
+            requestCollab: requestCollaboration,
+            requestMessage: requestCollaboration ? requestMessage.trim() || null : null,
+          });
+        } catch (uploadOrLogError) {
+          if (uploaded.length) await supabase.storage.from("crm-attachments").remove(uploaded.map((attachment) => attachment.file_path));
+          throw uploadOrLogError;
+        }
+      } else {
+        await submitManualActivity({
+          entityType,
+          entityId,
+          entityName,
+          activityType,
+          description: description.trim(),
+          activityTimestamp: timestamp.toISOString(),
+          attachments,
+          userId: user?.id ?? null,
+          userEmail: user?.email ?? null,
+          profileFullName: profile?.full_name ?? null,
+          metadata: { manual_entry: true, source: "mobile_activity_sheet" },
+        });
+      }
       toast({ title: "Activity logged", description: (selectedActivity?.label || "Activity") + " saved for " + entityName + "." });
       onLogged?.();
+      setRequestCollaboration(false);
+      setRequestMessage("");
       onOpenChange(false);
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "The activity could not be saved.");
@@ -237,6 +274,10 @@ export function MobileAddActivitySheet({
           ) : null}
         </div>
 
+        {blindDrop ? <div className="rounded-[12px] border border-[#E2E8F0] p-3 space-y-2">
+          <label className="flex min-h-[44px] items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={requestCollaboration} onChange={(event) => setRequestCollaboration(event.target.checked)} />Also request collaboration</label>
+          {requestCollaboration ? <textarea rows={2} value={requestMessage} onChange={(event) => setRequestMessage(event.target.value)} placeholder="Optional message to the lead owner" className="w-full rounded-[10px] border border-[#CBD5E1] p-3 text-base" /> : null}
+        </div> : null}
         {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-xs font-semibold text-red-700">{error}</p> : null}
         <button type="button" onClick={() => void handleSubmit()} disabled={isSubmitting} className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[12px] bg-[#C9A84C] text-base font-bold text-[#1A1A2E] disabled:opacity-60">
           {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : null}

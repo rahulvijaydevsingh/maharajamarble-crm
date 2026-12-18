@@ -74,6 +74,7 @@ import { useLeads } from '@/hooks/useLeads';
 import { useCustomers } from '@/hooks/useCustomers';
 import { useProfessionals } from '@/hooks/useProfessionals';
 import { useTasks } from '@/hooks/useTasks';
+import { checkActiveLeadPhoneDuplicate, type LeadPhoneDuplicateResult } from '@/lib/leadDuplicateCheck';
 
 import type { EntityKind, MainTab, MobileRoute } from '@/mobile/types/crmTypes';
 
@@ -1834,8 +1835,50 @@ export const PendingOutboxDrawer: React.FC<{
   open: boolean;
   onClose: () => void;
 }> = ({ open, onClose }) => {
-  const { outbox, isOnline, isSyncingOutbox, syncOutboxNow, resolveOutboxConflict } =
+  const { outbox, isOnline, isSyncingOutbox, syncOutboxNow, resolveOutboxConflict, recoverDuplicateLeadAsActivity } =
     useWeakSignalOutbox();
+  const { leads } = useLeads();
+  const [recoveryLeadIds, setRecoveryLeadIds] = useState<Record<string, string>>({});
+  const [recoveryCollab, setRecoveryCollab] = useState<Record<string, boolean>>({});
+  const [recoveringId, setRecoveringId] = useState<string | null>(null);
+  const [duplicateChecks, setDuplicateChecks] = useState<Record<string, { status: 'loading' | 'done' | 'error'; result: LeadPhoneDuplicateResult | null; error: string | null }>>({});
+  const [recoveryErrors, setRecoveryErrors] = useState<Record<string, string>>({});
+  const wasOnlineRef = useRef(isOnline);
+
+  useEffect(() => {
+    const wasOnline = wasOnlineRef.current;
+    wasOnlineRef.current = isOnline;
+    if (isOnline && !wasOnline) {
+      setDuplicateChecks((current) => Object.fromEntries(Object.entries(current).filter(([, value]) => value.status !== 'error')));
+    }
+  }, [isOnline]);
+
+  useEffect(() => {
+    if (!open || !isOnline) return;
+    const queuedDuplicates = outbox.filter((item) => item.status === 'needs_review' && item.kind === 'create_lead' && item.conflictReason === 'duplicate_db');
+    for (const item of queuedDuplicates) {
+      if (duplicateChecks[item.id]) continue;
+      const queuedLead = item.payload.lead as Record<string, unknown> | undefined;
+      const phoneDigits = String(queuedLead?.phone ?? '').replace(/\D/g, '').slice(-10);
+      if (phoneDigits.length !== 10) {
+        setDuplicateChecks((current) => ({ ...current, [item.id]: { status: 'error', result: null, error: 'A valid 10-digit phone number was not found in this queued lead.' } }));
+        continue;
+      }
+      setDuplicateChecks((current) => ({ ...current, [item.id]: { status: 'loading', result: null, error: null } }));
+      void checkActiveLeadPhoneDuplicate(phoneDigits).then((outcome) => {
+        if (outcome.ok === false) {
+          setDuplicateChecks((current) => ({ ...current, [item.id]: { status: 'error', result: null, error: outcome.error } }));
+          return;
+        }
+        setDuplicateChecks((current) => ({ ...current, [item.id]: { status: 'done', result: outcome.result, error: null } }));
+        if (outcome.result.matchedLeadId) {
+          setRecoveryLeadIds((current) => ({ ...current, [item.id]: outcome.result.matchedLeadId! }));
+        }
+      }).catch((error: unknown) => {
+        setDuplicateChecks((current) => ({ ...current, [item.id]: { status: 'error', result: null, error: error instanceof Error ? error.message : 'Duplicate lookup failed.' } }));
+      });
+    }
+  }, [open, isOnline, outbox, duplicateChecks]);
 
   if (!open) return null;
 
@@ -1937,6 +1980,39 @@ export const PendingOutboxDrawer: React.FC<{
                     )}
                   </div>
                 )}
+                {item.status === 'needs_review' && item.kind === 'create_lead' && item.conflictReason === 'duplicate_db' && (() => {
+                  const queuedLead = item.payload.lead as Record<string, unknown> | undefined;
+                  const phoneDigits = String(queuedLead?.phone ?? '').replace(/\D/g, '').slice(-10);
+                  const candidates = leads.filter((lead) => phoneDigits.length === 10 && String(lead.phone ?? '').replace(/\D/g, '').slice(-10) === phoneDigits);
+                  const duplicateCheck = duplicateChecks[item.id];
+                  const matchedLeadId = duplicateCheck?.result?.matchedLeadId;
+                  const matchedLead = matchedLeadId ? leads.find((lead) => lead.id === matchedLeadId) : null;
+                  const assignedTo = duplicateCheck?.result?.assignedTo || matchedLead?.assigned_to || 'Unassigned';
+                  return (
+                    <div className="space-y-2 pt-2 border-t border-[#FECACA]">
+                      {duplicateCheck?.result?.matchedLeadId ? (
+                        <div className="rounded-[10px] border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+                          <p className="font-semibold">Exists — Assigned to {assignedTo}</p>
+                          <p className="mt-1">{[duplicateCheck.result.matchScope, duplicateCheck.result.status, duplicateCheck.result.matchedOn].filter(Boolean).join(' · ')}</p>
+                        </div>
+                      ) : null}
+                      {duplicateCheck?.status === 'error' ? (
+                        <div className="space-y-2"><p role="alert" className="text-xs text-[#DC2626]">{duplicateCheck.error}</p><button type="button" className="w-full min-h-[44px] rounded-[10px] border border-[#E2E8F0] bg-white text-xs font-semibold" onClick={() => setDuplicateChecks((current) => { const next = { ...current }; delete next[item.id]; return next; })}>Retry lookup</button></div>
+                      ) : null}
+                      {!matchedLeadId ? <>
+                        <label className="block text-xs font-semibold text-[#1A1A2E]" htmlFor={`recovery-lead-${item.id}`}>Existing lead for recovery (local fallback)</label>
+                        <select id={`recovery-lead-${item.id}`} value={recoveryLeadIds[item.id] ?? ''} onChange={(event) => setRecoveryLeadIds((current) => ({ ...current, [item.id]: event.target.value }))} className="w-full min-h-[44px] rounded-[10px] border border-[#E2E8F0] bg-white px-3 text-sm">
+                          <option value="">Select a matching lead</option>
+                          {candidates.map((lead) => <option key={lead.id} value={lead.id}>{lead.name} · {lead.assigned_to || 'Unassigned'}</option>)}
+                        </select>
+                        {candidates.length === 0 && <p className="text-xs text-[#47464C]">No matching lead is available in this list. Refresh lead data or discard the queued entry.</p>}
+                      </> : null}
+                      <label className="flex items-center gap-2 text-xs text-[#1A1A2E]"><input type="checkbox" checked={recoveryCollab[item.id] ?? false} onChange={(event) => setRecoveryCollab((current) => ({ ...current, [item.id]: event.target.checked }))} />Also request collaboration</label>
+                      {recoveryErrors[item.id] ? <p role="alert" className="text-xs text-[#DC2626]">{recoveryErrors[item.id]}</p> : null}
+                      <button type="button" disabled={!isOnline || !recoveryLeadIds[item.id] || recoveringId === item.id} onClick={() => { setRecoveringId(item.id); setRecoveryErrors((current) => { const next = { ...current }; delete next[item.id]; return next; }); void recoverDuplicateLeadAsActivity(item.id, recoveryLeadIds[item.id], recoveryCollab[item.id] ?? false).then(() => { setRecoveryLeadIds((current) => { const next = { ...current }; delete next[item.id]; return next; }); }).catch((error: unknown) => setRecoveryErrors((current) => ({ ...current, [item.id]: error instanceof Error ? error.message : 'Recovery failed; the queued lead is still available.' }))).finally(() => setRecoveringId(null)); }} className="w-full min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50">{recoveringId === item.id ? 'Saving activity…' : 'Save as Activity on Existing Lead'}</button>
+                    </div>
+                  );
+                })()}
               </div>
             ))
           )}

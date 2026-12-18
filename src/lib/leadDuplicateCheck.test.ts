@@ -51,6 +51,11 @@ describe('checkActiveLeadPhoneDuplicate', () => {
         existingDesignation: null,
         assignedTo: null,
         status: null,
+        matchedLeadId: null,
+        matchScope: null,
+        matchedOn: null,
+        isMine: null,
+        collaborationStatus: null,
       },
     });
     expect(client.rpc).not.toHaveBeenCalled();
@@ -67,6 +72,11 @@ describe('checkActiveLeadPhoneDuplicate', () => {
         existingDesignation: null,
         assignedTo: null,
         status: null,
+        matchedLeadId: null,
+        matchScope: null,
+        matchedOn: null,
+        isMine: null,
+        collaborationStatus: null,
       },
     });
     expect(await checkActiveLeadPhoneDuplicate('12345', 'owner', null, client)).toEqual({
@@ -78,6 +88,11 @@ describe('checkActiveLeadPhoneDuplicate', () => {
         existingDesignation: null,
         assignedTo: null,
         status: null,
+        matchedLeadId: null,
+        matchScope: null,
+        matchedOn: null,
+        isMine: null,
+        collaborationStatus: null,
       },
     });
     expect(client.rpc).not.toHaveBeenCalled();
@@ -92,6 +107,28 @@ describe('checkActiveLeadPhoneDuplicate', () => {
     expect(outcome.result.reason).toBe('active_owner_exists');
     expect(outcome.result.assignedTo).toBe('Nipun Tantia');
     expect(formatDuplicateLeadBlockMessage(outcome.result)).toContain('Assigned to: Nipun Tantia');
+  });
+
+  it('parses only curated safe match fields and ignores notes/history', () => {
+    const result = parseLeadPhoneDuplicateResponse({
+      ...blockedOwner,
+      matched_lead_id: 'lead-safe-id',
+      match_scope: 'lost',
+      matched_on: 'alternate_phone',
+      is_mine: false,
+      collaboration_status: 'none',
+      notes: 'private note must not be exposed',
+      activity_history: ['private history'],
+    });
+    expect(result).toMatchObject({
+      matchedLeadId: 'lead-safe-id',
+      matchScope: 'lost',
+      matchedOn: 'alternate_phone',
+      isMine: false,
+      collaborationStatus: 'none',
+    });
+    expect(result).not.toHaveProperty('notes');
+    expect(result).not.toHaveProperty('activity_history');
   });
 
   it('maps cannot-set-owner collisions to a blocked result', async () => {
@@ -169,6 +206,11 @@ describe('evaluateLeadSaveDuplicateGate', () => {
         existingDesignation: 'owner',
         assignedTo: 'Nipun Tantia',
         status: 'in-progress',
+        matchedLeadId: null,
+        matchScope: null,
+        matchedOn: null,
+        isMine: null,
+        collaborationStatus: null,
       },
     };
     expect(evaluateLeadSaveDuplicateGate(outcome)).toEqual({
@@ -187,6 +229,11 @@ describe('evaluateLeadSaveDuplicateGate', () => {
         existingDesignation: null,
         assignedTo: null,
         status: null,
+        matchedLeadId: null,
+        matchScope: null,
+        matchedOn: null,
+        isMine: null,
+        collaborationStatus: null,
       },
     };
     expect(evaluateLeadSaveDuplicateGate(outcome)).toEqual({ action: 'allow' });

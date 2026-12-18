@@ -96,7 +96,8 @@ import { cn } from "@/lib/utils";
 import { useNavigate } from "react-router-dom";
 import { useTasks, Task } from "@/hooks/useTasks";
 import { calculateTaskStatus } from "@/lib/taskStatusService";
-import { isActiveBoardTask, isLostLeadTask, isRecycleBinTask } from "@/lib/taskPartition";
+import { isActiveBoardTask, isLostLeadTask, isLostLeadRevisitTask, isRecycleBinTask } from "@/lib/taskPartition";
+import { notifyTaskReassignmentBatch } from "@/lib/leadCollaboration";
 import { TASK_STATUSES } from "@/constants/taskConstants";
 import { useLeads, Lead } from "@/hooks/useLeads";
 import { useCustomers, Customer } from "@/hooks/useCustomers";
@@ -926,18 +927,38 @@ export function EnhancedTaskTable({
     try {
       setBulkActionSubmitting(true);
       const nowIso = new Date().toISOString();
-      await Promise.all(selectedTasks.map((taskId) => {
+      if (bulkActionType === "assigned_to") {
+        const requestedAssigneeName = bulkActionValue.trim();
+        const results = await Promise.allSettled(selectedTasks.map((taskId) =>
+          updateTask(taskId, { assigned_to: requestedAssigneeName }, { skipReassignNotification: true }),
+        ));
+        const updatedTaskIds = results.flatMap((result, index) =>
+          result.status === "fulfilled" ? [selectedTasks[index]] : [],
+        );
+        const firstFulfilled = results.find((result) => result.status === "fulfilled");
+        const resolvedAssigneeName = firstFulfilled?.status === "fulfilled"
+          ? String(firstFulfilled.value?.assigned_to ?? "").trim()
+          : "";
+        if (updatedTaskIds.length > 0 && resolvedAssigneeName &&
+          resolvedAssigneeName.toLowerCase() !== "unassigned" && resolvedAssigneeName !== "__unassigned__") {
+          void notifyTaskReassignmentBatch(updatedTaskIds, resolvedAssigneeName);
+        }
+        if (results.some((result) => result.status === "rejected")) {
+          throw new Error("One or more tasks could not be reassigned.");
+        }
+      } else {
+        await Promise.all(selectedTasks.map((taskId) => {
         if (bulkActionType === "status") return updateTask(taskId, { status: bulkActionValue });
         if (bulkActionType === "priority") return updateTask(taskId, { priority: bulkActionValue });
-        if (bulkActionType === "assigned_to") return updateTask(taskId, { assigned_to: bulkActionValue });
         if (bulkActionType === "type") return updateTask(taskId, { type: bulkActionValue });
         if (bulkActionType === "complete") return updateTask(taskId, { status: "Completed", completed_at: nowIso });
         if (bulkActionType === "incomplete") return updateTask(taskId, { status: "Pending", completed_at: null });
         if (bulkActionType === "star") return updateTask(taskId, { is_starred: true });
         if (bulkActionType === "unstar") return updateTask(taskId, { is_starred: false });
         if (bulkActionType === "delete") return deleteTask(taskId);
-        return Promise.resolve();
-      }));
+          return Promise.resolve();
+        }));
+      }
       const actionLabel = bulkActionType === "delete" ? "Deleted" : 
                           bulkActionType === "complete" ? "Completed" :
                           bulkActionType === "star" ? "Starred" :
@@ -1229,6 +1250,9 @@ export function EnhancedTaskTable({
             >
               {task.title}
             </Button>
+            {boardMode === "active" && isLostLeadRevisitTask(task) && (
+              <Badge className="mt-1 border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-50">Lost Lead Revisit</Badge>
+            )}
             {task.description && (
               <div className="text-sm text-muted-foreground mt-1 line-clamp-1">
                 {task.description}

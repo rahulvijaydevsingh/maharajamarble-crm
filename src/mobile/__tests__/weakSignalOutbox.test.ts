@@ -351,3 +351,45 @@ describe('replay backoff schedule', () => {
     expect(nextBackoffMs(10)).toBe(15000);
   });
 });
+
+describe('duplicate lead recovery candidates (Commit 3 review fixes)', () => {
+  const queuedLead = { name: 'Site Lead', phone: '9829000000', notes: 'Front gate' };
+
+  const parkedDuplicate = (index: number): OutboxMutation => {
+    const parked = parkTerminalOutboxFailure(
+      mutation(index, { kind: 'create_lead', payload: { lead: queuedLead } }),
+      { code: '23505', message: 'duplicate key value violates unique constraint' },
+    );
+    expect(parked).not.toBeNull();
+    return parked as OutboxMutation;
+  };
+
+  const isRecoveryCandidate = (item: OutboxMutation): boolean =>
+    item.status === 'needs_review' &&
+    item.kind === 'create_lead' &&
+    item.conflictReason === 'duplicate_db';
+
+  it('produces the exact shape the PendingOutboxDrawer resolves via the duplicate RPC', () => {
+    const parked = parkedDuplicate(1);
+    expect(isRecoveryCandidate(parked)).toBe(true);
+    expect(readMutationPhone(parked.payload)).toBe('9829000000');
+  });
+
+  it('never treats a queued (not parked) lead as a recovery candidate', () => {
+    const queued = mutation(3, { kind: 'create_lead', payload: { lead: queuedLead } });
+    expect(isRecoveryCandidate(queued)).toBe(false);
+  });
+
+  it('keeps sibling queue entries intact when one recovery is committed after a reload', () => {
+    const parked = parkedDuplicate(1);
+    const queue = [
+      mutation(0),
+      parked,
+      mutation(2, { kind: 'create_lead', payload: { lead: { name: 'Other lead', phone: '9829000001' } } }),
+    ];
+    const next = removeFromOutbox(queue, parked.id);
+    expect(next.map((item) => item.id)).toEqual(['m-0', 'm-2']);
+    expect(next[1].status).toBe('queued');
+    expect(isRecoveryCandidate(next[1])).toBe(false);
+  });
+});

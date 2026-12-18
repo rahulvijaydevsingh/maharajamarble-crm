@@ -27,6 +27,7 @@ import { formatIstDateAndTime, getIstTodayDateString } from "@/lib/dateRange";
 import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { buildNextRecurringTaskPayload } from "@/lib/taskRecurrence";
 import { runSnoozeReminderFallback } from "@/lib/taskSnooze";
+import { notifyTaskReassignmentBatch } from "@/lib/leadCollaboration";
 
 const recurringInstanceInFlight = new Set<string>();
 
@@ -716,7 +717,7 @@ function useTasksStore() {
     }
   };
 
-  const updateTask = async (id: string, updates: Partial<TaskInsert> & { completed_at?: string | null; snoozed_until?: string | null }) => {
+  const updateTask = async (id: string, updates: Partial<TaskInsert> & { completed_at?: string | null; snoozed_until?: string | null }, options?: { skipReassignNotification?: boolean }) => {
     try {
       const prevTask = tasks.find((t) => t.id === id) || null;
 
@@ -759,6 +760,19 @@ function useTasksStore() {
 
       if (error) throw error;
       setTasks((prev) => prev.map((task) => (task.id === id ? data : task)));
+
+      const previousAssignee = (prevTask?.assigned_to ?? "").trim();
+      const resolvedAssigneeName = typeof data.assigned_to === "string" ? data.assigned_to.trim() : "";
+      if (
+        Object.prototype.hasOwnProperty.call(updates, "assigned_to") &&
+        previousAssignee !== resolvedAssigneeName &&
+        resolvedAssigneeName.length > 0 &&
+        resolvedAssigneeName.toLowerCase() !== "unassigned" &&
+        resolvedAssigneeName !== "__unassigned__" &&
+        !options?.skipReassignNotification
+      ) {
+        void notifyTaskReassignmentBatch([id], resolvedAssigneeName);
+      }
 
       // Silently advance linked lead status from 'new' -> 'in-progress' on meaningful interactions
       void maybeAdvanceLeadToInProgress(data, updates);

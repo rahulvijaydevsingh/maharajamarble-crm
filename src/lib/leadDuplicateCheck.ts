@@ -14,6 +14,11 @@ export interface LeadPhoneDuplicateResult {
   existingDesignation: string | null;
   assignedTo: string | null;
   status: string | null;
+  matchedLeadId: string | null;
+  matchScope: string | null;
+  matchedOn: string | null;
+  isMine: boolean | null;
+  collaborationStatus: "owner" | "collaborator" | "task_access" | "pending" | "denied_cooldown" | "none" | null;
 }
 
 /**
@@ -48,6 +53,11 @@ const EMPTY_RESULT: LeadPhoneDuplicateResult = {
   existingDesignation: null,
   assignedTo: null,
   status: null,
+  matchedLeadId: null,
+  matchScope: null,
+  matchedOn: null,
+  isMine: null,
+  collaborationStatus: null,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -76,6 +86,16 @@ export function parseLeadPhoneDuplicateResponse(raw: unknown): LeadPhoneDuplicat
     existingDesignation: typeof raw.existing_designation === 'string' ? raw.existing_designation : null,
     assignedTo: typeof raw.assigned_to === 'string' ? raw.assigned_to : null,
     status: typeof raw.status === 'string' ? raw.status : null,
+    matchedLeadId: typeof raw.matched_lead_id === 'string' ? raw.matched_lead_id : null,
+    matchScope: typeof raw.match_scope === 'string' ? raw.match_scope : null,
+    matchedOn: typeof raw.matched_on === 'string' ? raw.matched_on : null,
+    isMine: typeof raw.is_mine === 'boolean' ? raw.is_mine : null,
+    collaborationStatus:
+      raw.collaboration_status === 'owner' || raw.collaboration_status === 'collaborator' ||
+      raw.collaboration_status === 'task_access' || raw.collaboration_status === 'pending' ||
+      raw.collaboration_status === 'denied_cooldown' || raw.collaboration_status === 'none'
+        ? raw.collaboration_status
+        : null,
   };
 }
 

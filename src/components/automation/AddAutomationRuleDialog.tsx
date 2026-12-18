@@ -12,11 +12,12 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Plus, Trash2, Zap, Bell, Mail, Edit3, Webhook, RefreshCw, ChevronDown, ChevronUp, Play, CheckSquare, AlarmClock, MessageSquare, ListChecks } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { AutomationRule, EntityType, TriggerType, ActionType, ConditionLogic } from "@/types/automation";
-import { 
-  ENTITY_TYPES, 
-  ACTION_TYPES, 
-  ENTITY_FIELDS, 
-  EXECUTION_LIMIT_OPTIONS
+import {
+  ENTITY_TYPES,
+  ACTION_TYPES,
+  ENTITY_FIELDS,
+  EXECUTION_LIMIT_OPTIONS,
+  COLLABORATOR_ROLE_TAG_OPTIONS,
 } from "@/constants/automationConstants";
 import { useCreateAutomationRule, useUpdateAutomationRule } from "@/hooks/useAutomationRules";
 import { useSavedFilters } from "@/hooks/useSavedFilters";
@@ -258,6 +259,8 @@ export const AddAutomationRuleDialog = ({
         return { target_rule_id: "", pass_variables: true };
       case "handle_lead_tasks":
         return { operation: "", task_note: "" };
+      case "auto_add_collaborator":
+        return { role_tag: "collaborator" };
       default:
         return {};
     }
@@ -684,6 +687,30 @@ export const AddAutomationRuleDialog = ({
                                     config={action.config}
                                     onConfigChange={(newConfig) => handleUpdateAction(action.id, { config: newConfig })}
                                   />
+                                )}
+
+                                {action.type === "auto_add_collaborator" && (
+                                  <div className="space-y-3">
+                                    <div className="space-y-2">
+                                      <Label>Collaborator Role Tag</Label>
+                                      <Select
+                                        value={action.config.role_tag || "collaborator"}
+                                        onValueChange={(v) => handleUpdateAction(action.id, { config: { ...action.config, role_tag: v } })}
+                                      >
+                                        <SelectTrigger><SelectValue /></SelectTrigger>
+                                        <SelectContent className="z-[220]">
+                                          {COLLABORATOR_ROLE_TAG_OPTIONS.map((tag) => (
+                                            <SelectItem key={tag.value} value={tag.value}>{tag.label}</SelectItem>
+                                          ))}
+                                        </SelectContent>
+                                      </Select>
+                                    </div>
+                                    <p className="text-xs text-muted-foreground">
+                                      When this rule fires, the author of the trigger record is added as an approved
+                                      collaborator on the linked lead with this role tag. The lead owner and read-only
+                                      sales viewers are skipped automatically, and the owner is notified.
+                                    </p>
+                                  </div>
                                 )}
                               </div>
                             </CollapsibleContent>

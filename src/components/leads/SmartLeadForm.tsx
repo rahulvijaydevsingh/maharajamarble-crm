@@ -39,6 +39,7 @@ import {
   isDuplicateLeadDbError,
 } from "@/lib/leadDuplicateCheck";
 import { normalizePhone10 } from "@/lib/phone";
+import { DuplicateLeadActionDialog } from "@/components/leads/DuplicateLeadActionDialog";
 
 interface SmartLeadFormProps {
   open: boolean;
@@ -56,6 +57,8 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   const [duplicateResults, setDuplicateResults] = useState<{ [key: string]: DuplicateCheckResult }>({});
   const [remoteDuplicateState, setRemoteDuplicateState] = useState<"idle" | "checking" | "blocked" | "allowed_pro" | "error">("idle");
   const [remoteDuplicateMessage, setRemoteDuplicateMessage] = useState("");
+  const [remoteDuplicateResult, setRemoteDuplicateResult] = useState<import("@/lib/leadDuplicateCheck").LeadPhoneDuplicateResult | null>(null);
+  const [duplicateActionOpen, setDuplicateActionOpen] = useState(false);
   const [duplicateCheckRetry, setDuplicateCheckRetry] = useState(0);
   const dupCheckRequestIdRef = useRef(0);
   const isSubmittingRef = useRef(false);
@@ -97,6 +100,7 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
     if (!primaryPhone10 || primaryPhone10.length !== 10) {
       setRemoteDuplicateState("idle");
       setRemoteDuplicateMessage("");
+      setRemoteDuplicateResult(null);
       return;
     }
     const timer = window.setTimeout(async () => {
@@ -106,13 +110,17 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
       if (outcome.ok === false) {
         setRemoteDuplicateState("error");
         setRemoteDuplicateMessage(outcome.error);
+        setRemoteDuplicateResult(null);
       } else if (outcome.result.blocked) {
+        setRemoteDuplicateResult(outcome.result);
         setRemoteDuplicateState("blocked");
         setRemoteDuplicateMessage(formatDuplicateLeadBlockMessage(outcome.result));
       } else if (outcome.result.reason === "professional_multi_site_allowed") {
+        setRemoteDuplicateResult(outcome.result);
         setRemoteDuplicateState("allowed_pro");
         setRemoteDuplicateMessage(formatDuplicateLeadInfoMessage(outcome.result));
       } else {
+        setRemoteDuplicateResult(outcome.result);
         setRemoteDuplicateState("idle");
         setRemoteDuplicateMessage("");
       }
@@ -327,12 +335,14 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
 
     const duplicateCheck = await checkActiveLeadPhoneDuplicate(primaryPhone10, primaryDesignation);
     if (duplicateCheck.ok === false) {
+      setRemoteDuplicateResult(null);
       setRemoteDuplicateState("error");
       setRemoteDuplicateMessage(duplicateCheck.error);
       toast({ title: "Duplicate check unavailable", description: "Retry the phone verification before saving.", variant: "destructive" });
       return;
     }
     if (duplicateCheck.result.blocked) {
+      setRemoteDuplicateResult(duplicateCheck.result);
       const message = formatDuplicateLeadBlockMessage(duplicateCheck.result);
       setRemoteDuplicateState("blocked");
       setRemoteDuplicateMessage(message);
@@ -340,9 +350,11 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
       return;
     }
     if (duplicateCheck.result.reason === "professional_multi_site_allowed") {
+      setRemoteDuplicateResult(duplicateCheck.result);
       setRemoteDuplicateState("allowed_pro");
       setRemoteDuplicateMessage(formatDuplicateLeadInfoMessage(duplicateCheck.result));
     } else {
+      setRemoteDuplicateResult(duplicateCheck.result);
       setRemoteDuplicateState("idle");
       setRemoteDuplicateMessage("");
     }
@@ -452,6 +464,14 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
                   <Button type="button" size="sm" variant="outline" onClick={() => setDuplicateCheckRetry((value) => value + 1)}>Retry duplicate check</Button>
                 </div>
               )}
+              {remoteDuplicateResult?.matchedLeadId && (
+                <div className="rounded-md border bg-muted/20 p-3 text-sm">
+                  <p className="font-medium">Exists — Assigned to {remoteDuplicateResult.assignedTo || "an existing owner"}</p>
+                  <Button type="button" variant="outline" size="sm" className="mt-2" onClick={() => setDuplicateActionOpen(true)}>
+                    Log Activity / Collaboration
+                  </Button>
+                </div>
+              )}
 
               <Separator />
 
@@ -544,6 +564,7 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
           </DialogFooter>
         </form>
       </DialogContent>
+      <DuplicateLeadActionDialog open={duplicateActionOpen} onOpenChange={setDuplicateActionOpen} match={remoteDuplicateResult} />
     </Dialog>
   );
 }
