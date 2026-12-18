@@ -78,6 +78,18 @@ export interface WeakSignalOutboxContextValue {
   /** Drops a mutation without applying it. */
   discardOutboxMutation: (mutationId: string) => Promise<void>;
   recoverDuplicateLeadAsActivity: (mutationId: string, leadId: string, requestCollab?: boolean, requestMessage?: string) => Promise<void>;
+  /** The mutation whose duplicate-recovery save is currently in flight. */
+  recoveringId: string | null;
+  /**
+   * Per-mutation recovery failures, keyed by mutation id.
+   *
+   * REVIEW FIX (Commit 3 review): a failure on ONE queued lead must never
+   * overwrite or hide the error of ANOTHER one — a single shared error string
+   * meant the drawer could show the wrong explanation (or none) next to each
+   * card. Independent of `recoveringId` so a finished save clears its own
+   * flag while the error stays visible until that mutation succeeds.
+   */
+  recoveryErrors: Record<string, string>;
 }
 
 const WeakSignalOutboxContext = createContext<WeakSignalOutboxContextValue | undefined>(undefined);
@@ -162,6 +174,8 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
   const [isOnline, setIsOnline] = useState(true);
   const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
+  const [recoveringId, setRecoveringId] = useState<string | null>(null);
+  const [recoveryErrors, setRecoveryErrors] = useState<Record<string, string>>({});
 
   const syncingRef = useRef(false);
   /** Guards against two triggers replaying the queue at the same time. */
@@ -745,6 +759,16 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
         notes ? `Notes: ${notes}` : '',
       ].filter(Boolean).join('\n');
       const uploaded: CrossOwnerActivityAttachment[] = [];
+      // REVIEW FIX: the in-flight flag and the error are PER-MUTATION. A
+      // failure is recorded against this mutation id only, so the drawer
+      // keeps every other card's state untouched.
+      setRecoveringId(mutationId);
+      setRecoveryErrors((current) => {
+        if (!(mutationId in current)) return current;
+        const next = { ...current };
+        delete next[mutationId];
+        return next;
+      });
       try {
         const files = Array.isArray(target.payload.offline_attachments) ? target.payload.offline_attachments : [];
         for (const rawFile of files) {
@@ -780,10 +804,21 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
         if (uploaded.length) await supabase.storage.from('crm-attachments').remove(uploaded.map((attachment) => attachment.file_path));
         const message = error instanceof Error ? error.message : 'Could not save queued lead details as activity.';
         setLastError(message);
+        setRecoveryErrors((current) => ({ ...current, [mutationId]: message }));
         throw error;
       }
       setLastError(null);
-      commitQueueRef.current(removeFromOutbox(queue, mutationId));
+      // REVIEW FIX: re-load the durable queue IMMEDIATELY BEFORE the commit.
+      // The queue snapshot above was taken before the (potentially slow)
+      // attachment uploads: a sync, a replay or a second recovery that ran in
+      // between would be silently overwritten by committing the stale list.
+      const freshQueue = await loadOutbox(userIdRef.current);
+      const stillQueued = freshQueue.some((mutation) => mutation.id === mutationId);
+      commitQueueRef.current(
+        stillQueued
+          ? removeFromOutbox(freshQueue, mutationId)
+          : freshQueue,
+      );
     },
     [],
   );
@@ -816,6 +851,8 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
       resolveOutboxConflict,
       discardOutboxMutation,
       recoverDuplicateLeadAsActivity,
+      recoveringId,
+      recoveryErrors,
     }),
     [
       clearLastError,
@@ -827,6 +864,8 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
       isSyncingOutbox,
       lastError,
       outbox,
+      recoveringId,
+      recoveryErrors,
       resolveOutboxConflict,
       syncOutboxNow,
     ],
@@ -867,5 +906,7 @@ export function useWeakSignalOutbox(): WeakSignalOutboxContextValue {
     resolveOutboxConflict: async () => undefined,
     discardOutboxMutation: async () => undefined,
     recoverDuplicateLeadAsActivity: async () => undefined,
+    recoveringId: null,
+    recoveryErrors: {},
   };
 }
