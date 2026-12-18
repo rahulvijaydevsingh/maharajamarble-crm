@@ -1368,7 +1368,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
         getFilterCount={getFilterCount}
       />
 
-      <BulkCollaborateDialog open={bulkCollaborateOpen} onOpenChange={setBulkCollaborateOpen} leadIds={selectedLeads} />
+      <BulkCollaborateDialog open={bulkCollaborateOpen} onOpenChange={setBulkCollaborateOpen} leadIds={selectedLeads} onSuccess={() => setSelectedLeads([])} />
 
       {/* Bulk Action Dialog */}
       <Dialog open={bulkActionDialogOpen} onOpenChange={setBulkActionDialogOpen}>
