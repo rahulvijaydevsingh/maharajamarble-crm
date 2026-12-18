@@ -31,6 +31,8 @@ import { MANUAL_ACTIVITY_TYPES } from "@/constants/activityLogConstants";
 import { Input } from "@/components/ui/input";
 import { useAuth } from "@/contexts/AuthContext";
 import { submitManualActivity, validateManualActivityInput } from "@/lib/manualActivityService";
+import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment } from "@/lib/leadCollaboration";
+import { supabase } from "@/integrations/supabase/client";
 
 interface AddManualActivityDialogProps {
   open: boolean;
@@ -38,9 +40,11 @@ interface AddManualActivityDialogProps {
   leadId?: string;
   customerId?: string;
   professionalId?: string;
+  blindDrop?: boolean;
+  onLogged?: () => void;
 }
 
-export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId, professionalId }: AddManualActivityDialogProps) {
+export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId, professionalId, blindDrop = false, onLogged }: AddManualActivityDialogProps) {
   const entityId = leadId || customerId || professionalId || '';
   const [activityType, setActivityType] = useState<string>('');
   const [activityDate, setActivityDate] = useState<Date>(new Date());
@@ -51,6 +55,8 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
   const [attachments, setAttachments] = useState<File[]>([]);
   const attachmentsRef = useRef<File[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [requestCollaboration, setRequestCollaboration] = useState(false);
+  const [requestMessage, setRequestMessage] = useState("");
 
   const { user, profile } = useAuth();
   
@@ -107,7 +113,32 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
     try {
       const activityLabel = MANUAL_ACTIVITY_TYPES.find((type) => type.value === activityType)?.label || activityType;
       const entityType = leadId ? "lead" : customerId ? "customer" : "professional";
-      await submitManualActivity({
+      if (blindDrop) {
+        if (!leadId || !user?.id) throw new Error("Sign in with an active staff profile before logging activity on this lead.");
+        const uploaded: CrossOwnerActivityAttachment[] = [];
+        try {
+          for (const file of attachments) {
+            const safeName = `${crypto.randomUUID()}-${file.name.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+            const filePath = buildCrossOwnerAttachmentPath(leadId, user.id, safeName);
+            const { error: uploadError } = await supabase.storage.from("crm-attachments").upload(filePath, file, { upsert: false, contentType: file.type || "application/octet-stream" });
+            if (uploadError) throw uploadError;
+            uploaded.push({ id: crypto.randomUUID(), file_path: filePath, file_name: file.name, mime_type: file.type || "application/octet-stream", file_size: file.size });
+          }
+          await logCrossOwnerLeadActivity({
+            leadId,
+            activityType: activityType as "phone_call" | "meeting" | "site_visit" | "email_sent" | "custom_note" | "showroom_visit",
+            title: activityLabel,
+            description: description.trim(),
+            metadata: { manual_entry: true, cross_owner_drop: true, activity_timestamp: selectedDateTime.toISOString() },
+            attachments: uploaded,
+            requestCollab: requestCollaboration,
+            requestMessage: requestCollaboration ? requestMessage.trim() || null : null,
+          });
+        } catch (error) {
+          if (uploaded.length) await supabase.storage.from("crm-attachments").remove(uploaded.map((attachment) => attachment.file_path));
+          throw error;
+        }
+      } else await submitManualActivity({
         entityType,
         entityId,
         entityName: "",
@@ -135,6 +166,9 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
       setDescription('');
       attachmentsRef.current = [];
       setAttachments([]);
+      setRequestCollaboration(false);
+      setRequestMessage("");
+      onLogged?.();
       onOpenChange(false);
     } catch (error) {
       toast({
@@ -291,6 +325,10 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
               </div>
             )}
           </div>
+          {blindDrop && <div className="space-y-2 rounded-md border p-3">
+            <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={requestCollaboration} onChange={(event) => setRequestCollaboration(event.target.checked)} />Also request collaboration</label>
+            {requestCollaboration && <Textarea value={requestMessage} onChange={(event) => setRequestMessage(event.target.value)} placeholder="Optional message to the lead owner" rows={2} />}
+          </div>}
         </div>
 
         <DialogFooter>

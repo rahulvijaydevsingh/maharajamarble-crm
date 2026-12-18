@@ -4,6 +4,8 @@ import {
   logCrossOwnerLeadActivity,
   manageLeadCollaborators,
   notifyTaskReassignmentBatch,
+  requestLeadCollaboration,
+  respondLeadCollaborationRequest,
 } from "@/lib/leadCollaboration";
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -42,9 +44,30 @@ describe("logCrossOwnerLeadActivity", () => {
 
 describe("manageLeadCollaborators", () => {
   it("returns counts and skipped lead IDs from the RPC", async () => {
-    const client = makeClient({ affected_leads: 2, added_count: 3, removed_count: 0, skipped_lead_ids: ["lead-skip"] });
+    const client = makeClient({ affected_leads: ["lead-a", "lead-b"], added_count: 3, removed_count: 0, skipped_lead_ids: ["lead-skip"] });
     await expect(manageLeadCollaborators([leadId], [userId], "add", "collaborator", client as never))
-      .resolves.toEqual({ affectedLeads: 2, addedCount: 3, removedCount: 0, skippedLeadIds: ["lead-skip"] });
+      .resolves.toEqual({ affectedLeads: 2, affectedLeadIds: ["lead-a", "lead-b"], addedCount: 3, removedCount: 0, skippedLeadIds: ["lead-skip"] });
+  });
+
+  it("derives alreadyPending from created=false when the legacy flag is absent", async () => {
+    const client = makeClient({ request_id: "request-1", status: "pending", created: false });
+    await expect(requestLeadCollaboration(leadId, "Please assist", client as never))
+      .resolves.toEqual({ requestId: "request-1", status: "pending", alreadyPending: true });
+  });
+
+  it("prefers an explicit already_pending boolean over created", async () => {
+    const client = makeClient({ request_id: "request-1", status: "pending", already_pending: false, created: false });
+    await expect(requestLeadCollaboration(leadId, null, client as never))
+      .resolves.toEqual({ requestId: "request-1", status: "pending", alreadyPending: false });
+  });
+
+  it("parses response lead and requester IDs and defaults missing IDs to empty strings", async () => {
+    const client = makeClient({ request_id: "request-1", lead_id: leadId, requester_user_id: userId, status: "approved" });
+    await expect(respondLeadCollaborationRequest("request-1", "approved", client as never))
+      .resolves.toEqual({ requestId: "request-1", leadId, requesterUserId: userId, status: "approved" });
+    const legacyClient = makeClient({ status: "denied" });
+    await expect(respondLeadCollaborationRequest("request-2", "denied", legacyClient as never))
+      .resolves.toEqual({ requestId: "request-2", leadId: "", requesterUserId: "", status: "denied" });
   });
 });
 

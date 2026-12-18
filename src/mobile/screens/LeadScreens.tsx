@@ -244,6 +244,18 @@ function focusFirstInvalidField(errors: Record<string, string>): void {
  */
 const NON_DUPLICATE_LEAD_STATUSES = ['lost', 'deleted'];
 
+/** Serialize a staged file so an offline lead can be recovered after reload. */
+function fileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error(`Could not preserve ${file.name} for offline recovery.`));
+    reader.onload = () => typeof reader.result === 'string'
+      ? resolve(reader.result)
+      : reject(new Error(`Could not preserve ${file.name} for offline recovery.`));
+    reader.readAsDataURL(file);
+  });
+}
+
 /** True when a lead may still be shown as a duplicate candidate. */
 function isDuplicateCandidateStatus(status?: string | null): boolean {
   const value = (status ?? '').trim().toLowerCase();
@@ -2005,12 +2017,21 @@ export const MobileLeadForm: React.FC<{
       // outbox as soon as the connection is back. The user is told what
       // happened instead of being shown a failure.
       if (!isOnline) {
+        const offlineAttachments = mode === 'create'
+          ? await Promise.all(stagedAttachments.flatMap((attachment) => attachment.localFile ? [
+              fileAsDataUrl(attachment.localFile).then((dataUrl) => ({
+                name: attachment.localFile!.name,
+                type: attachment.localFile!.type,
+                data_url: dataUrl,
+              })),
+            ] : []))
+          : [];
         const queued = enqueue({
           kind: mode === 'create' ? 'create_lead' : 'update_lead',
           label: mode === 'create' ? `New lead · ${formInput.full_name}` : `Lead update · ${formInput.full_name}`,
           payload:
             mode === 'create'
-              ? { lead: { ...payload, status: 'new' } }
+              ? { lead: { ...payload, status: 'new' }, offline_attachments: offlineAttachments }
               : { leadId: editingLead?.id, updates: updatePayload ?? payload },
         });
         // A refused mutation was never stored — the outbox already showed the

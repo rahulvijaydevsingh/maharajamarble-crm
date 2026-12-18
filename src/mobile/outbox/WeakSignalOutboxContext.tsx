@@ -18,6 +18,7 @@ import { useToast } from '@/hooks/use-toast';
 import { normalizePhone10 } from '@/lib/phone';
 import { supabase } from '@/integrations/supabase/client';
 import { requireSafeStaffName } from '@/mobile/lib/staffAttribution';
+import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment } from '@/lib/leadCollaboration';
 
 import type { OutboxMutation } from '@/mobile/types/crmTypes';
 import {
@@ -76,6 +77,7 @@ export interface WeakSignalOutboxContextValue {
   ) => Promise<void>;
   /** Drops a mutation without applying it. */
   discardOutboxMutation: (mutationId: string) => Promise<void>;
+  recoverDuplicateLeadAsActivity: (mutationId: string, leadId: string, requestCollab?: boolean, requestMessage?: string) => Promise<void>;
 }
 
 const WeakSignalOutboxContext = createContext<WeakSignalOutboxContextValue | undefined>(undefined);
@@ -726,6 +728,66 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
     [],
   );
 
+  const recoverDuplicateLeadAsActivity = useCallback(
+    async (mutationId: string, leadId: string, requestCollab = false, requestMessage = '') => {
+      const queue = await loadOutbox(userIdRef.current);
+      const target = queue.find((mutation) => mutation.id === mutationId);
+      if (!target || target.kind !== 'create_lead' || target.status !== 'needs_review' || target.conflictReason !== 'duplicate_db') return;
+      const userId = userIdRef.current;
+      if (!userId) throw new Error('Sign in again before recovering this queued lead.');
+      const lead = toRecord(target.payload.lead);
+      const name = readString(lead.name) || readString(lead.full_name) || 'Offline lead entry';
+      const notes = readString(lead.notes) || '';
+      const details = [
+        `Queued lead: ${name}`,
+        readString(lead.phone) ? `Phone: ${readString(lead.phone)}` : '',
+        readString(lead.site_location) ? `Site: ${readString(lead.site_location)}` : '',
+        notes ? `Notes: ${notes}` : '',
+      ].filter(Boolean).join('\n');
+      const uploaded: CrossOwnerActivityAttachment[] = [];
+      try {
+        const files = Array.isArray(target.payload.offline_attachments) ? target.payload.offline_attachments : [];
+        for (const rawFile of files) {
+          const attachment = toRecord(rawFile);
+          const dataUrl = readString(attachment.data_url);
+          const originalName = readString(attachment.name) || 'offline-attachment';
+          if (!dataUrl || !dataUrl.startsWith('data:')) throw new Error('A queued photo is not available as a durable offline attachment. The original lead is still queued.');
+          const blob = await (await fetch(dataUrl)).blob();
+          if (!blob.size || blob.size > 5 * 1024 * 1024) throw new Error('A queued attachment is empty or exceeds the 5 MB limit. The original lead is still queued.');
+          const safeName = `${crypto.randomUUID()}-${originalName.replace(/[^A-Za-z0-9._-]/g, '_')}`;
+          const filePath = buildCrossOwnerAttachmentPath(leadId, userId, safeName);
+          const { error: uploadError } = await supabase.storage.from('crm-attachments').upload(filePath, blob, {
+            upsert: false,
+            contentType: readString(attachment.type) || blob.type || 'application/octet-stream',
+          });
+          if (uploadError) throw uploadError;
+          uploaded.push({
+            id: crypto.randomUUID(), file_path: filePath, file_name: originalName,
+            mime_type: readString(attachment.type) || blob.type || 'application/octet-stream', file_size: blob.size,
+          });
+        }
+        await logCrossOwnerLeadActivity({
+          leadId,
+          activityType: 'custom_note',
+          title: `Offline lead duplicate recovery · ${name}`,
+          description: details || 'Offline lead details saved as activity after a duplicate was detected.',
+          metadata: { source: 'mobile_duplicate_outbox_recovery', client_mutation_id: target.client_mutation_id },
+          attachments: uploaded,
+          requestCollab,
+          requestMessage: requestCollab ? requestMessage.trim() || null : null,
+        });
+      } catch (error) {
+        if (uploaded.length) await supabase.storage.from('crm-attachments').remove(uploaded.map((attachment) => attachment.file_path));
+        const message = error instanceof Error ? error.message : 'Could not save queued lead details as activity.';
+        setLastError(message);
+        throw error;
+      }
+      setLastError(null);
+      commitQueueRef.current(removeFromOutbox(queue, mutationId));
+    },
+    [],
+  );
+
   const discardOutboxMutation = useCallback(
     async (mutationId: string) => {
       const queue = await loadOutbox(userIdRef.current);
@@ -753,12 +815,14 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
       syncOutboxNow,
       resolveOutboxConflict,
       discardOutboxMutation,
+      recoverDuplicateLeadAsActivity,
     }),
     [
       clearLastError,
       conflictCount,
       discardOutboxMutation,
       enqueue,
+      recoverDuplicateLeadAsActivity,
       isOnline,
       isSyncingOutbox,
       lastError,
@@ -802,5 +866,6 @@ export function useWeakSignalOutbox(): WeakSignalOutboxContextValue {
     syncOutboxNow: async () => undefined,
     resolveOutboxConflict: async () => undefined,
     discardOutboxMutation: async () => undefined,
+    recoverDuplicateLeadAsActivity: async () => undefined,
   };
 }

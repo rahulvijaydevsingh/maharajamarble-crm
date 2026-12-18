@@ -1834,8 +1834,13 @@ export const PendingOutboxDrawer: React.FC<{
   open: boolean;
   onClose: () => void;
 }> = ({ open, onClose }) => {
-  const { outbox, isOnline, isSyncingOutbox, syncOutboxNow, resolveOutboxConflict } =
+  const { outbox, isOnline, isSyncingOutbox, syncOutboxNow, resolveOutboxConflict, recoverDuplicateLeadAsActivity } =
     useWeakSignalOutbox();
+  const { leads } = useLeads();
+  const [recoveryLeadIds, setRecoveryLeadIds] = useState<Record<string, string>>({});
+  const [recoveryCollab, setRecoveryCollab] = useState<Record<string, boolean>>({});
+  const [recoveringId, setRecoveringId] = useState<string | null>(null);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
 
   if (!open) return null;
 
@@ -1937,6 +1942,24 @@ export const PendingOutboxDrawer: React.FC<{
                     )}
                   </div>
                 )}
+                {item.status === 'needs_review' && item.kind === 'create_lead' && item.conflictReason === 'duplicate_db' && (() => {
+                  const queuedLead = item.payload.lead as Record<string, unknown> | undefined;
+                  const phoneDigits = String(queuedLead?.phone ?? '').replace(/\D/g, '').slice(-10);
+                  const candidates = leads.filter((lead) => phoneDigits.length === 10 && String(lead.phone ?? '').replace(/\D/g, '').slice(-10) === phoneDigits);
+                  return (
+                    <div className="space-y-2 pt-2 border-t border-[#FECACA]">
+                      <label className="block text-xs font-semibold text-[#1A1A2E]" htmlFor={`recovery-lead-${item.id}`}>Existing lead for recovery</label>
+                      <select id={`recovery-lead-${item.id}`} value={recoveryLeadIds[item.id] ?? ''} onChange={(event) => setRecoveryLeadIds((current) => ({ ...current, [item.id]: event.target.value }))} className="w-full min-h-[44px] rounded-[10px] border border-[#E2E8F0] bg-white px-3 text-sm">
+                        <option value="">Select a matching lead</option>
+                        {candidates.map((lead) => <option key={lead.id} value={lead.id}>{lead.name} · {lead.assigned_to || 'Unassigned'}</option>)}
+                      </select>
+                      {candidates.length === 0 && <p className="text-xs text-[#47464C]">No matching lead is available in this list. Refresh lead data or discard the queued entry.</p>}
+                      <label className="flex items-center gap-2 text-xs text-[#1A1A2E]"><input type="checkbox" checked={recoveryCollab[item.id] ?? false} onChange={(event) => setRecoveryCollab((current) => ({ ...current, [item.id]: event.target.checked }))} />Also request collaboration</label>
+                      {recoveryError && recoveringId === item.id && <p role="alert" className="text-xs text-[#DC2626]">{recoveryError}</p>}
+                      <button type="button" disabled={!isOnline || !recoveryLeadIds[item.id] || recoveringId === item.id} onClick={() => { setRecoveringId(item.id); setRecoveryError(null); void recoverDuplicateLeadAsActivity(item.id, recoveryLeadIds[item.id], recoveryCollab[item.id] ?? false).then(() => setRecoveryLeadIds((current) => { const next = { ...current }; delete next[item.id]; return next; })).catch((error: unknown) => setRecoveryError(error instanceof Error ? error.message : 'Recovery failed; the queued lead is still available.')).finally(() => setRecoveringId(null)); }} className="w-full min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50">{recoveringId === item.id ? 'Saving activity…' : 'Save as Activity on Existing Lead'}</button>
+                    </div>
+                  );
+                })()}
               </div>
             ))
           )}

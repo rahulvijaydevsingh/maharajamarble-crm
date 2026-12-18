@@ -935,8 +935,9 @@ export function EnhancedTaskTable({
         const updatedTaskIds = results.flatMap((result, index) =>
           result.status === "fulfilled" ? [selectedTasks[index]] : [],
         );
-        const resolvedAssigneeName = results.find((result) => result.status === "fulfilled")?.status === "fulfilled"
-          ? (results.find((result) => result.status === "fulfilled") as PromiseFulfilledResult<Task>).value.assigned_to.trim()
+        const firstFulfilled = results.find((result) => result.status === "fulfilled");
+        const resolvedAssigneeName = firstFulfilled?.status === "fulfilled"
+          ? String(firstFulfilled.value?.assigned_to ?? "").trim()
           : "";
         if (updatedTaskIds.length > 0 && resolvedAssigneeName &&
           resolvedAssigneeName.toLowerCase() !== "unassigned" && resolvedAssigneeName !== "__unassigned__") {

@@ -37,6 +37,10 @@ import { PlusCodeLink } from '@/components/shared/PlusCodeLink';
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
 import { realtimeRegistry } from '@/lib/realtimeRegistry';
 import { isProfessionalDesignation } from '@/lib/professionalResolver';
+import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
+import { LeadCollaborationBanner } from '@/components/leads/LeadCollaborationBanner';
+import { LeadCollaboratorsSection } from '@/components/leads/LeadCollaboratorsSection';
 import {
   ProfessionalLeadLink,
   resolveLinkedProfessionalsForLead,
@@ -73,6 +77,10 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
   const { professionals } = useProfessionals();
   const { toast } = useToast();
   const { logActivity } = useLogActivity();
+  const { profile } = useAuth();
+  const { role } = usePermissions();
+  const assignedOwner = String(lead.assigned_to ?? '').trim().toLocaleLowerCase();
+  const canManageOwnerFields = role === 'admin' || role === 'super_admin' || Boolean(assignedOwner && [profile?.full_name, profile?.email].some((value) => String(value ?? '').trim().toLocaleLowerCase() === assignedOwner));
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [latestActivity, setLatestActivity] = useState<{
     activity_type: string;
@@ -169,6 +177,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
   const priorityConfig = PRIORITY_LEVELS[lead.priority] || { label: 'Medium', color: 'text-yellow-700', bgColor: 'bg-yellow-50' };
   
   const handleStatusChange = async (newStatus: string) => {
+    if (!canManageOwnerFields) return;
     if (newStatus === 'lost' || newStatus === 'pending_lost') {
       onMarkAsLost?.();
       return;
@@ -227,6 +236,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
 
   return (
     <div className="space-y-6">
+      <LeadCollaborationBanner leadId={lead.id} assignedTo={lead.assigned_to} />
       {/* Header with Edit Button */}
       <div className="flex justify-between items-start">
         <div className="flex items-center gap-4">
@@ -240,10 +250,10 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
             <p className="text-muted-foreground capitalize">{lead.designation}</p>
           </div>
         </div>
-        <Button variant="outline" onClick={onEdit}>
+        {canManageOwnerFields && <Button variant="outline" onClick={onEdit}>
           <Edit className="h-4 w-4 mr-2" />
           Edit Lead
-        </Button>
+        </Button>}
       </div>
 
       {/* Status & Priority Cards */}
@@ -254,7 +264,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
             <Select 
               value={lead.status} 
               onValueChange={handleStatusChange}
-              disabled={updatingStatus}
+              disabled={updatingStatus || !canManageOwnerFields}
             >
               <SelectTrigger className="w-full h-auto p-0 border-0 bg-transparent">
                 <SelectValue>
@@ -489,6 +499,8 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                 )}
               </div>
             </div>
+
+            <LeadCollaboratorsSection leadId={lead.id} assignedTo={lead.assigned_to} />
 
             {/* Follow-up Dates */}
             <Separator />

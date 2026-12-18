@@ -86,6 +86,8 @@ import { MobileAttachmentPreviewModal } from '@/mobile/components/MobileAttachme
 import { MobileAddActivitySheet } from '@/mobile/components/MobileAddActivitySheet';
 import { MobileLogVisitSheet } from '@/mobile/components/MobileLogVisitSheet';
 import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
+import { LeadCollaborationBanner } from '@/components/leads/LeadCollaborationBanner';
+import { LeadCollaboratorsSection } from '@/components/leads/LeadCollaboratorsSection';
 import { resolveEntityProfileTab } from '@/mobile/lib/entityProfileTaskRouting';
 
 import { supabase } from '@/integrations/supabase/client';
@@ -1940,6 +1942,16 @@ export const EntityProfilePage: React.FC<{
               ) : null}
             </section>
 
+            {lead ? (
+              <section className="bg-white border border-[#E2E8F0] rounded-[12px] p-4 space-y-4" aria-label="Project Details collaboration">
+                <h2 className="font-utility text-xs font-bold uppercase tracking-wider text-[#47464C]">
+                  Project Details
+                </h2>
+                <LeadCollaborationBanner leadId={lead.id} assignedTo={lead.assigned_to} />
+                <LeadCollaboratorsSection leadId={lead.id} assignedTo={lead.assigned_to} />
+              </section>
+            ) : null}
+
             {/* Reminders */}
             <section className="bg-white border border-[#E2E8F0] rounded-[12px] p-4 space-y-2">
               <h2 className="font-utility text-xs font-bold uppercase tracking-wider text-[#47464C]">
@@ -2579,6 +2591,8 @@ export const EntityProfilePage: React.FC<{
         entityId={entityId}
         entityName={entityName}
         onOpenChange={setAddActivityOpen}
+        blindDrop={Boolean(lead && !checkIsAdmin() && String(lead.assigned_to || '').trim().toLowerCase() !== String(profile?.full_name || '').trim().toLowerCase())}
+        onSwitchToLogVisit={() => { setAddActivityOpen(false); setLogVisitOpen(true); }}
         onLogged={() => { void refetchActivities(); }}
       />
       {canLogVisit ? (
@@ -2588,6 +2602,7 @@ export const EntityProfilePage: React.FC<{
           entityId={entityId}
           entityName={entityName}
           existingPlusCode={entityPlusCode}
+          blindDrop={Boolean(lead && !checkIsAdmin() && String(lead.assigned_to || '').trim().toLowerCase() !== String(profile?.full_name || '').trim().toLowerCase())}
           onOpenChange={setLogVisitOpen}
           onLogged={() => { void refetchActivities(); }}
         />

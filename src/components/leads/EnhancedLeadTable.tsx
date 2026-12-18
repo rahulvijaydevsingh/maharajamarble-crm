@@ -108,6 +108,7 @@ import { AdvancedRule } from "@/lib/filterRuleEngine";
 import { ScrollableTableContainer } from "@/components/shared/ScrollableTableContainer";
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
 import { extractReferredBy } from '@/lib/referredBy';
+import { BulkCollaborateDialog } from '@/components/leads/BulkCollaborateDialog';
 
 const COLUMN_VISIBILITY_KEY = "leads_column_visibility";
 
@@ -247,6 +248,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   const [bulkActionType, setBulkActionType] = useState<string>("");
   const [bulkActionValue, setBulkActionValue] = useState("");
   const [bulkTaskDialogOpen, setBulkTaskDialogOpen] = useState(false);
+  const [bulkCollaborateOpen, setBulkCollaborateOpen] = useState(false);
   
   // Pending tasks popover
   const [tasksPopoverLeadId, setTasksPopoverLeadId] = useState<string | null>(null);
@@ -1168,6 +1170,9 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
                 )}
                 {canEdit("leads") && (
                   <>
+                    <DropdownMenuItem onClick={() => setBulkCollaborateOpen(true)}>
+                      <Users className="mr-2 h-4 w-4" />Bulk Collaborate
+                    </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => { setBulkActionType("assigned_to"); setBulkActionDialogOpen(true); }}>
                       <Users className="mr-2 h-4 w-4" />Assign To
                     </DropdownMenuItem>
@@ -1362,6 +1367,8 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
         onDelete={handleDeleteFilter}
         getFilterCount={getFilterCount}
       />
+
+      <BulkCollaborateDialog open={bulkCollaborateOpen} onOpenChange={setBulkCollaborateOpen} leadIds={selectedLeads} />
 
       {/* Bulk Action Dialog */}
       <Dialog open={bulkActionDialogOpen} onOpenChange={setBulkActionDialogOpen}>

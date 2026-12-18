@@ -89,8 +89,11 @@ AS $function$
 DECLARE v_uid uuid := (SELECT auth.uid()); v_name text; v_email text; v_role text;
 BEGIN
   IF p_lead_id IS NULL OR v_uid IS NULL THEN RETURN false; END IF;
-  SELECT a.full_name,a.email,a.role INTO v_name,v_email,v_role
-  FROM public.get_authenticated_active_actor() a LIMIT 1;
+  BEGIN
+    SELECT a.full_name,a.email,a.role INTO v_name,v_email,v_role
+    FROM public.get_authenticated_active_actor() a LIMIT 1;
+  EXCEPTION WHEN insufficient_privilege THEN RETURN false;
+  END;
   IF NOT public.is_working_staff_role(v_role) THEN RETURN false; END IF;
   IF NOT EXISTS(SELECT 1 FROM public.leads l WHERE l.id=p_lead_id
     AND l.deleted_at IS NULL AND lower(COALESCE(l.status,''))<>'deleted') THEN
@@ -114,7 +117,10 @@ AS $function$
 DECLARE v_role text;
 BEGIN
   IF p_lead_id IS NULL OR (SELECT auth.uid()) IS NULL THEN RETURN false; END IF;
-  SELECT a.role INTO v_role FROM public.get_authenticated_active_actor() a LIMIT 1;
+  BEGIN
+    SELECT a.role INTO v_role FROM public.get_authenticated_active_actor() a LIMIT 1;
+  EXCEPTION WHEN insufficient_privilege THEN RETURN false;
+  END;
   RETURN public.is_working_staff_role(v_role)
     AND EXISTS(SELECT 1 FROM public.leads l WHERE l.id=p_lead_id
       AND l.deleted_at IS NULL AND COALESCE(l.is_converted,false)=false
@@ -129,8 +135,11 @@ AS $function$
 DECLARE v_role text; v_name text;
 BEGIN
   IF p_lead_id IS NULL OR (SELECT auth.uid()) IS NULL THEN RETURN false; END IF;
-  SELECT a.role,a.full_name INTO v_role,v_name
-  FROM public.get_authenticated_active_actor() a LIMIT 1;
+  BEGIN
+    SELECT a.role,a.full_name INTO v_role,v_name
+    FROM public.get_authenticated_active_actor() a LIMIT 1;
+  EXCEPTION WHEN insufficient_privilege THEN RETURN false;
+  END;
   IF NOT public.is_working_staff_role(v_role) THEN RETURN false; END IF;
   IF public.is_admin() THEN
     RETURN EXISTS(SELECT 1 FROM public.leads l WHERE l.id=p_lead_id
@@ -408,7 +417,7 @@ BEGIN
   END IF;
 
   v_is_mine:=public.is_assigned_to_me(v_match.assigned_to) OR public.is_assigned_to_me(v_match.created_by);
-  IF v_is_mine THEN v_collaboration_status:='owner';
+  IF v_is_mine OR public.is_admin() THEN v_collaboration_status:='owner';
   ELSIF EXISTS(SELECT 1 FROM public.lead_collaborators lc WHERE lc.lead_id=v_match.id AND lc.user_id=v_actor.user_id) THEN
     v_collaboration_status:='collaborator';
   ELSIF public.has_lead_task_or_collab_access(v_match.id) THEN v_collaboration_status:='task_access';
@@ -595,7 +604,8 @@ BEGIN
     RETURN jsonb_build_object('request_id',v_request_id,'status',v_status,'created',false);
   END IF;
   SELECT p.id INTO v_owner_id FROM public.profiles p WHERE p.is_active IS TRUE
-    AND lower(btrim(COALESCE(p.full_name,'')))=lower(btrim(COALESCE(v_lead.assigned_to,'')))
+    AND (lower(btrim(COALESCE(p.full_name,'')))=lower(btrim(COALESCE(v_lead.assigned_to,'')))
+      OR lower(btrim(COALESCE(p.email,'')))=lower(btrim(COALESCE(v_lead.assigned_to,''))))
     ORDER BY p.created_at LIMIT 1;
   IF v_owner_id IS NOT NULL THEN
     IF v_owner_id<>v_actor.user_id THEN
@@ -648,7 +658,8 @@ BEGIN
     CASE WHEN v_decision='approved' THEN v_actor.full_name||' approved your collaboration request.'
       ELSE v_actor.full_name||' denied your collaboration request. A 24-hour cooldown applies.' END,
     CASE WHEN v_decision='approved' THEN 'success' ELSE 'warning' END,'lead',v_req.lead_id);
-  RETURN jsonb_build_object('request_id',p_request_id,'status',v_decision);
+  RETURN jsonb_build_object('request_id',p_request_id,'lead_id',v_req.lead_id,
+    'requester_user_id',v_req.requester_user_id,'status',v_decision);
 END;
 $function$;
 
@@ -941,10 +952,13 @@ $old$;
 $new$;
 BEGIN
   SELECT pg_get_functiondef('public.sync_task_reminders_on_task_change()'::regprocedure) INTO v_def;
-  IF position(v_old IN v_def)=0 THEN
+  IF position(v_new IN v_def)>0 THEN
+    NULL;
+  ELSIF position(v_old IN v_def)=0 THEN
     RAISE EXCEPTION 'Expected task reminder metadata branch was not found; refusing unexpected function replacement';
+  ELSE
+    EXECUTE replace(v_def,v_old,v_new);
   END IF;
-  EXECUTE replace(v_def,v_old,v_new);
 END;
 $migration$;
 

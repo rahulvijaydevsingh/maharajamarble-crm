@@ -59,6 +59,7 @@ export interface RespondCollaborationResult {
 
 export interface ManageCollaboratorsResult {
   affectedLeads: number;
+  affectedLeadIds: string[];
   addedCount: number;
   removedCount: number;
   skippedLeadIds: string[];
@@ -229,7 +230,10 @@ export async function requestLeadCollaboration(
   return {
     requestId,
     status: asString(data.status) || "pending",
-    alreadyPending: asBoolean(data.already_pending),
+    alreadyPending:
+      typeof data.already_pending === "boolean"
+        ? data.already_pending
+        : data.created === false,
   };
 }
 
@@ -284,7 +288,10 @@ export async function manageLeadCollaborators(
   }
 
   return {
-    affectedLeads: asNumber(data.affected_leads, 0),
+    affectedLeads: Array.isArray(data.affected_leads)
+      ? data.affected_leads.length
+      : asNumber(data.affected_leads, 0),
+    affectedLeadIds: asStringArray(data.affected_lead_ids ?? data.affected_leads),
     addedCount: asNumber(data.added_count, 0),
     removedCount: asNumber(data.removed_count, 0),
     skippedLeadIds: asStringArray(data.skipped_lead_ids),

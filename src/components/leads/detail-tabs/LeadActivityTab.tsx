@@ -37,6 +37,8 @@ import {
 } from "@/components/ui/dialog";
 import { format, isToday, isYesterday, isThisWeek } from 'date-fns';
 import { useToast } from '@/hooks/use-toast';
+import { useAuth } from '@/contexts/AuthContext';
+import { useLeadCollaboration } from '@/hooks/useLeadCollaboration';
 
 interface LeadActivityTabProps {
   lead: Lead;
@@ -47,6 +49,8 @@ interface LeadActivityTabProps {
 export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersTab }: LeadActivityTabProps) {
   const { activities, loading, hasMore, loadMore, deleteActivity, updateActivity, refetch } = useActivityLog(lead.id);
   const { role } = usePermissions();
+  const { user, profile } = useAuth();
+  const { collaborators, manageCollaborators } = useLeadCollaboration(lead.id);
   const { openTask } = useTaskDetailModal();
   const { toast } = useToast();
   const isAdmin = role === 'admin' || role === 'super_admin';
@@ -182,7 +186,11 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
     }
   };
 
-  const canAddManualEntry = isAdmin;
+  const ownerName = String(lead.assigned_to ?? '').trim().toLocaleLowerCase();
+  const isOwner = Boolean(ownerName && [profile?.full_name, profile?.email].some((value) => String(value ?? '').trim().toLocaleLowerCase() === ownerName));
+  const canManageOwnerFields = isAdmin || isOwner;
+  const isCollaborator = collaborators.some((collaborator) => collaborator.user_id === user?.id);
+  const canAddManualEntry = canManageOwnerFields || isCollaborator;
 
   return (
     <div className="flex flex-col h-full">
@@ -247,6 +255,17 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
                       key={activity.id}
                       activity={activity}
                       isAdmin={isAdmin}
+                      onGrantCollaboration={canManageOwnerFields && activity.metadata?.cross_owner_drop === true && Boolean(activity.user_id) && !collaborators.some((collaborator) => collaborator.user_id === activity.user_id)
+                        ? async () => {
+                            if (!activity.user_id) return;
+                            try {
+                              await manageCollaborators({ leadIds: [lead.id], userIds: [activity.user_id], action: 'add' });
+                              toast({ title: 'Collaboration granted', description: 'This teammate can now access the lead.' });
+                            } catch (error) {
+                              toast({ title: 'Could not grant collaboration', description: error instanceof Error ? error.message : 'Try again.', variant: 'destructive' });
+                            }
+                          }
+                        : undefined}
                       onEdit={() => handleEditOpen(activity)}
                       onDelete={setActivityToDelete}
                       onViewTask={(taskId) => openTask(taskId)}
@@ -290,6 +309,8 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
         open={showAddDialog}
         onOpenChange={setShowAddDialog}
         leadId={lead.id}
+        blindDrop={!canManageOwnerFields}
+        onLogged={() => { void refetch(); }}
       />
 
       {/* Delete Confirmation Dialog */}
