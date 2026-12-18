@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
 import { AddManualActivityDialog } from "@/components/leads/activity/AddManualActivityDialog";
 import { useLeadCollaboration } from "@/hooks/useLeadCollaboration";
 import type { LeadPhoneDuplicateResult } from "@/lib/leadDuplicateCheck";
@@ -21,6 +22,16 @@ export function DuplicateLeadActionDialog({ open, onOpenChange, match }: Duplica
   const { requestCollaboration, isMutating } = useLeadCollaboration(leadId);
   const [activityOpen, setActivityOpen] = useState(false);
   const [message, setMessage] = useState("");
+  /** REVIEW FIX: the optional note travels with the request RPC. */
+  const [requestNote, setRequestNote] = useState("");
+  // REVIEW FIX #5: open/lead changes reset every piece of dialog state — a
+  // stale "sent" banner or half-typed note from the previous match must
+  // never leak into the next one.
+  useEffect(() => {
+    setMessage("");
+    setRequestNote("");
+    setActivityOpen(false);
+  }, [open, leadId]);
   const requestAllowed = Boolean(
     match && match.isMine === false &&
     match.collaborationStatus !== "owner" &&
@@ -34,7 +45,7 @@ export function DuplicateLeadActionDialog({ open, onOpenChange, match }: Duplica
     if (!leadId) return;
     setMessage("");
     try {
-      const result = await requestCollaboration({ id: leadId });
+      const result = await requestCollaboration({ id: leadId, message: requestNote.trim() || null });
       setMessage(result.alreadyPending ? "A collaboration request is already pending." : "Collaboration request sent.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not request collaboration.");
@@ -58,12 +69,30 @@ export function DuplicateLeadActionDialog({ open, onOpenChange, match }: Duplica
               {displayToken(match.matchScope)}{match.status ? ` · ${displayToken(match.status)}` : ""}
               {match.matchedOn ? ` · matched on ${displayToken(match.matchedOn)}` : ""}
             </p>
+            {/* REVIEW FIX #5: pending and denied-cooldown states are always
+                visible — the user must never guess why the request button is
+                hidden or when they may ask again. */}
+            {match.isMine === false && match.collaborationStatus === "pending" && (
+              <p role="status" className="text-sm font-medium text-amber-700">Collaboration request pending approval</p>
+            )}
+            {match.isMine === false && match.collaborationStatus === "denied_cooldown" && (
+              <p role="status" className="text-sm font-medium text-destructive">Collaboration request denied — 24-hour cooldown active</p>
+            )}
             <div className="flex flex-wrap gap-2">
               {leadId && <Button type="button" onClick={() => { onOpenChange(false); setActivityOpen(true); }}>Log Activity</Button>}
               {requestAllowed && <Button type="button" variant="outline" disabled={isMutating} onClick={() => void requestAccess()}>
                 {isMutating ? "Sending…" : "Request Collaboration"}
               </Button>}
             </div>
+            {requestAllowed && (
+              <Textarea
+                rows={2}
+                value={requestNote}
+                onChange={(event) => setRequestNote(event.target.value)}
+                placeholder="Optional message to the lead owner"
+                aria-label="Collaboration request message"
+              />
+            )}
             {message && <p role="status" className="text-sm text-muted-foreground">{message}</p>}
           </div>}
         </DialogContent>
