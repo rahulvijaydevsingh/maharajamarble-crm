@@ -1,6 +1,33 @@
 // Automation System Constants
 
 import { EntityType, TriggerType, ActionType, EntityField, TemplateVariable } from "@/types/automation";
+import {
+  AUTOMATION_ALLOWED_ROLE_TAGS,
+  AUTOMATION_ROLE_PRIVILEGE_ORDER,
+} from "@/lib/automationCrossOwner";
+
+/**
+ * Live Control-Panel lead statuses for the Automation Builder.
+ *
+ * The builder must offer the SAME status vocabulary the leads table actually
+ * stores — including the configurable Control-Panel statuses
+ * ("in-progress", "on-hold") and the lost-approval intermediate state
+ * ("pending_lost"), which the desktop board and task partitioning already
+ * treat as first-class values.
+ */
+export const LEAD_STATUS_FIELD_OPTIONS = [
+  { value: "new", label: "New" },
+  { value: "contacted", label: "Contacted" },
+  { value: "qualified", label: "Qualified" },
+  { value: "in-progress", label: "In Progress" },
+  { value: "negotiation", label: "Negotiation" },
+  { value: "quoted", label: "Quoted" },
+  { value: "on-hold", label: "On Hold" },
+  { value: "pending_lost", label: "Pending Lost" },
+  { value: "won", label: "Won" },
+  { value: "lost", label: "Lost" },
+  { value: "dead", label: "Dead" },
+] as const;
 
 export const ENTITY_TYPES: { value: EntityType; label: string; icon: string }[] = [
   { value: "leads", label: "Leads", icon: "UserPlus" },
@@ -57,6 +84,7 @@ export const ACTION_TYPES: { value: ActionType; label: string; description: stri
   { value: "execute_webhook", label: "Execute Webhook", description: "Call external API endpoints", icon: "Webhook", category: "Integration" },
   { value: "trigger_automation", label: "Trigger Automation", description: "Chain to another automation rule", icon: "RefreshCw", category: "Advanced" },
   { value: "handle_lead_tasks", label: "Handle Lead Tasks", description: "Cancel, reassign, or complete all open tasks on a lead", icon: "ListChecks", category: "Records" },
+  { value: "auto_add_collaborator", label: "Auto Add Collaborator", description: "Grant the activity author collaborator access on the lead", icon: "Users", category: "Records" },
 ];
 
 export const FIELD_CHANGE_WHEN_OPTIONS = [
@@ -149,12 +177,31 @@ export const NOTIFICATION_PRIORITIES = [
 export const RECIPIENT_OPTIONS = [
   { value: "trigger.assigned_to", label: "Assigned User (from trigger record)" },
   { value: "trigger.created_by", label: "Created By (from trigger record)" },
+  { value: "lead_owner", label: "Lead Owner (falls back to admins when unassigned)" },
+  { value: "lead_collaborators", label: "Approved Lead Collaborators" },
   { value: "specific_user", label: "Specific User(s)" },
   { value: "all_managers", label: "All Managers" },
   { value: "all_admins", label: "All Admins" },
   { value: "all_sales_team", label: "All Sales Team" },
   { value: "custom_email", label: "Custom Email Address(es)" },
 ];
+
+/** Role-tag choices for the Auto Add Collaborator action. */
+export const COLLABORATOR_ROLE_TAG_OPTIONS = AUTOMATION_ALLOWED_ROLE_TAGS.map((tag) => ({
+  value: tag,
+  label:
+    tag === "collaborator"
+      ? "Collaborator"
+      : tag === "field_support"
+        ? "Field Support"
+        : "Showroom Assist",
+}));
+
+/** Role choices for the computed `actor_role` condition field. */
+export const ACTOR_ROLE_FIELD_OPTIONS = AUTOMATION_ROLE_PRIVILEGE_ORDER.map((role) => ({
+  value: role,
+  label: role.replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase()),
+}));
 
 export const RECORD_TYPES_FOR_CREATE = [
   { value: "task", label: "Task", icon: "CheckSquare" },
@@ -195,14 +242,7 @@ export const ENTITY_FIELDS: Record<EntityType, EntityField[]> = {
     { name: "alternate_phone", label: "Alternate Phone", type: "text", editable: true },
     { name: "email", label: "Email", type: "text", editable: true },
     { name: "status", label: "Status", type: "select", editable: true, options: [
-      { value: "new", label: "New" },
-      { value: "contacted", label: "Contacted" },
-      { value: "qualified", label: "Qualified" },
-      { value: "negotiation", label: "Negotiation" },
-      { value: "quoted", label: "Quoted" },
-      { value: "won", label: "Won" },
-      { value: "lost", label: "Lost" },
-      { value: "dead", label: "Dead" },
+      ...LEAD_STATUS_FIELD_OPTIONS,
     ]},
     { name: "source", label: "Source", type: "select", editable: true, options: [
       { value: "walk_in", label: "Walk-in" },
@@ -478,6 +518,16 @@ export const ENTITY_FIELDS: Record<EntityType, EntityField[]> = {
     { name: "travel_speed_kmh", label: "Travel Speed (km/h)", type: "number", editable: false },
     { name: "plus_code", label: "Plus Code", type: "text", editable: false },
     { name: "entity_name", label: "Entity Name", type: "text", editable: false },
+    // Cross-owner computed fields (merged by run-automations from the lead,
+    // the approved collaborators and the resolved actor profile).
+    { name: "lead_name", label: "Lead Name (computed)", type: "text", editable: false },
+    { name: "lead_owner_name", label: "Lead Owner Name (computed)", type: "text", editable: false },
+    { name: "actor_is_lead_owner", label: "Actor Is Lead Owner (computed)", type: "boolean", editable: false },
+    { name: "actor_is_approved_collaborator", label: "Actor Is Approved Collaborator (computed)", type: "boolean", editable: false },
+    { name: "actor_role", label: "Actor Role (computed)", type: "select", editable: false, options: [
+      ...ACTOR_ROLE_FIELD_OPTIONS,
+    ]},
+    { name: "cross_owner_activity", label: "Is Cross-Owner Activity (computed)", type: "boolean", editable: false },
   ],
   performance: [
     { name: "activity_score", label: "Activity Score", type: "number", editable: false },
@@ -519,6 +569,7 @@ export const DUE_DATE_OPTIONS = [
 export const ASSIGNEE_OPTIONS = [
   { value: "trigger.assigned_to", label: "Same as trigger record's assigned_to" },
   { value: "trigger.created_by", label: "Record creator" },
+  { value: "lead_owner", label: "Lead owner (resolved from the lead)" },
   { value: "specific_user", label: "Specific user" },
   { value: "round_robin", label: "Round-robin assignment" },
 ];
