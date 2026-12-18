@@ -39,6 +39,7 @@ import { realtimeRegistry } from '@/lib/realtimeRegistry';
 import { isProfessionalDesignation } from '@/lib/professionalResolver';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useLeadCollaboration } from '@/hooks/useLeadCollaboration';
 import { LeadCollaborationBanner } from '@/components/leads/LeadCollaborationBanner';
 import { LeadCollaboratorsSection } from '@/components/leads/LeadCollaboratorsSection';
 import {
@@ -77,10 +78,48 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
   const { professionals } = useProfessionals();
   const { toast } = useToast();
   const { logActivity } = useLogActivity();
-  const { profile } = useAuth();
+  const { profile, user } = useAuth();
   const { role } = usePermissions();
   const assignedOwner = String(lead.assigned_to ?? '').trim().toLocaleLowerCase();
   const canManageOwnerFields = role === 'admin' || role === 'super_admin' || Boolean(assignedOwner && [profile?.full_name, profile?.email].some((value) => String(value ?? '').trim().toLocaleLowerCase() === assignedOwner));
+  // REVIEW FIX: an APPROVED collaborator may enrich the lead through the
+  // collaboration RPCs — append material interests and fill a BLANK site
+  // Plus Code — even though every other owner-field edit stays locked
+  // behind `canManageOwnerFields`.
+  const { collaborators, appendMaterials, fillPlusCode, isMutating: isMutatingCollab } = useLeadCollaboration(lead.id);
+  const isApprovedCollaborator = Boolean(
+    !canManageOwnerFields && user?.id && collaborators.some((collaborator) => collaborator.user_id === user.id),
+  );
+  const [collabMaterialInput, setCollabMaterialInput] = useState('');
+  const [collabPlusCodeInput, setCollabPlusCodeInput] = useState('');
+
+  const handleCollabAppendMaterial = async () => {
+    const trimmed = collabMaterialInput.trim();
+    if (!trimmed) return;
+    try {
+      await appendMaterials({ id: lead.id, materials: [trimmed] });
+      setCollabMaterialInput('');
+      toast({ title: 'Material interest added' });
+    } catch (error) {
+      toast({ title: 'Could not add material', description: error instanceof Error ? error.message : 'Try again.', variant: 'destructive' });
+    }
+  };
+
+  const handleCollabSavePlusCode = async () => {
+    const trimmed = collabPlusCodeInput.trim();
+    if (!trimmed) return;
+    try {
+      const result = await fillPlusCode({ id: lead.id, plusCode: trimmed });
+      if (result.updated) {
+        setCollabPlusCodeInput('');
+        toast({ title: 'Site Plus Code saved' });
+      } else {
+        toast({ title: 'Plus Code not saved', description: 'A Site Plus Code is already saved for this lead.' });
+      }
+    } catch (error) {
+      toast({ title: 'Could not save Plus Code', description: error instanceof Error ? error.message : 'Try again.', variant: 'destructive' });
+    }
+  };
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [latestActivity, setLatestActivity] = useState<{
     activity_type: string;
@@ -410,6 +449,33 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                 </div>
               </div>
             )}
+
+            {/* REVIEW FIX: a blank site Plus Code can be filled by an approved
+                collaborator through the collaboration RPC (blank-only — a
+                concurrent value is never overwritten). */}
+            {!lead.site_plus_code?.trim() && isApprovedCollaborator && (
+              <div className="flex items-center gap-3">
+                <div className="h-9 w-9 rounded-full bg-muted flex items-center justify-center">
+                  <MapPin className="h-4 w-4 text-muted-foreground" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs text-muted-foreground">Site Plus Code</div>
+                  <div className="mt-1 flex gap-2">
+                    <input
+                      type="text"
+                      value={collabPlusCodeInput}
+                      onChange={(event) => setCollabPlusCodeInput(event.target.value)}
+                      placeholder="e.g. 7J4V5+2X Jaipur"
+                      aria-label="Add Site Plus Code"
+                      className="h-8 min-w-0 flex-1 rounded-md border px-2 text-sm"
+                    />
+                    <Button type="button" size="sm" variant="outline" disabled={!collabPlusCodeInput.trim() || isMutatingCollab} onClick={() => void handleCollabSavePlusCode()}>
+                      Save
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -458,6 +524,24 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                         </Badge>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {/* REVIEW FIX: an approved collaborator can append material
+                    interests without owning the lead. */}
+                {isApprovedCollaborator && (
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={collabMaterialInput}
+                      onChange={(event) => setCollabMaterialInput(event.target.value)}
+                      placeholder="Add material interest"
+                      aria-label="Add material interest"
+                      className="h-8 min-w-0 flex-1 rounded-md border px-2 text-sm"
+                    />
+                    <Button type="button" size="sm" variant="outline" disabled={!collabMaterialInput.trim() || isMutatingCollab} onClick={() => void handleCollabAppendMaterial()}>
+                      Add
+                    </Button>
                   </div>
                 )}
               </div>
