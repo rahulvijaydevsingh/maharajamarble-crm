@@ -109,7 +109,11 @@ import {
   formatDuplicateLeadBlockMessage,
   formatDuplicateLeadInfoMessage,
   isDuplicateLeadDbError,
+  type LeadPhoneDuplicateResult,
 } from '@/lib/leadDuplicateCheck';
+import { requestLeadCollaboration } from '@/lib/leadCollaboration';
+import { MobileAddActivitySheet } from '@/mobile/components/MobileAddActivitySheet';
+import { MobileLogVisitSheet } from '@/mobile/components/MobileLogVisitSheet';
 
 import { SubHeader } from '@/mobile/shell/MobileShell';
 import { useWeakSignalOutbox } from '@/mobile/outbox/WeakSignalOutboxContext';
@@ -669,6 +673,11 @@ export const MobileLeadForm: React.FC<{
   const [duplicateHint, setDuplicateHint] = useState<LiveLead | null>(null);
   const [remoteDuplicateState, setRemoteDuplicateState] = useState<'idle' | 'checking' | 'blocked' | 'allowed_pro' | 'error'>('idle');
   const [remoteDuplicateMessage, setRemoteDuplicateMessage] = useState('');
+  const [remoteDuplicateResult, setRemoteDuplicateResult] = useState<LeadPhoneDuplicateResult | null>(null);
+  const [duplicateMatchSheet, setDuplicateMatchSheet] = useState<'none' | 'activity' | 'visit'>('none');
+  const [collabRequestNote, setCollabRequestNote] = useState('');
+  const [collabRequestState, setCollabRequestState] = useState<'idle' | 'sending' | 'sent' | 'pending' | 'cooldown' | 'error'>('idle');
+  const [collabRequestError, setCollabRequestError] = useState('');
   const [duplicateCheckRetry, setDuplicateCheckRetry] = useState(0);
   const dupCheckRequestIdRef = useRef(0);
   /** True once the user pressed Save — the validation summary shows then. */
@@ -733,6 +742,7 @@ export const MobileLeadForm: React.FC<{
   useEffect(() => {
     const requestId = ++dupCheckRequestIdRef.current;
     if (!normalizedPrimaryPhone || normalizedPrimaryPhone.length !== 10) {
+      setRemoteDuplicateResult(null);
       setRemoteDuplicateState('idle');
       setRemoteDuplicateMessage('');
       return;
@@ -742,6 +752,7 @@ export const MobileLeadForm: React.FC<{
     // submit-time gate is deferred to the outbox replay instead of failing
     // here, so the field must not be reported as an error offline.
     if (!isOnline) {
+      setRemoteDuplicateResult(null);
       setRemoteDuplicateState('idle');
       setRemoteDuplicateMessage('');
       return;
@@ -756,10 +767,12 @@ export const MobileLeadForm: React.FC<{
       );
       if (requestId !== dupCheckRequestIdRef.current) return;
       if (outcome.ok === false) {
+        setRemoteDuplicateResult(null);
         setRemoteDuplicateState('error');
         setRemoteDuplicateMessage(outcome.error);
         return;
       }
+      setRemoteDuplicateResult(outcome.result);
       if (outcome.result.blocked) {
         setRemoteDuplicateState('blocked');
         setRemoteDuplicateMessage(formatDuplicateLeadBlockMessage(outcome.result));
@@ -781,6 +794,15 @@ export const MobileLeadForm: React.FC<{
       }
     };
   }, [normalizedPrimaryPhone, designation, editingLead?.id, duplicateCheckRetry, isOnline]);
+
+  const matchedDuplicateLeadId = remoteDuplicateResult?.matchedLeadId ?? null;
+  const matchedDuplicateEntityName = leads.find((lead) => lead.id === matchedDuplicateLeadId)?.name || remoteDuplicateResult?.assignedTo || 'Unassigned';
+  const isUnapprovedCrossOwnerMatch = Boolean(matchedDuplicateLeadId && remoteDuplicateResult?.isMine === false && !['owner', 'collaborator', 'task_access'].includes(String(remoteDuplicateResult?.collaborationStatus ?? '')));
+  useEffect(() => {
+    setCollabRequestNote('');
+    setCollabRequestState('idle');
+    setCollabRequestError('');
+  }, [matchedDuplicateLeadId]);
 
   const linkedProfessional = useMemo(
     () => professionalCandidates.find((p) => p.id === professionalId) ?? null,
@@ -873,6 +895,11 @@ export const MobileLeadForm: React.FC<{
     setErrors({});
     setDuplicateWarning(null);
     setDuplicateHint(null);
+    setRemoteDuplicateResult(null);
+    setDuplicateMatchSheet('none');
+    setCollabRequestNote('');
+    setCollabRequestState('idle');
+    setCollabRequestError('');
     setSubmitAttempted(false);
     setEffectsFailure(null);
     forceSaveRef.current = false;
@@ -1938,6 +1965,9 @@ export const MobileLeadForm: React.FC<{
           editingLead?.id ?? null,
         )
       : null;
+    if (liveDuplicateCheck?.ok === true) setRemoteDuplicateResult(liveDuplicateCheck.result);
+    else if (liveDuplicateCheck?.ok === false) setRemoteDuplicateResult(null);
+    else setRemoteDuplicateResult(null);
     const duplicateGate = evaluateLeadSaveDuplicateGate(liveDuplicateCheck);
     if (duplicateGate.action === 'unavailable') {
       setRemoteDuplicateState('error');
@@ -2189,6 +2219,7 @@ export const MobileLeadForm: React.FC<{
 
       // The duplicate modal must always be closed once the write succeeded.
       setDuplicateWarning(null);
+      setRemoteDuplicateResult(null);
       forceSaveRef.current = false;
 
       const mobileLead = toMobileLead(savedLead);
@@ -2442,6 +2473,29 @@ export const MobileLeadForm: React.FC<{
             {/* The emerald badge belongs to the PRIMARY phone only, and only
                 when a professional is ACTUALLY linked — a professional
                 designation alone is not a link. */}
+            {remoteDuplicateState !== 'checking' && remoteDuplicateResult?.matchedLeadId ? (
+              <section className="mt-2 rounded-[12px] border border-amber-300 bg-amber-50 p-3 space-y-2" aria-label="Duplicate lead match">
+                <div><h3 className="text-sm font-bold text-amber-950">Exists — Assigned to {remoteDuplicateResult.assignedTo || 'Unassigned'}</h3><p className="mt-1 text-xs text-amber-900">{[remoteDuplicateResult.matchScope, remoteDuplicateResult.status, remoteDuplicateResult.matchedOn].filter(Boolean).join(' · ')}</p></div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" className="min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold" onClick={() => setDuplicateMatchSheet('activity')}>Log Activity</button>
+                  <button type="button" className="min-h-[44px] rounded-[10px] border border-amber-400 bg-white text-xs font-semibold" onClick={() => setDuplicateMatchSheet('visit')}>Log Site Visit</button>
+                </div>
+                {remoteDuplicateResult.isMine === false ? (
+                  <div className="space-y-2">
+                    {remoteDuplicateResult.collaborationStatus === 'pending' ? <p className="text-xs font-semibold text-amber-900">Collaboration request pending approval</p> : null}
+                    {remoteDuplicateResult.collaborationStatus === 'denied_cooldown' ? <p className="text-xs font-semibold text-amber-900">Collaboration request denied — 24-hour cooldown active</p> : null}
+                    {remoteDuplicateResult.collaborationStatus === 'none' ? <>
+                      <textarea value={collabRequestNote} onChange={(event) => setCollabRequestNote(event.target.value)} rows={2} maxLength={500} aria-label="Optional collaboration request message" placeholder="Optional message" className="w-full rounded-[10px] border border-amber-300 bg-white p-2 text-sm" />
+                      <button type="button" disabled={!isOnline || collabRequestState === 'sending'} className="w-full min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50" onClick={() => { setCollabRequestState('sending'); setCollabRequestError(''); void requestLeadCollaboration(matchedDuplicateLeadId, collabRequestNote.trim() || null).then((result) => setCollabRequestState(result.status === 'denied_cooldown' ? 'cooldown' : result.alreadyPending ? 'pending' : 'sent')).catch((error: unknown) => { setCollabRequestState('error'); setCollabRequestError(error instanceof Error ? error.message : 'Collaboration request failed.'); }); }}>{collabRequestState === 'sending' ? 'Sending…' : 'Request Collaboration'}</button>
+                      {collabRequestState === 'sent' ? <p role="status" className="text-xs text-emerald-800">Collaboration request sent</p> : null}
+                      {collabRequestState === 'pending' ? <p role="status" className="text-xs text-amber-900">Pending approval</p> : null}
+                      {collabRequestState === 'cooldown' ? <p role="status" className="text-xs text-amber-900">24-hour cooldown active</p> : null}
+                      {collabRequestState === 'error' ? <p role="alert" className="text-xs text-red-700">{collabRequestError}</p> : null}
+                    </> : null}
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
             {linkedProfessional && normalizedPrimaryPhone && (
               <div className="mt-1.5 px-2.5 py-1.5 rounded-[10px] bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] text-xs font-semibold flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -3103,6 +3157,9 @@ export const MobileLeadForm: React.FC<{
           </span>
         </button>
       </div>
+
+      {matchedDuplicateLeadId && duplicateMatchSheet === 'activity' ? <MobileAddActivitySheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} blindDrop={isUnapprovedCrossOwnerMatch} onSwitchToLogVisit={() => setDuplicateMatchSheet('visit')} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
+      {matchedDuplicateLeadId && duplicateMatchSheet === 'visit' ? <MobileLogVisitSheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} blindDrop={isUnapprovedCrossOwnerMatch} onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
 
       {/* D9 duplicate gate */}
       {duplicateWarning && (

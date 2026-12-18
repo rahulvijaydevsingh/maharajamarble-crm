@@ -72,8 +72,9 @@ import {
   canViewAttachmentList,
   resolveCustomerVaultAccess,
 } from '@/mobile/lib/vaultAccess';
-import { useActiveStaffOptions } from '@/hooks/useActiveStaff';
+import { useActiveStaff, useActiveStaffOptions } from '@/hooks/useActiveStaff';
 import { useAuth } from '@/contexts/AuthContext';
+import { useLeadCollaboration } from '@/hooks/useLeadCollaboration';
 import { useToast } from '@/hooks/use-toast';
 import { useWeakSignalOutbox } from '@/mobile/outbox/WeakSignalOutboxContext';
 import { usePermissions } from '@/hooks/usePermissions';
@@ -659,7 +660,8 @@ export const EntityProfilePage: React.FC<{
   });
 
   const { hasPermission } = usePermissions();
-  const { isAdmin: checkIsAdmin, role, profile } = useAuth();
+  const { user, isAdmin: checkIsAdmin, role, profile } = useAuth();
+  const { staffMembers } = useActiveStaff();
   const canReviewLocationUpdate = isMobileLocationReviewRole(role);
   const { isOnline, enqueue } = useWeakSignalOutbox();
   const { toast } = useToast();
@@ -969,6 +971,29 @@ export const EntityProfilePage: React.FC<{
 
   const entityName = entity?.full_name || 'Profile';
   const entityPhone = entity?.phone || '';
+  const {
+    collaborators,
+    manageCollaborators,
+    appendMaterials,
+    fillPlusCode,
+    isMutating: isCollabMutating,
+  } = useLeadCollaboration(entityType === 'lead' ? entityId : null);
+  const leadAssignedOwnerName = String(lead?.assigned_to ?? '').trim().toLowerCase();
+  const leadOwnerProfileId = staffMembers.find((staff) =>
+    [staff.name, staff.email].some((value) => String(value ?? '').trim().toLowerCase() === leadAssignedOwnerName),
+  )?.id ?? null;
+  const canManageOwnerFields = role === 'admin' || role === 'super_admin' ||
+    [profile?.full_name, profile?.email].some((value) => String(value ?? '').trim().toLowerCase() === leadAssignedOwnerName);
+  const isApprovedCollaborator = Boolean(lead && !canManageOwnerFields && collaborators.some((collaborator) => collaborator.user_id === user?.id));
+  const canGrantCollaborationForActivity = (activity: (typeof activities)[number]) => {
+    const metadata = activity.metadata || {};
+    return entityType === 'lead' && canManageOwnerFields && metadata.cross_owner_drop === true &&
+      Boolean(activity.user_id) && activity.user_id !== user?.id && activity.user_id !== leadOwnerProfileId &&
+      String(activity.user_name ?? '').trim().toLowerCase() !== leadAssignedOwnerName && !collaborators.some((collaborator) => collaborator.user_id === activity.user_id);
+  };
+  const [materialAddition, setMaterialAddition] = useState('');
+  const [plusCodeAddition, setPlusCodeAddition] = useState('');
+  const [collabAdditionFeedback, setCollabAdditionFeedback] = useState<string | null>(null);
 
   // The lifecycle deep links stay bound to the active lead list: a lost or
   // a converted lead is never offered "Mark Lost" or "Convert to Customer".
@@ -1710,7 +1735,8 @@ export const EntityProfilePage: React.FC<{
             <button
               type="button"
               onClick={handleEdit}
-              className="min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#1A1A2E] text-white flex flex-col items-center justify-center gap-0.5"
+              disabled={entityType === 'lead' && !canManageOwnerFields}
+              className="min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#1A1A2E] text-white flex flex-col items-center justify-center gap-0.5 disabled:opacity-50"
             >
               <Edit3 className="w-4 h-4 shrink-0 text-[#C9A84C]" />
               <span className="font-utility text-[11px] font-semibold whitespace-nowrap">Edit</span>
@@ -1719,7 +1745,7 @@ export const EntityProfilePage: React.FC<{
         </section>
 
         {/* Lead lifecycle — only for a lead record. */}
-        {lead && (conversionAction !== 'hidden' || canMarkLost) ? (
+        {lead && canManageOwnerFields && (conversionAction !== 'hidden' || canMarkLost) ? (
           <section className="bg-white border border-[#E2E8F0] rounded-[12px] p-4 space-y-2.5">
             <h2 className="font-utility text-xs font-bold uppercase tracking-wider text-[#47464C]">
               Lead Lifecycle
@@ -1949,6 +1975,20 @@ export const EntityProfilePage: React.FC<{
                 </h2>
                 <LeadCollaborationBanner leadId={lead.id} assignedTo={lead.assigned_to} />
                 <LeadCollaboratorsSection leadId={lead.id} assignedTo={lead.assigned_to} />
+                {isApprovedCollaborator ? (
+                  <div className="space-y-3 border-t border-[#E2E8F0] pt-3">
+                    <h3 className="text-xs font-semibold text-[#1A1A2E]">Collaborator additions</h3>
+                    <div className="flex gap-2">
+                      <input aria-label="Add material interests" value={materialAddition} onChange={(event) => setMaterialAddition(event.target.value)} placeholder="Material interests" className="min-w-0 flex-1 min-h-[44px] rounded-[10px] border border-[#E2E8F0] px-3 text-sm" />
+                      <button type="button" disabled={isCollabMutating || !materialAddition.trim()} className="min-h-[44px] px-3 rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50" onClick={() => { const value = materialAddition.trim(); void appendMaterials({ id: lead.id, materials: [value] }).then(() => { setMaterialAddition(''); setCollabAdditionFeedback('Material interest added.'); toast({ title: 'Material interest added' }); }).catch((error: unknown) => { const message = error instanceof Error ? error.message : 'Could not add material interest.'; setCollabAdditionFeedback(message); toast({ title: 'Could not add material interest', description: message, variant: 'destructive' }); }); }}>Add</button>
+                    </div>
+                    {!lead.plus_code?.trim() ? <div className="flex gap-2">
+                      <input aria-label="Add site Plus Code" value={plusCodeAddition} onChange={(event) => setPlusCodeAddition(event.target.value)} placeholder="Site Plus Code" className="min-w-0 flex-1 min-h-[44px] rounded-[10px] border border-[#E2E8F0] px-3 text-sm" />
+                      <button type="button" disabled={isCollabMutating || !plusCodeAddition.trim()} className="min-h-[44px] px-3 rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50" onClick={() => { const value = plusCodeAddition.trim(); void fillPlusCode({ id: lead.id, plusCode: value }).then(() => { setPlusCodeAddition(''); setCollabAdditionFeedback('Site Plus Code saved.'); toast({ title: 'Site Plus Code saved' }); }).catch((error: unknown) => { const message = error instanceof Error ? error.message : 'Could not save site Plus Code.'; setCollabAdditionFeedback(message); toast({ title: 'Could not save site Plus Code', description: message, variant: 'destructive' }); }); }}>Save</button>
+                    </div> : null}
+                    {collabAdditionFeedback ? <p role="status" className="text-xs text-[#47464C]">{collabAdditionFeedback}</p> : null}
+                  </div>
+                ) : null}
               </section>
             ) : null}
 
@@ -2273,6 +2313,9 @@ export const EntityProfilePage: React.FC<{
                         {activity.user_name || 'System'} ·{' '}
                         {formatShortDateTime(activity.activity_timestamp)}
                       </div>
+                      {canGrantCollaborationForActivity(activity) ? (
+                        <button type="button" className="ml-6 min-h-[44px] rounded-[10px] border border-[#E2E8F0] px-3 text-xs font-semibold text-[#1A1A2E]" disabled={isCollabMutating} onClick={() => { if (!activity.user_id) return; void manageCollaborators({ leadIds: [entityId], userIds: [activity.user_id], action: 'add' }).then(() => toast({ title: 'Collaboration granted' })).catch((error: unknown) => toast({ title: 'Could not grant collaboration', description: error instanceof Error ? error.message : 'Please retry.', variant: 'destructive' })); }}>Grant Collaboration</button>
+                      ) : null}
 
                       {isSiteVisit && plusCode ? (
                         <div className="pl-6 flex flex-wrap items-center gap-2">
@@ -2323,7 +2366,7 @@ export const EntityProfilePage: React.FC<{
                                 key={String(attachment.id || attachment.file_path || index)}
                                 type="button"
                                 onClick={() => void handleOpenActivityAttachment(attachment)}
-                                className="min-h-[36px] max-w-full rounded-full border border-[#CBD5E1] bg-white px-3 text-[11px] font-semibold text-[#1A1A2E] inline-flex items-center gap-1.5"
+                                className="min-h-[44px] max-w-full rounded-full border border-[#CBD5E1] bg-white px-3 text-[11px] font-semibold text-[#1A1A2E] inline-flex items-center gap-1.5"
                               >
                                 <Paperclip className="h-3.5 w-3.5 shrink-0 text-[#64748B]" />
                                 <span className="max-w-[190px] truncate">{fileName}</span>
@@ -2591,7 +2634,7 @@ export const EntityProfilePage: React.FC<{
         entityId={entityId}
         entityName={entityName}
         onOpenChange={setAddActivityOpen}
-        blindDrop={Boolean(lead && !checkIsAdmin() && String(lead.assigned_to || '').trim().toLowerCase() !== String(profile?.full_name || '').trim().toLowerCase())}
+        blindDrop={false}
         onSwitchToLogVisit={() => { setAddActivityOpen(false); setLogVisitOpen(true); }}
         onLogged={() => { void refetchActivities(); }}
       />
@@ -2602,7 +2645,7 @@ export const EntityProfilePage: React.FC<{
           entityId={entityId}
           entityName={entityName}
           existingPlusCode={entityPlusCode}
-          blindDrop={Boolean(lead && !checkIsAdmin() && String(lead.assigned_to || '').trim().toLowerCase() !== String(profile?.full_name || '').trim().toLowerCase())}
+          blindDrop={false}
           onOpenChange={setLogVisitOpen}
           onLogged={() => { void refetchActivities(); }}
         />
