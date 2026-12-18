@@ -175,7 +175,7 @@ export const SendNotificationActionConfig = ({ entityType, config, onConfigChang
           maxLength={150}
         />
         <p className="text-xs text-muted-foreground">
-          Max 150 characters. Use {{"{{trigger.name}}"}} for dynamic values.
+          Max 150 characters. Use {"{{trigger.name}}"} for dynamic values.
         </p>
       </div>
 
@@ -191,8 +191,8 @@ export const SendNotificationActionConfig = ({ entityType, config, onConfigChang
         />
         <p className="text-xs text-muted-foreground">
           Max 1000 characters. {entityType === "activity"
-            ? <>Site visit variables: {{"{{user_name}}"}}, {{"{{entity_name}}"}}, {{"{{audit_severity}}"}}, {{"{{audit_reasons}}"}}, {{"{{distance_from_site_m}}"}}, {{"{{travel_speed_kmh}}"}}, {{"{{plus_code}}"}}, {{"{{title}}"}}, {{"{{description}}"}}. Cross-owner computed variables: {{"{{lead_name}}"}}, {{"{{lead_owner_name}}"}}, {{"{{actor_role}}"}}, {{"{{cross_owner_activity}}"}}.</>
-            : <>Supports variables like {{"{{trigger.name}}"}}, {{"{{trigger.status}}"}}, {{"{{days_in_stage}}"}}</>}
+            ? <>Site visit variables: {"{{user_name}}"}, {"{{entity_name}}"}, {"{{audit_severity}}"}, {"{{audit_reasons}}"}, {"{{distance_from_site_m}}"}, {"{{travel_speed_kmh}}"}, {"{{plus_code}}"}, {"{{title}}"}, {"{{description}}"}. Cross-owner computed variables: {"{{lead_name}}"}, {"{{lead_owner_name}}"}, {"{{actor_role}}"}, {"{{cross_owner_activity}}"}.</>
+            : <>Supports variables like {"{{trigger.name}}"}, {"{{trigger.status}}"}, {"{{days_in_stage}}"}</>}
         </p>
       </div>
 
