@@ -39,6 +39,7 @@ import { format, isToday, isYesterday, isThisWeek } from 'date-fns';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLeadCollaboration } from '@/hooks/useLeadCollaboration';
+import { useActiveStaff } from '@/hooks/useActiveStaff';
 
 interface LeadActivityTabProps {
   lead: Lead;
@@ -192,6 +193,23 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
   const isCollaborator = collaborators.some((collaborator) => collaborator.user_id === user?.id);
   const canAddManualEntry = canManageOwnerFields || isCollaborator;
 
+  // REVIEW FIX: a "Grant Collaboration" action must never target the signed-in
+  // user themselves or the lead's real owner — granting either of them access
+  // is a self-authorization. The owner is resolved by name OR email against
+  // the active staff list so their profile id is excluded as well.
+  const { staffMembers } = useActiveStaff();
+  const ownerStaffId = useMemo(() => {
+    if (!ownerName) return null;
+    const match = staffMembers.find((member) =>
+      [member.name, member.email].some((value) => String(value ?? '').trim().toLocaleLowerCase() === ownerName)
+    );
+    return match?.id ?? null;
+  }, [ownerName, staffMembers]);
+  const excludedGrantProfileIds = useMemo(
+    () => new Set([user?.id, ownerStaffId].filter((id): id is string => Boolean(id))),
+    [user?.id, ownerStaffId],
+  );
+
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
@@ -255,7 +273,7 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
                       key={activity.id}
                       activity={activity}
                       isAdmin={isAdmin}
-                      onGrantCollaboration={canManageOwnerFields && activity.metadata?.cross_owner_drop === true && Boolean(activity.user_id) && !collaborators.some((collaborator) => collaborator.user_id === activity.user_id)
+                      onGrantCollaboration={canManageOwnerFields && activity.metadata?.cross_owner_drop === true && Boolean(activity.user_id) && !excludedGrantProfileIds.has(activity.user_id) && !collaborators.some((collaborator) => collaborator.user_id === activity.user_id)
                         ? async () => {
                             if (!activity.user_id) return;
                             try {
