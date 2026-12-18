@@ -278,6 +278,10 @@ export function MobileLogVisitSheet({
       }
 
       const description = note.trim() || "Site visit logged at " + freshLocation.plusCode;
+      // Whether the lead's blank saved Site Plus Code was filled by THIS save.
+      // Declared before both write paths: the blind-drop RPC reports its own
+      // fill result, the direct path reports the atomic update below.
+      let siteSaved = false;
       const visitMetadata = {
         location_audit: audit,
         entity_name: entityName,
@@ -295,7 +299,7 @@ export function MobileLogVisitSheet({
           mime_type: proofPhoto.type || "image/jpeg", file_size: proofPhoto.size,
         };
         try {
-          await logCrossOwnerLeadActivity({
+          const blindResult = await logCrossOwnerLeadActivity({
             leadId: entityId,
             activityType: "site_visit",
             title: "Site Visit",
@@ -304,8 +308,14 @@ export function MobileLogVisitSheet({
             attachments: [attachment],
             requestCollab: requestCollaboration,
             requestMessage: requestCollaboration ? requestMessage.trim() || null : null,
-            sitePlusCode: freshLocation.plusCode,
+            // A RED audit must never update the lead's saved Site Plus Code:
+            // a fake, spoofed or impossible-travel visit cannot be allowed to
+            // move the authoritative site location.
+            sitePlusCode: audit.audit_severity !== "red" ? freshLocation.plusCode : null,
           });
+          // The blind-drop RPC owns the same blank-only fill; the toast below
+          // reports exactly what it saved instead of guessing.
+          siteSaved = blindResult.plusCodeUpdated;
         } catch (logError) {
           await supabase.storage.from("crm-attachments").remove([filePath]);
           throw logError;
@@ -328,8 +338,7 @@ export function MobileLogVisitSheet({
         });
       }
 
-      let siteSaved = false;
-      if (!blindDrop && (!existingPlusCode || !existingPlusCode.trim()) && audit.audit_severity !== "red") {
+      if (!blindDrop && entityType === "lead" && (!existingPlusCode || !existingPlusCode.trim()) && audit.audit_severity !== "red") {
         const fill = await fillMissingEntityPlusCode(entityType, entityId, freshLocation.plusCode, actorName, audit.audit_severity);
         siteSaved = fill.updated;
       }
