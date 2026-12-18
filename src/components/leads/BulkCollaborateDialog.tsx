@@ -2,20 +2,28 @@ import { useMemo, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
+import { useAuth } from "@/contexts/AuthContext";
 import { useLeadCollaboration } from "@/hooks/useLeadCollaboration";
 import { useToast } from "@/hooks/use-toast";
 import type { CollaborationRoleTag } from "@/lib/leadCollaboration";
 
 const WORKING_ROLES = new Set(["admin", "super_admin", "manager", "sales_user", "field_agent"]);
 
-export function BulkCollaborateDialog({ open, onOpenChange, leadIds }: { open: boolean; onOpenChange: (open: boolean) => void; leadIds: string[] }) {
+export function BulkCollaborateDialog({ open, onOpenChange, leadIds, onSuccess }: { open: boolean; onOpenChange: (open: boolean) => void; leadIds: string[]; onSuccess?: () => void }) {
   const { staffMembers, loading } = useActiveStaff();
+  // REVIEW FIX: the signed-in user must never appear in the staff pool —
+  // adding yourself as a collaborator on leads you already access is a
+  // self-authorization the server rejects for every selected lead.
+  const { profile } = useAuth();
   const { manageCollaborators, isMutating } = useLeadCollaboration(null);
   const { toast } = useToast();
   const [action, setAction] = useState<"add" | "remove">("add");
   const [roleTag, setRoleTag] = useState<CollaborationRoleTag>("collaborator");
   const [selected, setSelected] = useState<string[]>([]);
-  const staff = useMemo(() => staffMembers.filter((member) => WORKING_ROLES.has(String(member.role ?? "").toLowerCase())), [staffMembers]);
+  const staff = useMemo(
+    () => staffMembers.filter((member) => WORKING_ROLES.has(String(member.role ?? "").toLowerCase()) && member.id !== profile?.id),
+    [staffMembers, profile?.id],
+  );
   const submit = async () => {
     if (!leadIds.length || !selected.length) return;
     try {
@@ -23,6 +31,9 @@ export function BulkCollaborateDialog({ open, onOpenChange, leadIds }: { open: b
       toast({ title: `Collaboration updated: ${result.affectedLeads} lead${result.affectedLeads === 1 ? "" : "s"}`, description: `${result.addedCount} added · ${result.removedCount} removed${result.skippedLeadIds.length ? ` · ${result.skippedLeadIds.length} skipped (not owner/admin or unavailable)` : ""}` });
       setSelected([]);
       onOpenChange(false);
+      // REVIEW FIX: the table clears its stale selection after a successful
+      // bulk grant so the "Bulk Actions (N)" chip never outlives the action.
+      onSuccess?.();
     } catch (error) {
       toast({ title: "Could not update collaborators", description: error instanceof Error ? error.message : "Try again.", variant: "destructive" });
     }
