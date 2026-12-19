@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
@@ -26,6 +26,7 @@ export function LeadCollaboratorsSection({ leadId, assignedTo }: { leadId: strin
   const [roleTag, setRoleTag] = useState<CollaborationRoleTag>("collaborator");
   const [selected, setSelected] = useState<string[]>([]);
   const [message, setMessage] = useState<string | null>(null);
+  useEffect(() => { setOpen(false); setSelected([]); setMessage(null); }, [leadId]);
   const isAdmin = role === "admin" || role === "super_admin";
   const canManage = isAdmin || isOwner(assignedTo, profile?.full_name, profile?.email);
   /**
@@ -84,7 +85,7 @@ export function LeadCollaboratorsSection({ leadId, assignedTo }: { leadId: strin
               <div className="min-w-0"><p className="truncate text-sm font-medium">{staff?.name || "Former staff"}</p><p className="text-xs text-muted-foreground">{ROLE_LABELS[collaborator.role_tag]} · added by {collaborator.added_by_name}</p></div>
               {canManage && <button type="button" disabled={isMutating} className="min-h-[44px] sm:min-h-0 rounded-md border px-2.5 py-1.5 text-xs" onClick={async () => {
                 setMessage(null);
-                try { await manageCollaborators({ leadIds: [leadId], userIds: [collaborator.user_id], action: "remove" }); setMessage("Collaborator access removed."); }
+                try { const result = await manageCollaborators({ leadIds: [leadId], userIds: [collaborator.user_id], action: "remove" }); setMessage(result.removedCount > 0 ? "Collaborator access removed." : "Could not remove collaborator."); }
                 catch (cause) { setMessage(cause instanceof Error ? cause.message : "Could not remove collaborator."); }
               }}>Remove</button>}
             </li>;
@@ -97,7 +98,7 @@ export function LeadCollaboratorsSection({ leadId, assignedTo }: { leadId: strin
           <button type="button" aria-pressed={action === "remove"} onClick={() => { setAction("remove"); setSelected([]); }} className={`min-h-[44px] sm:min-h-0 rounded-md px-3 py-2 text-sm ${action === "remove" ? "bg-primary text-primary-foreground" : "border"}`}>Remove</button>
           {action === "add" && <select aria-label="Collaboration role" value={roleTag} onChange={(event) => setRoleTag(event.target.value as CollaborationRoleTag)} className="min-h-[44px] sm:min-h-0 rounded-md border bg-background px-2 text-sm"><option value="collaborator">Collaborator</option><option value="field_support">Field support</option><option value="showroom_assist">Showroom assist</option></select>}
         </div>
-        {staffLoading ? <p className="text-sm">Loading active staff…</p> : selectableStaff.length === 0 ? <p className="text-sm text-muted-foreground">No eligible active staff members.</p> : <div className="max-h-48 space-y-1 overflow-auto">{selectableStaff.map((staff) => <label key={staff.id} className="flex items-center gap-2 rounded p-2 text-sm hover:bg-muted"><input type="checkbox" checked={selected.includes(staff.id)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, staff.id] : current.filter((id) => id !== staff.id))} />{staff.name}{staff.role ? <span className="text-xs text-muted-foreground">({staff.role.replace(/_/g, " ")})</span> : null}</label>)}</div>}
+        {staffLoading ? <p className="text-sm">Loading active staff…</p> : selectableStaff.length === 0 ? <p className="text-sm text-muted-foreground">No eligible active staff members.</p> : <div className="max-h-48 space-y-1 overflow-auto">{selectableStaff.map((staff) => <label key={staff.id} className="flex min-h-[44px] sm:min-h-0 items-center gap-2 rounded p-2 text-sm hover:bg-muted"><input type="checkbox" checked={selected.includes(staff.id)} onChange={(event) => setSelected((current) => event.target.checked ? [...current, staff.id] : current.filter((id) => id !== staff.id))} />{staff.name}{staff.role ? <span className="text-xs text-muted-foreground">({staff.role.replace(/_/g, " ")})</span> : null}</label>)}</div>}
         <div className="flex justify-end gap-2"><button type="button" className="min-h-[44px] sm:min-h-0 rounded-md border px-3 py-2 text-sm" onClick={() => { setOpen(false); setSelected([]); }}>Cancel</button><button type="button" disabled={!selected.length || isMutating} className="min-h-[44px] sm:min-h-0 rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50" onClick={() => void submit()}>{isMutating ? "Saving…" : action === "add" ? "Add selected" : "Remove selected"}</button></div>
       </div>}
       {message && <p role="status" className="text-xs text-muted-foreground">{message}</p>}

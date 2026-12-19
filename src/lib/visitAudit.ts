@@ -410,7 +410,8 @@ export async function fillMissingEntityPlusCode(
     // the RPC chance; a professional write failure is reported as before.
     if (entityType === "lead") {
       console.warn("[site visit] Direct lead Plus Code write failed, trying the collaborator RPC.", error);
-      return await fillLeadSitePlusCodeIfEmpty(entityId, plusCode);
+      try { return await fillLeadSitePlusCodeIfEmpty(entityId, plusCode); }
+      catch (rpcError) { console.warn("[site visit] Collaborator Plus Code RPC failed.", rpcError); return { updated: false }; }
     }
     console.warn("[site visit] Could not auto-fill the saved site Plus Code.", error);
     return { updated: false };

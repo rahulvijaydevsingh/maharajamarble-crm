@@ -74,14 +74,15 @@ const PRIORITY_LEVELS: Record<number, { label: string; color: string; bgColor: s
 
 export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }: LeadProfileTabProps) {
   const { getOptionLabel } = useControlPanelSettings();
-  const { updateLead } = useLeads();
+  const { updateLead, refetch: refetchLeads } = useLeads();
   const { professionals } = useProfessionals();
   const { toast } = useToast();
   const { logActivity } = useLogActivity();
   const { profile, user } = useAuth();
-  const { role } = usePermissions();
+  const { role, hasPermission } = usePermissions();
   const assignedOwner = String(lead.assigned_to ?? '').trim().toLocaleLowerCase();
   const canManageOwnerFields = role === 'admin' || role === 'super_admin' || Boolean(assignedOwner && [profile?.full_name, profile?.email].some((value) => String(value ?? '').trim().toLocaleLowerCase() === assignedOwner));
+  const canManageLeadFields = canManageOwnerFields || (role === 'manager' && hasPermission('leads.manage_shared'));
   // REVIEW FIX: an APPROVED collaborator may enrich the lead through the
   // collaboration RPCs — append material interests and fill a BLANK site
   // Plus Code — even though every other owner-field edit stays locked
@@ -92,12 +93,14 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
   );
   const [collabMaterialInput, setCollabMaterialInput] = useState('');
   const [collabPlusCodeInput, setCollabPlusCodeInput] = useState('');
+  useEffect(() => { setCollabMaterialInput(''); setCollabPlusCodeInput(''); }, [lead.id]);
 
   const handleCollabAppendMaterial = async () => {
     const trimmed = collabMaterialInput.trim();
     if (!trimmed) return;
     try {
       await appendMaterials({ id: lead.id, materials: [trimmed] });
+      await refetchLeads();
       setCollabMaterialInput('');
       toast({ title: 'Material interest added' });
     } catch (error) {
@@ -111,6 +114,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
     try {
       const result = await fillPlusCode({ id: lead.id, plusCode: trimmed });
       if (result.updated) {
+        await refetchLeads();
         setCollabPlusCodeInput('');
         toast({ title: 'Site Plus Code saved' });
       } else {
@@ -216,7 +220,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
   const priorityConfig = PRIORITY_LEVELS[lead.priority] || { label: 'Medium', color: 'text-yellow-700', bgColor: 'bg-yellow-50' };
   
   const handleStatusChange = async (newStatus: string) => {
-    if (!canManageOwnerFields) return;
+    if (!canManageLeadFields) return;
     if (newStatus === 'lost' || newStatus === 'pending_lost') {
       onMarkAsLost?.();
       return;
@@ -289,7 +293,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
             <p className="text-muted-foreground capitalize">{lead.designation}</p>
           </div>
         </div>
-        {canManageOwnerFields && <Button variant="outline" onClick={onEdit}>
+        {canManageLeadFields && <Button variant="outline" onClick={onEdit}>
           <Edit className="h-4 w-4 mr-2" />
           Edit Lead
         </Button>}
@@ -303,7 +307,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
             <Select 
               value={lead.status} 
               onValueChange={handleStatusChange}
-              disabled={updatingStatus || !canManageOwnerFields}
+              disabled={updatingStatus || !canManageLeadFields}
             >
               <SelectTrigger className="w-full h-auto p-0 border-0 bg-transparent">
                 <SelectValue>

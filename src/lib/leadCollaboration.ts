@@ -34,6 +34,7 @@ export interface LogCrossOwnerActivityInput {
   requestCollab?: boolean;
   requestMessage?: string | null;
   sitePlusCode?: string | null;
+  activityTimestamp?: string | null;
 }
 
 export interface LogCrossOwnerActivityResult {
@@ -182,6 +183,7 @@ export async function logCrossOwnerLeadActivity(
     p_request_collab: Boolean(input.requestCollab),
     p_request_message: input.requestMessage ?? null,
     p_site_plus_code: input.sitePlusCode ?? null,
+    p_activity_timestamp: input.activityTimestamp ?? null,
   });
 
   if (error) {
@@ -332,7 +334,7 @@ export async function fillLeadSitePlusCodeIfEmpty(
   });
 
   if (error) {
-    return { updated: false };
+    throw new Error(error.message || "Could not fill the lead site Plus Code.");
   }
   if (!isRecord(data)) {
     return { updated: false };

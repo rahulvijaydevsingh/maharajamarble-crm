@@ -5,6 +5,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { AddManualActivityDialog } from "@/components/leads/activity/AddManualActivityDialog";
 import { useLeadCollaboration } from "@/hooks/useLeadCollaboration";
 import type { LeadPhoneDuplicateResult } from "@/lib/leadDuplicateCheck";
+import type { CollaborationStatus } from "@/lib/leadCollaboration";
 
 interface DuplicateLeadActionDialogProps {
   open: boolean;
@@ -21,6 +22,7 @@ export function DuplicateLeadActionDialog({ open, onOpenChange, match }: Duplica
   const leadId = match?.matchedLeadId ?? null;
   const { requestCollaboration, isMutating } = useLeadCollaboration(leadId);
   const [activityOpen, setActivityOpen] = useState(false);
+  const [localRequestStatus, setLocalRequestStatus] = useState<CollaborationStatus | null>(null);
   const [message, setMessage] = useState("");
   /** REVIEW FIX: the optional note travels with the request RPC. */
   const [requestNote, setRequestNote] = useState("");
@@ -28,10 +30,19 @@ export function DuplicateLeadActionDialog({ open, onOpenChange, match }: Duplica
   // stale "sent" banner or half-typed note from the previous match must
   // never leak into the next one.
   useEffect(() => {
+    if (open) {
+      setMessage("");
+      setRequestNote("");
+      setActivityOpen(false);
+      setLocalRequestStatus(null);
+    }
+  }, [open]);
+  useEffect(() => {
     setMessage("");
     setRequestNote("");
     setActivityOpen(false);
-  }, [open, leadId]);
+    setLocalRequestStatus(null);
+  }, [leadId]);
   const requestAllowed = Boolean(
     match && match.isMine === false &&
     match.collaborationStatus !== "owner" &&
@@ -46,6 +57,7 @@ export function DuplicateLeadActionDialog({ open, onOpenChange, match }: Duplica
     setMessage("");
     try {
       const result = await requestCollaboration({ id: leadId, message: requestNote.trim() || null });
+      setLocalRequestStatus("pending");
       setMessage(result.alreadyPending ? "A collaboration request is already pending." : "Collaboration request sent.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not request collaboration.");
@@ -98,6 +110,7 @@ export function DuplicateLeadActionDialog({ open, onOpenChange, match }: Duplica
         </DialogContent>
       </Dialog>
       {leadId && <AddManualActivityDialog
+        collaborationStatus={localRequestStatus ?? match?.collaborationStatus ?? null}
         open={activityOpen}
         onOpenChange={setActivityOpen}
         leadId={leadId}

@@ -980,10 +980,11 @@ export const EntityProfilePage: React.FC<{
   } = useLeadCollaboration(entityType === 'lead' ? entityId : null);
   const leadAssignedOwnerName = String(lead?.assigned_to ?? '').trim().toLowerCase();
   const leadOwnerProfileId = staffMembers.find((staff) =>
-    [staff.name, staff.email].some((value) => String(value ?? '').trim().toLowerCase() === leadAssignedOwnerName),
+    Boolean(leadAssignedOwnerName && [staff.name, staff.email].some((value) => String(value ?? '').trim().toLowerCase() === leadAssignedOwnerName)),
   )?.id ?? null;
   const canManageOwnerFields = role === 'admin' || role === 'super_admin' ||
-    [profile?.full_name, profile?.email].some((value) => String(value ?? '').trim().toLowerCase() === leadAssignedOwnerName);
+    Boolean(leadAssignedOwnerName && [profile?.full_name, profile?.email].some((value) => String(value ?? '').trim().toLowerCase() === leadAssignedOwnerName));
+  const canManageLeadFields = canManageOwnerFields || (role === 'manager' && hasPermission('leads.manage_shared'));
   const isApprovedCollaborator = Boolean(lead && !canManageOwnerFields && collaborators.some((collaborator) => collaborator.user_id === user?.id));
   const canGrantCollaborationForActivity = (activity: (typeof activities)[number]) => {
     const metadata = activity.metadata || {};
@@ -994,6 +995,11 @@ export const EntityProfilePage: React.FC<{
   const [materialAddition, setMaterialAddition] = useState('');
   const [plusCodeAddition, setPlusCodeAddition] = useState('');
   const [collabAdditionFeedback, setCollabAdditionFeedback] = useState<string | null>(null);
+  useEffect(() => {
+    setMaterialAddition('');
+    setPlusCodeAddition('');
+    setCollabAdditionFeedback(null);
+  }, [lead?.id]);
 
   // The lifecycle deep links stay bound to the active lead list: a lost or
   // a converted lead is never offered "Mark Lost" or "Convert to Customer".
@@ -1735,7 +1741,7 @@ export const EntityProfilePage: React.FC<{
             <button
               type="button"
               onClick={handleEdit}
-              disabled={entityType === 'lead' && !canManageOwnerFields}
+              disabled={entityType === 'lead' && !canManageLeadFields}
               className="min-h-[48px] px-1 py-1.5 rounded-[10px] bg-[#1A1A2E] text-white flex flex-col items-center justify-center gap-0.5 disabled:opacity-50"
             >
               <Edit3 className="w-4 h-4 shrink-0 text-[#C9A84C]" />
@@ -1745,7 +1751,7 @@ export const EntityProfilePage: React.FC<{
         </section>
 
         {/* Lead lifecycle — only for a lead record. */}
-        {lead && canManageOwnerFields && (conversionAction !== 'hidden' || canMarkLost) ? (
+        {lead && canManageLeadFields && (conversionAction !== 'hidden' || canMarkLost) ? (
           <section className="bg-white border border-[#E2E8F0] rounded-[12px] p-4 space-y-2.5">
             <h2 className="font-utility text-xs font-bold uppercase tracking-wider text-[#47464C]">
               Lead Lifecycle
@@ -1980,11 +1986,11 @@ export const EntityProfilePage: React.FC<{
                     <h3 className="text-xs font-semibold text-[#1A1A2E]">Collaborator additions</h3>
                     <div className="flex gap-2">
                       <input aria-label="Add material interests" value={materialAddition} onChange={(event) => setMaterialAddition(event.target.value)} placeholder="Material interests" className="min-w-0 flex-1 min-h-[44px] rounded-[10px] border border-[#E2E8F0] px-3 text-sm" />
-                      <button type="button" disabled={isCollabMutating || !materialAddition.trim()} className="min-h-[44px] px-3 rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50" onClick={() => { const value = materialAddition.trim(); void appendMaterials({ id: lead.id, materials: [value] }).then(() => { setMaterialAddition(''); setCollabAdditionFeedback('Material interest added.'); toast({ title: 'Material interest added' }); }).catch((error: unknown) => { const message = error instanceof Error ? error.message : 'Could not add material interest.'; setCollabAdditionFeedback(message); toast({ title: 'Could not add material interest', description: message, variant: 'destructive' }); }); }}>Add</button>
+                      <button type="button" disabled={isCollabMutating || !materialAddition.trim()} className="min-h-[44px] px-3 rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50" onClick={() => { const value = materialAddition.trim(); void appendMaterials({ id: lead.id, materials: [value] }).then(async () => { await refetchLeads(); setMaterialAddition(''); setCollabAdditionFeedback('Material interest added.'); toast({ title: 'Material interest added' }); }).catch((error: unknown) => { const message = error instanceof Error ? error.message : 'Could not add material interest.'; setCollabAdditionFeedback(message); toast({ title: 'Could not add material interest', description: message, variant: 'destructive' }); }); }}>Add</button>
                     </div>
                     {!lead.plus_code?.trim() ? <div className="flex gap-2">
                       <input aria-label="Add site Plus Code" value={plusCodeAddition} onChange={(event) => setPlusCodeAddition(event.target.value)} placeholder="Site Plus Code" className="min-w-0 flex-1 min-h-[44px] rounded-[10px] border border-[#E2E8F0] px-3 text-sm" />
-                      <button type="button" disabled={isCollabMutating || !plusCodeAddition.trim()} className="min-h-[44px] px-3 rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50" onClick={() => { const value = plusCodeAddition.trim(); void fillPlusCode({ id: lead.id, plusCode: value }).then(() => { setPlusCodeAddition(''); setCollabAdditionFeedback('Site Plus Code saved.'); toast({ title: 'Site Plus Code saved' }); }).catch((error: unknown) => { const message = error instanceof Error ? error.message : 'Could not save site Plus Code.'; setCollabAdditionFeedback(message); toast({ title: 'Could not save site Plus Code', description: message, variant: 'destructive' }); }); }}>Save</button>
+                      <button type="button" disabled={isCollabMutating || !plusCodeAddition.trim()} className="min-h-[44px] px-3 rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50" onClick={() => { const value = plusCodeAddition.trim(); void fillPlusCode({ id: lead.id, plusCode: value }).then(async () => { await refetchLeads(); setPlusCodeAddition(''); setCollabAdditionFeedback('Site Plus Code saved.'); toast({ title: 'Site Plus Code saved' }); }).catch((error: unknown) => { const message = error instanceof Error ? error.message : 'Could not save site Plus Code.'; setCollabAdditionFeedback(message); toast({ title: 'Could not save site Plus Code', description: message, variant: 'destructive' }); }); }}>Save</button>
                     </div> : null}
                     {collabAdditionFeedback ? <p role="status" className="text-xs text-[#47464C]">{collabAdditionFeedback}</p> : null}
                   </div>

@@ -327,7 +327,7 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
         open={showAddDialog}
         onOpenChange={setShowAddDialog}
         leadId={lead.id}
-        blindDrop={!canManageOwnerFields}
+        blindDrop={false}
         onLogged={() => { void refetch(); }}
       />
 

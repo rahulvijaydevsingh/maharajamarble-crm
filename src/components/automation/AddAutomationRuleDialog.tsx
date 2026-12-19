@@ -9,7 +9,7 @@ import { Switch } from "@/components/ui/switch";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { Plus, Trash2, Zap, Bell, Mail, Edit3, Webhook, RefreshCw, ChevronDown, ChevronUp, Play, CheckSquare, AlarmClock, MessageSquare, ListChecks } from "lucide-react";
+import { Plus, Trash2, Zap, Bell, Mail, Edit3, Webhook, RefreshCw, ChevronDown, ChevronUp, Play, CheckSquare, AlarmClock, MessageSquare, ListChecks, Users } from "lucide-react";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { AutomationRule, EntityType, TriggerType, ActionType, ConditionLogic } from "@/types/automation";
 import {
@@ -362,6 +362,7 @@ export const AddAutomationRuleDialog = ({
       case "execute_webhook": return <Webhook className="h-4 w-4" />;
       case "trigger_automation": return <RefreshCw className="h-4 w-4" />;
       case "handle_lead_tasks": return <ListChecks className="h-4 w-4" />;
+      case "auto_add_collaborator": return <Users className="h-4 w-4" />;
       default: return <Zap className="h-4 w-4" />;
     }
   };
@@ -724,7 +725,7 @@ export const AddAutomationRuleDialog = ({
                   <div className="pt-4 border-t">
                     <Label className="text-sm text-muted-foreground mb-2 block">Add Action</Label>
                     <div className="flex flex-wrap gap-2">
-                      {ACTION_TYPES.map(actionType => (
+                      {ACTION_TYPES.filter((actionType) => actionType.value !== "auto_add_collaborator" || entityType === "activity").map(actionType => (
                         <Button
                           key={actionType.value}
                           variant="outline"

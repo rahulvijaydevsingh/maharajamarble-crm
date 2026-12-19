@@ -497,7 +497,12 @@ export const ENTITY_FIELDS: Record<EntityType, EntityField[]> = {
   ],
   activity: [
     { name: "activity_type", label: "Activity Type", type: "select", editable: false, options: [
+      { value: "phone_call", label: "Phone Call" },
+      { value: "meeting", label: "Meeting" },
       { value: "site_visit", label: "Site Visit" },
+      { value: "email_sent", label: "Email Sent" },
+      { value: "custom_note", label: "Custom Note" },
+      { value: "showroom_visit", label: "Showroom Visit" },
     ]},
     { name: "activity_category", label: "Activity Category", type: "text", editable: false },
     { name: "title", label: "Title", type: "text", editable: false },
@@ -528,6 +533,9 @@ export const ENTITY_FIELDS: Record<EntityType, EntityField[]> = {
       ...ACTOR_ROLE_FIELD_OPTIONS,
     ]},
     { name: "cross_owner_activity", label: "Is Cross-Owner Activity (computed)", type: "boolean", editable: false },
+    { name: "is_cross_owner_activity", label: "Is Cross-Owner Activity (AC-009)", type: "boolean", editable: false },
+    { name: "lead_owner_role", label: "Lead Owner Role (computed)", type: "select", editable: false, options: [...ACTOR_ROLE_FIELD_OPTIONS] },
+    { name: "lead_status", label: "Lead Status (computed)", type: "text", editable: false },
   ],
   performance: [
     { name: "activity_score", label: "Activity Score", type: "number", editable: false },

@@ -160,18 +160,18 @@ REVOKE ALL ON FUNCTION public.is_lead_owner_or_admin(uuid) FROM PUBLIC,anon;
 GRANT EXECUTE ON FUNCTION public.is_lead_owner_or_admin(uuid) TO authenticated;
 
 DROP POLICY IF EXISTS "Users can view own notifications" ON public.notifications;
-CREATE POLICY "Users can view own notifications" ON public.notifications FOR SELECT
-USING (user_id=(SELECT auth.uid())::text OR lower(user_id)=lower(public.get_current_user_email()) OR public.is_admin());
+CREATE POLICY "Users can view own notifications" ON public.notifications FOR SELECT TO authenticated
+USING (user_id=(SELECT auth.uid())::text OR lower(user_id)=lower((SELECT public.get_current_user_email())) OR (SELECT public.is_admin()));
 DROP POLICY IF EXISTS "Users can update own notifications" ON public.notifications;
-CREATE POLICY "Users can update own notifications" ON public.notifications FOR UPDATE
-USING (user_id=(SELECT auth.uid())::text OR lower(user_id)=lower(public.get_current_user_email()) OR public.is_admin())
-WITH CHECK (user_id=(SELECT auth.uid())::text OR lower(user_id)=lower(public.get_current_user_email()) OR public.is_admin());
+CREATE POLICY "Users can update own notifications" ON public.notifications FOR UPDATE TO authenticated
+USING (user_id=(SELECT auth.uid())::text OR lower(user_id)=lower((SELECT public.get_current_user_email())) OR (SELECT public.is_admin()))
+WITH CHECK (user_id=(SELECT auth.uid())::text OR lower(user_id)=lower((SELECT public.get_current_user_email())) OR (SELECT public.is_admin()));
 DROP POLICY IF EXISTS "Users can delete own notifications" ON public.notifications;
-CREATE POLICY "Users can delete own notifications" ON public.notifications FOR DELETE
-USING (user_id=(SELECT auth.uid())::text OR lower(user_id)=lower(public.get_current_user_email()) OR public.is_admin());
+CREATE POLICY "Users can delete own notifications" ON public.notifications FOR DELETE TO authenticated
+USING (user_id=(SELECT auth.uid())::text OR lower(user_id)=lower((SELECT public.get_current_user_email())) OR (SELECT public.is_admin()));
 DROP POLICY IF EXISTS "Users can insert notifications" ON public.notifications;
-CREATE POLICY "Users can insert notifications" ON public.notifications FOR INSERT
-WITH CHECK (user_id=(SELECT auth.uid())::text OR lower(user_id)=lower(public.get_current_user_email()) OR public.is_admin());
+CREATE POLICY "Users can insert notifications" ON public.notifications FOR INSERT TO authenticated
+WITH CHECK (user_id=(SELECT auth.uid())::text OR lower(user_id)=lower((SELECT public.get_current_user_email())) OR (SELECT public.is_admin()));
 
 DROP POLICY IF EXISTS "Users can view assigned or created leads" ON public.leads;
 CREATE POLICY "Users can view assigned or created leads" ON public.leads FOR SELECT
@@ -192,6 +192,15 @@ USING (
   OR (activity_log.lead_id IS NOT NULL AND public.has_lead_task_or_collab_access(activity_log.lead_id))
 );
 
+DROP POLICY IF EXISTS "Users can delete attachments for accessible entities" ON public.entity_attachments;
+CREATE POLICY "Users can delete attachments for accessible entities" ON public.entity_attachments AS permissive FOR DELETE TO authenticated USING (
+  public.is_admin() OR (COALESCE(file_path,'') NOT LIKE 'imports/%' AND (
+    (entity_type='lead' AND public.is_lead_owner_or_admin(entity_attachments.entity_id))
+    OR (entity_type='task' AND EXISTS(SELECT 1 FROM public.tasks t WHERE t.id=entity_attachments.entity_id))
+    OR (entity_type='professional' AND EXISTS(SELECT 1 FROM public.professionals p WHERE p.id=entity_attachments.entity_id))
+    OR (entity_type='customer' AND COALESCE(source_type,'')='activity' AND EXISTS(SELECT 1 FROM public.customers c WHERE c.id=entity_attachments.entity_id))
+  ))
+);
 -- The existing "Block legacy customer attachment rows" policy is intentionally untouched.
 DROP POLICY IF EXISTS "Users can view attachments for accessible entities" ON public.entity_attachments;
 CREATE POLICY "Users can view attachments for accessible entities" ON public.entity_attachments
@@ -227,7 +236,7 @@ FOR INSERT TO authenticated WITH CHECK (
 DROP POLICY IF EXISTS "lead_collaborators_select_owner_or_member" ON public.lead_collaborators;
 CREATE POLICY "lead_collaborators_select_owner_or_member" ON public.lead_collaborators
 FOR SELECT TO authenticated USING (
-  user_id=(SELECT auth.uid()) OR public.is_lead_owner_or_admin(lead_id)
+  (user_id=(SELECT auth.uid()) AND EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=lead_collaborators.user_id AND p.is_active IS TRUE)) OR public.is_lead_owner_or_admin(lead_id)
   OR public.has_lead_task_or_collab_access(lead_id)
 );
 
@@ -240,7 +249,7 @@ FOR SELECT TO authenticated USING (
 DROP POLICY IF EXISTS "Authenticated active staff can upload cross-owner lead activity attachments" ON storage.objects;
 CREATE POLICY "Authenticated active staff can upload cross-owner lead activity attachments"
 ON storage.objects FOR INSERT TO authenticated WITH CHECK (
-  bucket_id='crm-attachments' AND position('..' IN name)=0 AND position('//' IN name)=0
+  bucket_id='crm-attachments' AND position('..' IN name)=0 AND position('//' IN name)=0 AND position(E'\\' IN name)=0
   AND array_length(storage.foldername(name),1)=4
   AND (storage.foldername(name))[1]='lead'
   AND (storage.foldername(name))[2]~*'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
@@ -250,16 +259,8 @@ ON storage.objects FOR INSERT TO authenticated WITH CHECK (
 );
 
 DROP POLICY IF EXISTS "Authenticated staff can clean up own unreferenced cross-owner uploads" ON storage.objects;
-CREATE POLICY "Authenticated staff can clean up own unreferenced cross-owner uploads"
-ON storage.objects FOR DELETE TO authenticated USING (
-  bucket_id='crm-attachments' AND position('..' IN name)=0 AND position('//' IN name)=0
-  AND array_length(storage.foldername(name),1)=4
-  AND (storage.foldername(name))[1]='lead'
-  AND (storage.foldername(name))[2]~*'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-  AND (storage.foldername(name))[3]='cross-owner'
-  AND (storage.foldername(name))[4]=(SELECT auth.uid())::text
-  AND NOT EXISTS(SELECT 1 FROM public.entity_attachments ea WHERE ea.file_path=storage.objects.name)
-);
+CREATE POLICY "Authenticated staff can clean up own unreferenced cross-owner uploads" ON storage.objects FOR DELETE TO authenticated
+USING (bucket_id='crm-attachments' AND public.can_cleanup_unreferenced_cross_owner_upload(storage.objects.name));
 
 CREATE OR REPLACE FUNCTION public.check_active_lead_phone_duplicate(
   p_phone text,p_designation text DEFAULT 'owner',p_exclude_lead_id uuid DEFAULT NULL
@@ -275,11 +276,15 @@ DECLARE
     'consultant','structural_engineer','landscape_architect','site_supervisor',
     'real_estate_developer','kitchen_maker','supplier','vendor','partner'];
 BEGIN
-  IF (SELECT auth.uid()) IS NULL THEN RAISE EXCEPTION 'Authentication required' USING ERRCODE='28000'; END IF;
-  SELECT * INTO v_actor FROM public.get_authenticated_active_actor() LIMIT 1;
+  IF (SELECT auth.uid()) IS NULL AND COALESCE(current_setting('role', true), '') <> 'service_role' THEN RAISE EXCEPTION 'Authentication required' USING ERRCODE='28000'; END IF;
+  IF COALESCE(current_setting('role', true), '') = 'service_role' THEN
+    SELECT NULL::uuid AS user_id,'service_role'::text AS role,NULL::text AS full_name,NULL::text AS email INTO v_actor;
+  ELSE SELECT * INTO v_actor FROM public.get_authenticated_active_actor() LIMIT 1; END IF;
   v_digits:=regexp_replace(COALESCE(p_phone,''),'\D','','g');
   IF length(v_digits)<10 THEN
-    RETURN jsonb_build_object('blocked',false,'reason',NULL,'match_count',0,'match_scope',NULL);
+    RETURN jsonb_build_object('blocked',false,'reason',NULL,'match_count',0,'match_scope',NULL,
+      'existing_designation',NULL,'assigned_to',NULL,'status',NULL,'matched_lead_id',NULL,
+      'matched_on',NULL,'is_mine',false,'collaboration_status','none');
   END IF;
   v_phone10:=right(v_digits,10);
   v_designation:=regexp_replace(lower(trim(COALESCE(NULLIF(trim(p_designation),''),'owner'))),'[\s-]+','_','g');
@@ -413,7 +418,9 @@ BEGIN
   END IF;
 
   IF v_match.id IS NULL THEN
-    RETURN jsonb_build_object('blocked',false,'reason',NULL,'match_count',0,'match_scope',NULL);
+    RETURN jsonb_build_object('blocked',false,'reason',NULL,'match_count',0,'match_scope',NULL,
+      'existing_designation',NULL,'assigned_to',NULL,'status',NULL,'matched_lead_id',NULL,
+      'matched_on',NULL,'is_mine',false,'collaboration_status','none');
   END IF;
 
   v_is_mine:=public.is_assigned_to_me(v_match.assigned_to) OR public.is_assigned_to_me(v_match.created_by);
@@ -428,7 +435,7 @@ BEGIN
     AND cr.updated_at>=now()-interval '24 hours') THEN v_collaboration_status:='denied_cooldown';
   END IF;
 
-  IF NOT public.is_working_staff_role(v_actor.role) THEN
+  IF NOT public.is_working_staff_role(v_actor.role) AND v_actor.role <> 'service_role' THEN
     RETURN jsonb_build_object('blocked',v_blocked,'reason',v_reason,'match_count',v_count,'match_scope',v_scope);
   END IF;
   RETURN jsonb_build_object('blocked',v_blocked,'reason',v_reason,'match_count',v_count,
@@ -443,7 +450,8 @@ GRANT EXECUTE ON FUNCTION public.check_active_lead_phone_duplicate(text,text,uui
 CREATE OR REPLACE FUNCTION public.log_cross_owner_lead_activity(
   p_lead_id uuid,p_activity_type text,p_title text,p_description text DEFAULT NULL,
   p_metadata jsonb DEFAULT '{}'::jsonb,p_attachments jsonb DEFAULT '[]'::jsonb,
-  p_request_collab boolean DEFAULT false,p_request_message text DEFAULT NULL,p_site_plus_code text DEFAULT NULL
+  p_request_collab boolean DEFAULT false,p_request_message text DEFAULT NULL,p_site_plus_code text DEFAULT NULL,
+  p_activity_timestamp timestamptz DEFAULT NULL
 )
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp
 AS $function$
@@ -470,6 +478,7 @@ BEGIN
     AND COALESCE(l.is_converted,false)=false AND lower(COALESCE(l.status,''))<>'deleted'
   FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Lead not found or unavailable' USING ERRCODE='42501'; END IF;
+  IF p_metadata IS NOT NULL AND jsonb_typeof(p_metadata)<>'object' THEN RAISE EXCEPTION 'Metadata must be a JSON object' USING ERRCODE='22023'; END IF;
   IF p_attachments IS NULL OR jsonb_typeof(p_attachments)<>'array' OR jsonb_array_length(p_attachments)>10 THEN
     RAISE EXCEPTION 'Attachments must be an array of at most 10 objects' USING ERRCODE='22023';
   END IF;
@@ -493,7 +502,8 @@ BEGIN
     END IF;
     v_attachment_id:=(v_file->>'id')::uuid;
     IF NOT (v_path LIKE ('lead/'||p_lead_id::text||'/cross-owner/'||v_uid::text||'/%')
-      OR (v_access AND v_path LIKE ('lead/'||p_lead_id::text||'/%'))) THEN
+      OR (v_access AND v_path LIKE ('lead/'||p_lead_id::text||'/%')
+        AND v_path NOT LIKE ('lead/'||p_lead_id::text||'/cross-owner/%'))) THEN
       RAISE EXCEPTION 'Attachment path does not belong to this actor and lead' USING ERRCODE='42501';
     END IF;
     IF COALESCE(v_file->>'file_size','')!~'^[0-9]+$' OR (v_file->>'file_size')::bigint<=0 THEN
@@ -513,9 +523,9 @@ BEGIN
   INSERT INTO public.activity_log(id,lead_id,activity_type,activity_category,title,description,activity_timestamp,
     is_manual,is_editable,user_id,user_name,attachments,metadata,related_entity_type,related_entity_id)
   VALUES(v_activity_id,p_lead_id,p_activity_type,'manual',btrim(p_title),
-    NULLIF(btrim(COALESCE(p_description,'')),''),now(),true,false,v_uid::text,v_actor.full_name,
+    NULLIF(btrim(COALESCE(p_description,'')),''),COALESCE(p_activity_timestamp,now()),true,false,v_uid::text,v_actor.full_name,
     COALESCE(p_attachments,'[]'::jsonb),
-    COALESCE(p_metadata,'{}'::jsonb)||CASE WHEN NOT public.is_lead_owner_or_admin(p_lead_id)
+    COALESCE(p_metadata,'{}'::jsonb)||CASE WHEN NOT v_access
       THEN jsonb_build_object('cross_owner_drop',true) ELSE '{}'::jsonb END,'lead',p_lead_id);
 
   INSERT INTO public.staff_activity_log(user_id,user_email,action_type,action_description,entity_type,entity_id,metadata)
@@ -524,12 +534,16 @@ BEGIN
     jsonb_build_object('activity_id',v_activity_id,'activity_type',p_activity_type,'attachment_count',v_count));
 
   IF NULLIF(btrim(COALESCE(p_site_plus_code,'')),'') IS NOT NULL THEN
+    IF length(btrim(p_site_plus_code)) NOT BETWEEN 4 AND 32 THEN RAISE EXCEPTION 'Plus Code must contain 4-32 characters' USING ERRCODE='22023'; END IF;
     UPDATE public.leads SET site_plus_code=btrim(p_site_plus_code),updated_at=now()
-    WHERE id=p_lead_id AND NULLIF(btrim(COALESCE(site_plus_code,'')),'') IS NULL;
+    WHERE id=p_lead_id AND NULLIF(btrim(COALESCE(site_plus_code,'')),'') IS NULL
+      AND lower(btrim(COALESCE(p_metadata->'location_audit'->>'audit_severity',''))) <> 'red';
     v_plus_updated:=FOUND;
   END IF;
 
-  IF p_request_collab IS TRUE AND NOT public.is_lead_owner_or_admin(p_lead_id)
+  IF p_request_collab IS TRUE AND EXISTS(SELECT 1 FROM public.lead_collaboration_requests cr WHERE cr.lead_id=p_lead_id AND cr.requester_user_id=v_uid AND cr.status='denied' AND cr.updated_at>=now()-interval '24 hours') THEN
+    v_request_status:='denied_cooldown';
+  ELSIF p_request_collab IS TRUE AND NOT public.is_lead_owner_or_admin(p_lead_id)
     AND NOT EXISTS(SELECT 1 FROM public.lead_collaborators lc WHERE lc.lead_id=p_lead_id AND lc.user_id=v_uid) THEN
     BEGIN
       INSERT INTO public.lead_collaboration_requests(lead_id,requester_user_id,requester_name,message)
@@ -626,16 +640,25 @@ $function$;
 CREATE OR REPLACE FUNCTION public.respond_lead_collaboration_request(p_request_id uuid,p_decision text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp
 AS $function$
-DECLARE v_actor record; v_req public.lead_collaboration_requests%ROWTYPE; v_decision text:=lower(btrim(COALESCE(p_decision,'')));
+DECLARE v_actor record; v_req public.lead_collaboration_requests%ROWTYPE; v_lead public.leads%ROWTYPE; v_req_role text; v_decision text:=lower(btrim(COALESCE(p_decision,'')));
 BEGIN
   SELECT * INTO v_actor FROM public.get_authenticated_active_actor() LIMIT 1;
   IF NOT public.is_working_staff_role(v_actor.role) THEN RAISE EXCEPTION 'Active working staff required' USING ERRCODE='42501'; END IF;
   IF v_decision NOT IN ('approved','denied') THEN RAISE EXCEPTION 'Decision must be approved or denied' USING ERRCODE='22023'; END IF;
   SELECT * INTO v_req FROM public.lead_collaboration_requests cr WHERE cr.id=p_request_id FOR UPDATE;
-  IF NOT FOUND OR NOT public.is_lead_owner_or_admin(v_req.lead_id) THEN
+  IF NOT FOUND THEN RAISE EXCEPTION 'Only the lead owner or administrator may respond' USING ERRCODE='42501'; END IF;
+  SELECT * INTO v_lead FROM public.leads WHERE id=v_req.lead_id FOR UPDATE;
+  IF NOT public.is_lead_owner_or_admin(v_req.lead_id) THEN
     RAISE EXCEPTION 'Only the lead owner or administrator may respond' USING ERRCODE='42501';
   END IF;
   IF v_req.status<>'pending' THEN RAISE EXCEPTION 'Request is no longer pending' USING ERRCODE='22023'; END IF;
+  IF v_decision='approved' THEN
+    SELECT ur.role::text INTO v_req_role FROM public.user_roles ur WHERE ur.user_id=v_req.requester_user_id ORDER BY CASE ur.role::text WHEN 'super_admin' THEN 1 WHEN 'admin' THEN 2 WHEN 'manager' THEN 3 WHEN 'sales_user' THEN 4 WHEN 'field_agent' THEN 5 ELSE 99 END LIMIT 1;
+    IF NOT EXISTS(SELECT 1 FROM public.profiles p WHERE p.id=v_req.requester_user_id AND p.is_active IS TRUE) OR NOT public.is_working_staff_role(v_req_role) OR lower(btrim(COALESCE(v_lead.assigned_to,''))) IN (SELECT lower(btrim(x)) FROM unnest(ARRAY(SELECT p.full_name FROM public.profiles p WHERE p.id=v_req.requester_user_id UNION ALL SELECT p.email FROM public.profiles p WHERE p.id=v_req.requester_user_id)) x) THEN
+      UPDATE public.lead_collaboration_requests SET status='cancelled',reviewed_by_user_id=v_actor.user_id,reviewed_by_name=v_actor.full_name,reviewed_at=now(),updated_at=now() WHERE id=p_request_id;
+      RETURN jsonb_build_object('request_id',p_request_id,'lead_id',v_req.lead_id,'requester_user_id',v_req.requester_user_id,'status','cancelled');
+    END IF;
+  END IF;
   UPDATE public.lead_collaboration_requests SET status=v_decision,reviewed_by_user_id=v_actor.user_id,
     reviewed_by_name=v_actor.full_name,reviewed_at=now(),updated_at=now() WHERE id=p_request_id;
   IF v_decision='approved' THEN
@@ -674,7 +697,7 @@ DECLARE
   v_lead_id uuid; v_user_id uuid; v_user_name text; v_user_email text;
   v_lead public.leads%ROWTYPE; v_added integer:=0; v_removed integer:=0;
   v_changed boolean; v_affected uuid[]:=ARRAY[]::uuid[]; v_skipped uuid[]:=ARRAY[]::uuid[];
-  v_recipients uuid[]:=ARRAY[]::uuid[];
+  v_recipients uuid[]:=ARRAY[]::uuid[]; v_user_lead_counts jsonb:='{}'::jsonb; v_user_single_lead jsonb:='{}'::jsonb;
 BEGIN
   SELECT * INTO v_actor FROM public.get_authenticated_active_actor() LIMIT 1;
   IF NOT public.is_working_staff_role(v_actor.role) THEN RAISE EXCEPTION 'Active working staff required' USING ERRCODE='42501'; END IF;
@@ -686,17 +709,15 @@ BEGIN
   END IF;
   FOREACH v_lead_id IN ARRAY ARRAY(SELECT DISTINCT x FROM unnest(p_lead_ids) x WHERE x IS NOT NULL)
   LOOP
-    IF NOT public.is_lead_owner_or_admin(v_lead_id) THEN v_skipped:=array_append(v_skipped,v_lead_id); CONTINUE; END IF;
     SELECT * INTO v_lead FROM public.leads l WHERE l.id=v_lead_id AND l.deleted_at IS NULL
-      AND lower(COALESCE(l.status,''))<>'deleted';
-    IF NOT FOUND THEN v_skipped:=array_append(v_skipped,v_lead_id); CONTINUE; END IF;
+      AND lower(COALESCE(l.status,''))<>'deleted' FOR UPDATE;
+    IF NOT FOUND OR NOT public.is_lead_owner_or_admin(v_lead_id) THEN v_skipped:=array_append(v_skipped,v_lead_id); CONTINUE; END IF;
     v_changed:=false;
     FOREACH v_user_id IN ARRAY ARRAY(SELECT DISTINCT x FROM unnest(p_user_ids) x WHERE x IS NOT NULL)
     LOOP
-      SELECT p.full_name,p.email INTO v_user_name,v_user_email FROM public.profiles p
-      WHERE p.id=v_user_id AND p.is_active IS TRUE;
-      IF NOT FOUND OR NULLIF(btrim(v_user_name),'') IS NULL THEN CONTINUE; END IF;
       IF v_action='add' THEN
+        SELECT p.full_name,p.email INTO v_user_name,v_user_email FROM public.profiles p WHERE p.id=v_user_id AND p.is_active IS TRUE;
+        IF NOT FOUND OR NULLIF(btrim(v_user_name),'') IS NULL THEN CONTINUE; END IF;
         IF NOT EXISTS(SELECT 1 FROM public.user_roles ur WHERE ur.user_id=v_user_id
           AND public.is_working_staff_role(ur.role::text)) THEN CONTINUE; END IF;
         IF lower(btrim(COALESCE(v_lead.assigned_to,'')))=lower(btrim(v_user_name))
@@ -705,7 +726,7 @@ BEGIN
         VALUES(v_lead_id,v_user_id,v_tag,v_actor.user_id,v_actor.full_name)
         ON CONFLICT(lead_id,user_id) DO NOTHING;
         IF FOUND THEN
-          v_added:=v_added+1; v_changed:=true;
+          v_added:=v_added+1; v_changed:=true; v_user_lead_counts:=jsonb_set(v_user_lead_counts,ARRAY[v_user_id::text],to_jsonb(COALESCE((v_user_lead_counts->>v_user_id::text)::int,0)+1),true); v_user_single_lead:=jsonb_set(v_user_single_lead,ARRAY[v_user_id::text],to_jsonb(v_lead_id),true);
           IF v_user_id<>v_actor.user_id AND NOT v_user_id=ANY(v_recipients) THEN v_recipients:=array_append(v_recipients,v_user_id); END IF;
         END IF;
         UPDATE public.lead_collaboration_requests SET status='approved',reviewed_by_user_id=v_actor.user_id,
@@ -714,7 +735,7 @@ BEGIN
       ELSE
         DELETE FROM public.lead_collaborators lc WHERE lc.lead_id=v_lead_id AND lc.user_id=v_user_id;
         IF FOUND THEN
-          v_removed:=v_removed+1; v_changed:=true;
+          v_removed:=v_removed+1; v_changed:=true; v_user_lead_counts:=jsonb_set(v_user_lead_counts,ARRAY[v_user_id::text],to_jsonb(COALESCE((v_user_lead_counts->>v_user_id::text)::int,0)+1),true); v_user_single_lead:=jsonb_set(v_user_single_lead,ARRAY[v_user_id::text],to_jsonb(v_lead_id),true);
           IF v_user_id<>v_actor.user_id AND NOT v_user_id=ANY(v_recipients) THEN v_recipients:=array_append(v_recipients,v_user_id); END IF;
         END IF;
       END IF;
@@ -736,10 +757,10 @@ BEGIN
   LOOP
     INSERT INTO public.notifications(user_id,title,message,type,entity_type,entity_id)
     VALUES(v_user_id::text,CASE WHEN v_action='add' THEN 'Added to a lead' ELSE 'Lead access removed' END,
-      CASE WHEN v_action='add' THEN v_actor.full_name||' added you as a lead collaborator on '||cardinality(v_affected)||' lead(s).'
-        ELSE v_actor.full_name||' removed your collaborator access from '||cardinality(v_affected)||' lead(s).' END,
+      CASE WHEN v_action='add' THEN v_actor.full_name||' added you as a lead collaborator on '||(v_user_lead_counts->>v_user_id::text)||' lead(s).'
+        ELSE v_actor.full_name||' removed your collaborator access from '||(v_user_lead_counts->>v_user_id::text)||' lead(s).' END,
       CASE WHEN v_action='add' THEN 'info' ELSE 'warning' END,'lead',
-      CASE WHEN cardinality(v_affected)=1 THEN v_affected[1] ELSE NULL END);
+      CASE WHEN (v_user_lead_counts->>v_user_id::text)::int=1 THEN (v_user_single_lead->>v_user_id::text)::uuid ELSE NULL END);
   END LOOP;
   RETURN jsonb_build_object('affected_leads',to_jsonb(v_affected),'added_count',v_added,
     'removed_count',v_removed,'skipped_lead_ids',to_jsonb(v_skipped));
@@ -795,6 +816,9 @@ DECLARE v_actor record; v_updated boolean:=false;
 BEGIN
   SELECT * INTO v_actor FROM public.get_authenticated_active_actor() LIMIT 1;
   IF NOT public.is_working_staff_role(v_actor.role) THEN RAISE EXCEPTION 'Active working staff required' USING ERRCODE='42501'; END IF;
+  IF NOT public.is_lead_owner_or_admin(p_lead_id) AND NOT public.has_lead_task_or_collab_access(p_lead_id) THEN
+    RAISE EXCEPTION 'Lead owner, admin, or collaboration access required' USING ERRCODE='42501';
+  END IF;
   IF length(btrim(COALESCE(p_plus_code,''))) NOT BETWEEN 4 AND 32 THEN
     RAISE EXCEPTION 'Plus Code must contain 4-32 characters' USING ERRCODE='22023';
   END IF;
@@ -849,15 +873,9 @@ BEGIN
   FROM public.tasks t
   WHERE t.id = ANY(p_task_ids)
     AND t.is_deleted = false
-    AND (
-      public.is_admin()
-      OR public.is_assigned_to_me(t.assigned_to)
-      OR public.is_assigned_to_me(t.created_by)
-      OR (
-        t.lead_id IS NOT NULL
-        AND public.has_lead_task_or_collab_access(t.lead_id)
-      )
-    );
+    AND lower(btrim(COALESCE(t.assigned_to,'')))=lower(btrim(COALESCE(p_new_assignee_name,'')))
+    AND (public.is_admin() OR public.is_assigned_to_me(t.created_by) OR public.is_assigned_to_me(t.updated_by)
+      OR public.is_assigned_to_me(t.assigned_to) OR (t.lead_id IS NOT NULL AND (public.is_lead_owner_or_admin(t.lead_id) OR public.has_lead_task_or_collab_access(t.lead_id))));
 
   IF v_count = 0 THEN
     RAISE EXCEPTION 'No selected tasks are accessible to this actor' USING ERRCODE = '42501';
@@ -868,13 +886,15 @@ BEGIN
     FROM public.tasks t
     WHERE t.id = ANY(p_task_ids)
       AND t.is_deleted = false
+      AND lower(btrim(COALESCE(t.assigned_to,'')))=lower(btrim(COALESCE(p_new_assignee_name,'')))
       AND (
         public.is_admin()
         OR public.is_assigned_to_me(t.assigned_to)
         OR public.is_assigned_to_me(t.created_by)
+        OR public.is_assigned_to_me(t.updated_by)
         OR (
           t.lead_id IS NOT NULL
-          AND public.has_lead_task_or_collab_access(t.lead_id)
+          AND (public.is_lead_owner_or_admin(t.lead_id) OR public.has_lead_task_or_collab_access(t.lead_id))
         )
       )
     ORDER BY t.id
@@ -900,8 +920,97 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.log_cross_owner_lead_activity(uuid,text,text,text,jsonb,jsonb,boolean,text,text) FROM PUBLIC,anon;
-GRANT EXECUTE ON FUNCTION public.log_cross_owner_lead_activity(uuid,text,text,text,jsonb,jsonb,boolean,text,text) TO authenticated;
+
+-- Review hardening: task links cannot bootstrap access to an otherwise hidden lead.
+CREATE OR REPLACE FUNCTION public.enforce_task_lead_link_access()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,pg_temp AS $function$
+BEGIN
+  IF NEW.lead_id IS NULL THEN RETURN NEW; END IF;
+  IF (SELECT auth.uid()) IS NULL OR COALESCE(current_setting('role',true),'')='service_role' THEN RETURN NEW; END IF;
+  IF TG_OP='UPDATE' AND NEW.lead_id IS NOT DISTINCT FROM OLD.lead_id THEN RETURN NEW; END IF;
+  IF public.is_admin() OR public.is_lead_owner_or_admin(NEW.lead_id)
+    OR public.has_lead_task_or_collab_access(NEW.lead_id) THEN RETURN NEW; END IF;
+  RAISE EXCEPTION 'Cannot link a task to a lead without owner, admin, or collaboration access' USING ERRCODE='42501';
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.enforce_task_lead_link_access() FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.enforce_task_lead_link_access() TO service_role;
+DROP TRIGGER IF EXISTS trg_enforce_task_lead_link_access ON public.tasks;
+CREATE TRIGGER trg_enforce_task_lead_link_access BEFORE INSERT OR UPDATE OF lead_id ON public.tasks
+FOR EACH ROW EXECUTE FUNCTION public.enforce_task_lead_link_access();
+
+-- Secure cleanup checks committed references through a definer context.
+CREATE OR REPLACE FUNCTION public.can_cleanup_unreferenced_cross_owner_upload(p_path text)
+RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $function$
+DECLARE v_actor record; v_parts text[];
+BEGIN
+  IF NULLIF(btrim(COALESCE(p_path,'')),'') IS NULL OR position('..' IN p_path)>0 OR position('//' IN p_path)>0 OR position(E'\\' IN p_path)>0 THEN RETURN false; END IF;
+  BEGIN SELECT * INTO v_actor FROM public.get_authenticated_active_actor() LIMIT 1;
+  EXCEPTION WHEN insufficient_privilege THEN RETURN false; END;
+  IF NOT public.is_working_staff_role(v_actor.role) THEN RETURN false; END IF;
+  v_parts:=storage.foldername(p_path);
+  IF COALESCE(array_length(v_parts,1),0)<>4 OR v_parts[1]<>'lead'
+    OR v_parts[2]!~*'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    OR v_parts[3]<>'cross-owner' OR v_parts[4]<>v_actor.user_id::text THEN RETURN false; END IF;
+  RETURN NOT EXISTS(SELECT 1 FROM public.entity_attachments ea WHERE ea.file_path=p_path);
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.can_cleanup_unreferenced_cross_owner_upload(text) FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.can_cleanup_unreferenced_cross_owner_upload(text) TO authenticated;
+DROP POLICY IF EXISTS "Authenticated staff can clean up own unreferenced cross-owner uploads" ON storage.objects;
+CREATE POLICY "Authenticated staff can clean up own unreferenced cross-owner uploads" ON storage.objects FOR DELETE TO authenticated
+USING (bucket_id='crm-attachments' AND public.can_cleanup_unreferenced_cross_owner_upload(storage.objects.name));
+
+-- Set-based access helper avoids invoking active-actor resolution per candidate lead.
+CREATE OR REPLACE FUNCTION public.get_my_accessible_lead_ids()
+RETURNS SETOF uuid LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $function$
+DECLARE v_uid uuid:=(SELECT auth.uid()); v_name text; v_email text; v_role text;
+BEGIN
+  IF v_uid IS NULL THEN RETURN; END IF;
+  BEGIN SELECT a.full_name,a.email,a.role INTO v_name,v_email,v_role FROM public.get_authenticated_active_actor() a LIMIT 1;
+  EXCEPTION WHEN insufficient_privilege THEN RETURN; END;
+  IF NOT public.is_working_staff_role(v_role) THEN RETURN; END IF;
+  RETURN QUERY SELECT DISTINCT l.id FROM public.leads l WHERE l.deleted_at IS NULL AND lower(COALESCE(l.status,''))<>'deleted'
+  AND (EXISTS(SELECT 1 FROM public.lead_collaborators lc WHERE lc.lead_id=l.id AND lc.user_id=v_uid)
+    OR EXISTS(SELECT 1 FROM public.tasks t WHERE t.lead_id=l.id AND t.is_deleted=false AND t.deleted_at IS NULL
+      AND (lower(btrim(COALESCE(t.assigned_to,'')))=lower(btrim(v_name)) OR (v_email IS NOT NULL AND lower(btrim(COALESCE(t.assigned_to,'')))=lower(btrim(v_email))))
+      AND (lower(btrim(COALESCE(t.status,''))) NOT IN ('completed','cancelled') OR (t.completed_at IS NOT NULL AND t.completed_at>=now()-interval '7 days'))));
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.get_my_accessible_lead_ids() FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.get_my_accessible_lead_ids() TO authenticated;
+DROP POLICY IF EXISTS "Users can view assigned or created leads" ON public.leads;
+CREATE POLICY "Users can view assigned or created leads" ON public.leads FOR SELECT TO authenticated
+USING (is_assigned_to_me(assigned_to) OR is_assigned_to_me(created_by) OR (SELECT public.is_admin()) OR id IN (SELECT public.get_my_accessible_lead_ids()));
+
+-- Admin-discretionary shared-lead editing is role-scoped and defaults off for managers.
+INSERT INTO public.custom_role_permissions(role,permissions)
+VALUES ('manager',ARRAY['leads.create','leads.edit','leads.bulk_actions','leads.export','leads.convert','customers.create','customers.edit','customers.bulk_actions','tasks.create','tasks.edit','tasks.bulk_actions','tasks.assign','professionals.create','professionals.edit','quotations.create','quotations.edit']::text[])
+ON CONFLICT(role) DO UPDATE SET permissions=CASE WHEN 'leads.manage_shared'=ANY(public.custom_role_permissions.permissions) THEN public.custom_role_permissions.permissions ELSE array_remove(public.custom_role_permissions.permissions,'leads.manage_shared') END;
+INSERT INTO public.custom_role_permissions(role,permissions) VALUES ('admin',ARRAY['leads.manage_shared']::text[]),('super_admin',ARRAY['leads.manage_shared']::text[])
+ON CONFLICT(role) DO UPDATE SET permissions=CASE WHEN 'leads.manage_shared'=ANY(public.custom_role_permissions.permissions) THEN public.custom_role_permissions.permissions ELSE array_append(public.custom_role_permissions.permissions,'leads.manage_shared') END;
+CREATE OR REPLACE FUNCTION public.has_discretionary_lead_manage_right()
+RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $function$
+DECLARE v_actor record;
+BEGIN
+  BEGIN SELECT * INTO v_actor FROM public.get_authenticated_active_actor() LIMIT 1;
+  EXCEPTION WHEN insufficient_privilege THEN RETURN false; END;
+  IF v_actor.role<>'manager' THEN RETURN false; END IF;
+  RETURN EXISTS(SELECT 1 FROM public.custom_role_permissions crp WHERE crp.role='manager' AND 'leads.manage_shared'=ANY(crp.permissions));
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.has_discretionary_lead_manage_right() FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.has_discretionary_lead_manage_right() TO authenticated;
+DROP POLICY IF EXISTS "Users can update assigned or created leads" ON public.leads;
+CREATE POLICY "Users can update assigned or created leads" ON public.leads FOR UPDATE TO authenticated
+USING (is_assigned_to_me(assigned_to) OR is_assigned_to_me(created_by) OR is_admin()
+  OR (public.has_discretionary_lead_manage_right() AND public.has_lead_task_or_collab_access(id)))
+WITH CHECK (is_assigned_to_me(assigned_to) OR is_assigned_to_me(created_by) OR is_admin()
+  OR (public.has_discretionary_lead_manage_right() AND public.has_lead_task_or_collab_access(id)));
+
+DROP FUNCTION IF EXISTS public.log_cross_owner_lead_activity(uuid,text,text,text,jsonb,jsonb,boolean,text,text);
+REVOKE ALL ON FUNCTION public.log_cross_owner_lead_activity(uuid,text,text,text,jsonb,jsonb,boolean,text,text,timestamptz) FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.log_cross_owner_lead_activity(uuid,text,text,text,jsonb,jsonb,boolean,text,text,timestamptz) TO authenticated;
 REVOKE ALL ON FUNCTION public.request_lead_collaboration(uuid,text) FROM PUBLIC,anon;
 GRANT EXECUTE ON FUNCTION public.request_lead_collaboration(uuid,text) TO authenticated;
 REVOKE ALL ON FUNCTION public.respond_lead_collaboration_request(uuid,text) FROM PUBLIC,anon;
@@ -916,12 +1025,10 @@ REVOKE ALL ON FUNCTION public.notify_task_reassignment_batch(uuid[],text) FROM P
 GRANT EXECUTE ON FUNCTION public.notify_task_reassignment_batch(uuid[],text) TO authenticated;
 
 DO $migration$
-DECLARE
-  v_def text;
-  v_old text := $old$
-  -- Metadata-only edits refresh an existing open auto row in place. A prior
-  -- dismissal is respected: this branch never inserts or resurrects a row.
-  IF v_metadata_only_changed THEN
+DECLARE v_def text; v_old text; v_new text;
+BEGIN
+  SELECT pg_get_functiondef('public.sync_task_reminders_on_task_change()'::regprocedure) INTO v_def;
+  v_old := $old$IF v_metadata_only_changed THEN
     UPDATE public.reminders
        SET title = CASE WHEN is_snoozed THEN 'Snoozed task: ' ELSE 'Reminder: ' END || NEW.title,
            assigned_to = v_assigned_name,
@@ -931,11 +1038,24 @@ DECLARE
        AND is_dismissed = false
        AND is_auto_task_reminder = true;
     RETURN NEW;
-  END IF;
-$old$;
-  v_new text := $new$
-  -- Metadata-only edits update every open reminder assignment. Only auto titles follow the task.
-  IF v_metadata_only_changed THEN
+  END IF;$old$;
+  v_new := $new$IF v_metadata_only_changed THEN
+    UPDATE public.reminders
+       SET title = CASE WHEN is_auto_task_reminder IS TRUE THEN
+                          CASE WHEN is_snoozed THEN 'Snoozed task: ' ELSE 'Reminder: ' END || NEW.title
+                        ELSE title END,
+           assigned_to = CASE WHEN is_auto_task_reminder IS TRUE OR NEW.assigned_to IS DISTINCT FROM OLD.assigned_to
+                              THEN v_assigned_name ELSE assigned_to END,
+           updated_at = now()
+     WHERE lower(entity_type) IN ('task', 'tasks') AND entity_id = NEW.id AND is_dismissed = false
+       AND (is_auto_task_reminder IS TRUE OR (is_auto_task_reminder IS NOT TRUE AND NEW.assigned_to IS DISTINCT FROM OLD.assigned_to));
+    RETURN NEW;
+  END IF;$new$;
+  IF position(v_new IN v_def)=0 THEN
+    IF position(v_old IN v_def)>0 THEN
+      v_def:=replace(v_def,v_old,v_new);
+    ELSE
+      v_old := $prior$IF v_metadata_only_changed THEN
     UPDATE public.reminders
        SET title = CASE
                      WHEN is_auto_task_reminder IS TRUE THEN
@@ -948,17 +1068,25 @@ $old$;
        AND entity_id = NEW.id
        AND is_dismissed = false;
     RETURN NEW;
+  END IF;$prior$;
+      IF position(v_old IN v_def)>0 THEN v_def:=replace(v_def,v_old,v_new);
+      ELSE RAISE EXCEPTION 'Expected task reminder metadata branch was not found; refusing unexpected function replacement'; END IF;
+    END IF;
   END IF;
-$new$;
-BEGIN
-  SELECT pg_get_functiondef('public.sync_task_reminders_on_task_change()'::regprocedure) INTO v_def;
-  IF position(v_new IN v_def)>0 THEN
-    NULL;
-  ELSIF position(v_old IN v_def)=0 THEN
-    RAISE EXCEPTION 'Expected task reminder metadata branch was not found; refusing unexpected function replacement';
-  ELSE
-    EXECUTE replace(v_def,v_old,v_new);
+  -- Schedule edits transfer open manual reminders only on actual reassignment.
+  IF position('IF v_schedule_or_flag_changed AND NEW.assigned_to IS DISTINCT FROM OLD.assigned_to THEN' IN v_def)=0 THEN
+    v_def:=replace(v_def,'  IF v_metadata_only_changed THEN',$schedule$  IF v_schedule_or_flag_changed AND NEW.assigned_to IS DISTINCT FROM OLD.assigned_to THEN
+    UPDATE public.reminders SET assigned_to=v_assigned_name, updated_at=now()
+     WHERE lower(entity_type) IN ('task','tasks') AND entity_id=NEW.id AND is_dismissed=false
+       AND is_auto_task_reminder IS NOT TRUE;
   END IF;
+
+  IF v_metadata_only_changed THEN$schedule$);
+    IF position('IF v_schedule_or_flag_changed AND NEW.assigned_to IS DISTINCT FROM OLD.assigned_to THEN' IN v_def)=0 THEN
+      RAISE EXCEPTION 'Expected task reminder schedule branch was not found; refusing unexpected function replacement';
+    END IF;
+  END IF;
+  EXECUTE v_def;
 END;
 $migration$;
 

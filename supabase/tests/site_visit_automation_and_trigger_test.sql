@@ -45,20 +45,20 @@ BEGIN
     RAISE EXCEPTION 'Test 2 failed: function definition mismatch';
   END IF;
 
-  -- Test 3: site_visit-only AFTER INSERT trigger delegates to the shared
+  -- Test 3: manual-activity AFTER INSERT trigger delegates to the shared
   -- environment dispatcher, with no table-specific Preview function.
   SELECT t.tgtype, pg_get_triggerdef(t.oid), t.tgfoid
   INTO v_trigger_type, v_trigger_def, v_trigger_function
   FROM pg_trigger t
   WHERE t.tgrelid = 'public.activity_log'::regclass
-    AND t.tgname = 'trg_automation_activity_site_visit'
+    AND t.tgname = 'trg_automation_activity_manual'
     AND NOT t.tgisinternal;
 
   IF v_trigger_def IS NULL
      OR (v_trigger_type & 1) = 0
      OR (v_trigger_type & 2) <> 0
      OR (v_trigger_type & 4) = 0
-     OR position('WHEN ((new.activity_type = ''site_visit''::text))' IN v_trigger_def) = 0
+     OR (position('new.activity_category = ''manual''' IN v_trigger_def) = 0 OR position('new.is_manual IS TRUE' IN v_trigger_def) = 0 OR position('new.activity_type = ''site_visit''' IN v_trigger_def) = 0 OR position('lower(btrim(COALESCE(new.user_name' IN v_trigger_def) = 0)
      OR v_trigger_function <> 'public.notify_automation_engine()'::regprocedure THEN
     RAISE EXCEPTION 'Test 3 failed: trigger definition/function mismatch: %', v_trigger_def;
   END IF;

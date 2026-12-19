@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  appendLeadMaterialInterests,
   buildCrossOwnerAttachmentPath,
+  fillLeadSitePlusCodeIfEmpty,
   logCrossOwnerLeadActivity,
   manageLeadCollaborators,
   notifyTaskReassignmentBatch,
@@ -33,12 +35,58 @@ describe("buildCrossOwnerAttachmentPath", () => {
   });
 });
 
+describe("appendLeadMaterialInterests", () => {
+  it("sends materials to the RPC and parses the updated response", async () => {
+    const materials = ["Marble", "Granite"];
+    const client = makeClient({ updated: true, material_interests: materials });
+
+    await expect(appendLeadMaterialInterests(leadId, materials, client as never))
+      .resolves.toEqual({ updated: true, materialInterests: materials });
+    expect(client.rpc).toHaveBeenCalledWith("append_lead_material_interests", {
+      p_lead_id: leadId,
+      p_materials: materials,
+    });
+  });
+});
+
+describe("fillLeadSitePlusCodeIfEmpty", () => {
+  it("returns updated=false for a valid RPC response that made no change", async () => {
+    const client = makeClient({ updated: false });
+
+    await expect(fillLeadSitePlusCodeIfEmpty(leadId, "8FVC9G8F+5W", client as never))
+      .resolves.toEqual({ updated: false });
+  });
+
+  it("rejects when the RPC reports an error", async () => {
+    const client = makeClient(null, { message: "RPC unavailable" });
+
+    await expect(fillLeadSitePlusCodeIfEmpty(leadId, "8FVC9G8F+5W", client as never))
+      .rejects.toThrow("RPC unavailable");
+  });
+});
+
 describe("logCrossOwnerLeadActivity", () => {
   it("sends the activity payload and parses the RPC response", async () => {
     const client = makeClient({ activity_id: "activity-1", attachment_count: 2, plus_code_updated: true, request_id: "request-1", request_status: "pending" });
     await expect(logCrossOwnerLeadActivity({ leadId, activityType: "site_visit", title: "Site visit", attachments: [] }, client as never))
       .resolves.toEqual({ activityId: "activity-1", attachmentCount: 2, plusCodeUpdated: true, requestId: "request-1", requestStatus: "pending" });
     expect(client.rpc).toHaveBeenCalledWith("log_cross_owner_lead_activity", expect.objectContaining({ p_lead_id: leadId, p_title: "Site visit" }));
+  });
+
+  it("forwards the optional activity timestamp to the RPC", async () => {
+    const activityTimestamp = "2026-12-19T02:30:00.000Z";
+    const client = makeClient({ activity_id: "activity-1" });
+
+    await logCrossOwnerLeadActivity({
+      leadId,
+      activityType: "site_visit",
+      title: "Site visit",
+      activityTimestamp,
+    }, client as never);
+
+    expect(client.rpc).toHaveBeenCalledWith("log_cross_owner_lead_activity", expect.objectContaining({
+      p_activity_timestamp: activityTimestamp,
+    }));
   });
 });
 

@@ -402,6 +402,10 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   }, [open]);
 
   const resetForm = () => {
+    setDuplicateActionOpen(false);
+    setRemoteDuplicateState("idle");
+    setRemoteDuplicateMessage("");
+    setRemoteDuplicateResult(null);
     setContacts([
       {
         id: `contact_${Date.now()}`,

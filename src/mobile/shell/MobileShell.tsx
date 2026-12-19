@@ -1835,14 +1835,14 @@ export const PendingOutboxDrawer: React.FC<{
   open: boolean;
   onClose: () => void;
 }> = ({ open, onClose }) => {
-  const { outbox, isOnline, isSyncingOutbox, syncOutboxNow, resolveOutboxConflict, recoverDuplicateLeadAsActivity } =
+  const { outbox, isOnline, isSyncingOutbox, syncOutboxNow, resolveOutboxConflict, recoverDuplicateLeadAsActivity, recoveringIds, recoveryErrors: contextRecoveryErrors } =
     useWeakSignalOutbox();
   const { leads } = useLeads();
   const [recoveryLeadIds, setRecoveryLeadIds] = useState<Record<string, string>>({});
   const [recoveryCollab, setRecoveryCollab] = useState<Record<string, boolean>>({});
-  const [recoveringId, setRecoveringId] = useState<string | null>(null);
+
   const [duplicateChecks, setDuplicateChecks] = useState<Record<string, { status: 'loading' | 'done' | 'error'; result: LeadPhoneDuplicateResult | null; error: string | null }>>({});
-  const [recoveryErrors, setRecoveryErrors] = useState<Record<string, string>>({});
+
   const wasOnlineRef = useRef(isOnline);
 
   useEffect(() => {
@@ -1856,6 +1856,7 @@ export const PendingOutboxDrawer: React.FC<{
   useEffect(() => {
     if (!open || !isOnline) return;
     const queuedDuplicates = outbox.filter((item) => item.status === 'needs_review' && item.kind === 'create_lead' && item.conflictReason === 'duplicate_db');
+    let cancelled = false;
     for (const item of queuedDuplicates) {
       if (duplicateChecks[item.id]) continue;
       const queuedLead = item.payload.lead as Record<string, unknown> | undefined;
@@ -1866,6 +1867,7 @@ export const PendingOutboxDrawer: React.FC<{
       }
       setDuplicateChecks((current) => ({ ...current, [item.id]: { status: 'loading', result: null, error: null } }));
       void checkActiveLeadPhoneDuplicate(phoneDigits).then((outcome) => {
+        if (cancelled) return;
         if (outcome.ok === false) {
           setDuplicateChecks((current) => ({ ...current, [item.id]: { status: 'error', result: null, error: outcome.error } }));
           return;
@@ -1875,9 +1877,11 @@ export const PendingOutboxDrawer: React.FC<{
           setRecoveryLeadIds((current) => ({ ...current, [item.id]: outcome.result.matchedLeadId! }));
         }
       }).catch((error: unknown) => {
+        if (cancelled) return;
         setDuplicateChecks((current) => ({ ...current, [item.id]: { status: 'error', result: null, error: error instanceof Error ? error.message : 'Duplicate lookup failed.' } }));
       });
     }
+    return () => { cancelled = true; };
   }, [open, isOnline, outbox, duplicateChecks]);
 
   if (!open) return null;
@@ -2005,11 +2009,11 @@ export const PendingOutboxDrawer: React.FC<{
                           <option value="">Select a matching lead</option>
                           {candidates.map((lead) => <option key={lead.id} value={lead.id}>{lead.name} · {lead.assigned_to || 'Unassigned'}</option>)}
                         </select>
-                        {candidates.length === 0 && <p className="text-xs text-[#47464C]">No matching lead is available in this list. Refresh lead data or discard the queued entry.</p>}
+                        {candidates.length === 0 && duplicateCheck?.status !== 'loading' && <p className="text-xs text-[#47464C]">No matching lead is available in this list. Refresh lead data or discard the queued entry.</p>}
                       </> : null}
-                      <label className="flex items-center gap-2 text-xs text-[#1A1A2E]"><input type="checkbox" checked={recoveryCollab[item.id] ?? false} onChange={(event) => setRecoveryCollab((current) => ({ ...current, [item.id]: event.target.checked }))} />Also request collaboration</label>
-                      {recoveryErrors[item.id] ? <p role="alert" className="text-xs text-[#DC2626]">{recoveryErrors[item.id]}</p> : null}
-                      <button type="button" disabled={!isOnline || !recoveryLeadIds[item.id] || recoveringId === item.id} onClick={() => { setRecoveringId(item.id); setRecoveryErrors((current) => { const next = { ...current }; delete next[item.id]; return next; }); void recoverDuplicateLeadAsActivity(item.id, recoveryLeadIds[item.id], recoveryCollab[item.id] ?? false).then(() => { setRecoveryLeadIds((current) => { const next = { ...current }; delete next[item.id]; return next; }); }).catch((error: unknown) => setRecoveryErrors((current) => ({ ...current, [item.id]: error instanceof Error ? error.message : 'Recovery failed; the queued lead is still available.' }))).finally(() => setRecoveringId(null)); }} className="w-full min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50">{recoveringId === item.id ? 'Saving activity…' : 'Save as Activity on Existing Lead'}</button>
+                      <label className="flex min-h-[44px] items-center gap-2 text-xs text-[#1A1A2E]"><input type="checkbox" checked={recoveryCollab[item.id] ?? false} onChange={(event) => setRecoveryCollab((current) => ({ ...current, [item.id]: event.target.checked }))} />Also request collaboration</label>
+                      {contextRecoveryErrors[item.id] ? <p role="alert" className="text-xs text-[#DC2626]">{contextRecoveryErrors[item.id]}</p> : null}
+                      <button type="button" disabled={!isOnline || !recoveryLeadIds[item.id] || recoveringIds[item.id] === true} onClick={() => { void recoverDuplicateLeadAsActivity(item.id, recoveryLeadIds[item.id], recoveryCollab[item.id] ?? false).then(() => { setRecoveryLeadIds((current) => { const next = { ...current }; delete next[item.id]; return next; }); }).catch(() => undefined); }} className="w-full min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50">{recoveringIds[item.id] === true ? 'Saving activity…' : 'Save as Activity on Existing Lead'}</button>
                     </div>
                   );
                 })()}

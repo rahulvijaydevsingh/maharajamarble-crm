@@ -14,6 +14,7 @@ interface CreateReminderActionConfigProps {
 const ASSIGNEE_OPTIONS = [
   { value: "trigger.assigned_to", label: "Same as trigger record's assigned user" },
   { value: "trigger.created_by", label: "Same as trigger record's creator" },
+  { value: "lead_owner", label: "Lead owner (resolved from the lead)" },
   { value: "specific_user", label: "Specific user" },
 ];
 

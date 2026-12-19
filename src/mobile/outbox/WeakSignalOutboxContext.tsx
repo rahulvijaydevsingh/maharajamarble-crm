@@ -19,6 +19,7 @@ import { normalizePhone10 } from '@/lib/phone';
 import { supabase } from '@/integrations/supabase/client';
 import { requireSafeStaffName } from '@/mobile/lib/staffAttribution';
 import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment } from '@/lib/leadCollaboration';
+import { runWithRecoveryLock } from '@/mobile/outbox/recoveryLock';
 
 import type { OutboxMutation } from '@/mobile/types/crmTypes';
 import {
@@ -78,8 +79,8 @@ export interface WeakSignalOutboxContextValue {
   /** Drops a mutation without applying it. */
   discardOutboxMutation: (mutationId: string) => Promise<void>;
   recoverDuplicateLeadAsActivity: (mutationId: string, leadId: string, requestCollab?: boolean, requestMessage?: string) => Promise<void>;
-  /** The mutation whose duplicate-recovery save is currently in flight. */
-  recoveringId: string | null;
+  /** Mutations whose duplicate-recovery save is currently in flight. */
+  recoveringIds: Record<string, boolean>;
   /**
    * Per-mutation recovery failures, keyed by mutation id.
    *
@@ -174,8 +175,9 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
   const [isOnline, setIsOnline] = useState(true);
   const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
   const [lastError, setLastError] = useState<string | null>(null);
-  const [recoveringId, setRecoveringId] = useState<string | null>(null);
+  const [recoveringIds, setRecoveringIds] = useState<Record<string, boolean>>({});
   const [recoveryErrors, setRecoveryErrors] = useState<Record<string, string>>({});
+  const recoveryLocksRef = useRef(new Set<string>());
 
   const syncingRef = useRef(false);
   /** Guards against two triggers replaying the queue at the same time. */
@@ -744,6 +746,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
 
   const recoverDuplicateLeadAsActivity = useCallback(
     async (mutationId: string, leadId: string, requestCollab = false, requestMessage = '') => {
+      const recovery = await runWithRecoveryLock(recoveryLocksRef.current, mutationId, async () => {
       const queue = await loadOutbox(userIdRef.current);
       const target = queue.find((mutation) => mutation.id === mutationId);
       if (!target || target.kind !== 'create_lead' || target.status !== 'needs_review' || target.conflictReason !== 'duplicate_db') return;
@@ -762,7 +765,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
       // REVIEW FIX: the in-flight flag and the error are PER-MUTATION. A
       // failure is recorded against this mutation id only, so the drawer
       // keeps every other card's state untouched.
-      setRecoveringId(mutationId);
+      setRecoveringIds((current) => ({ ...current, [mutationId]: true }));
       setRecoveryErrors((current) => {
         if (!(mutationId in current)) return current;
         const next = { ...current };
@@ -770,6 +773,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
         return next;
       });
       try {
+        try {
         const files = Array.isArray(target.payload.offline_attachments) ? target.payload.offline_attachments : [];
         for (const rawFile of files) {
           const attachment = toRecord(rawFile);
@@ -819,6 +823,11 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
           ? removeFromOutbox(freshQueue, mutationId)
           : freshQueue,
       );
+      } finally {
+        setRecoveringIds((current) => { const next = { ...current }; delete next[mutationId]; return next; });
+      }
+      });
+      if (!recovery.acquired) throw new Error('Recovery for this queued lead is already in progress.');
     },
     [],
   );
@@ -851,7 +860,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
       resolveOutboxConflict,
       discardOutboxMutation,
       recoverDuplicateLeadAsActivity,
-      recoveringId,
+      recoveringIds,
       recoveryErrors,
     }),
     [
@@ -864,7 +873,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
       isSyncingOutbox,
       lastError,
       outbox,
-      recoveringId,
+      recoveringIds,
       recoveryErrors,
       resolveOutboxConflict,
       syncOutboxNow,
@@ -906,7 +915,7 @@ export function useWeakSignalOutbox(): WeakSignalOutboxContextValue {
     resolveOutboxConflict: async () => undefined,
     discardOutboxMutation: async () => undefined,
     recoverDuplicateLeadAsActivity: async () => undefined,
-    recoveringId: null,
+    recoveringIds: {},
     recoveryErrors: {},
   };
 }

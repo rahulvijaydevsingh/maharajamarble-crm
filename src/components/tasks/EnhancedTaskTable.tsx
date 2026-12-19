@@ -927,24 +927,50 @@ export function EnhancedTaskTable({
     try {
       setBulkActionSubmitting(true);
       const nowIso = new Date().toISOString();
+      let reassignmentNotificationWarning = false;
+      let reassignedTaskCount: number | null = null;
       if (bulkActionType === "assigned_to") {
         const requestedAssigneeName = bulkActionValue.trim();
-        const results = await Promise.allSettled(selectedTasks.map((taskId) =>
+        const targetKey = requestedAssigneeName.toLocaleLowerCase();
+        const taskIdsToReassign = selectedTasks.filter((taskId) => {
+          const task = tasks.find((item) => item.id === taskId);
+          return String(task?.assigned_to ?? "").trim().toLocaleLowerCase() !== targetKey;
+        });
+        if (taskIdsToReassign.length === 0) {
+          toast({ title: "No task assignments changed", description: "All selected tasks already have this assignee." });
+          setSelectedTasks([]);
+          setBulkActionDialogOpen(false);
+          setBulkActionType("");
+          setBulkActionValue("");
+          return;
+        }
+        const results = await Promise.allSettled(taskIdsToReassign.map((taskId) =>
           updateTask(taskId, { assigned_to: requestedAssigneeName }, { skipReassignNotification: true }),
         ));
         const updatedTaskIds = results.flatMap((result, index) =>
-          result.status === "fulfilled" ? [selectedTasks[index]] : [],
+          result.status === "fulfilled" ? [taskIdsToReassign[index]] : [],
         );
+        const failedTaskIds = results.flatMap((result, index) =>
+          result.status === "rejected" ? [taskIdsToReassign[index]] : [],
+        );
+        reassignedTaskCount = updatedTaskIds.length;
         const firstFulfilled = results.find((result) => result.status === "fulfilled");
         const resolvedAssigneeName = firstFulfilled?.status === "fulfilled"
           ? String(firstFulfilled.value?.assigned_to ?? "").trim()
           : "";
         if (updatedTaskIds.length > 0 && resolvedAssigneeName &&
           resolvedAssigneeName.toLowerCase() !== "unassigned" && resolvedAssigneeName !== "__unassigned__") {
-          void notifyTaskReassignmentBatch(updatedTaskIds, resolvedAssigneeName);
+          const notificationResult = await notifyTaskReassignmentBatch(updatedTaskIds, resolvedAssigneeName);
+          reassignmentNotificationWarning = !notificationResult.notified;
         }
-        if (results.some((result) => result.status === "rejected")) {
-          throw new Error("One or more tasks could not be reassigned.");
+        if (failedTaskIds.length > 0) {
+          setSelectedTasks(failedTaskIds);
+          toast({
+            title: "Bulk reassignment partially finished",
+            description: `${updatedTaskIds.length} reassigned · ${failedTaskIds.length} failed. Failed tasks remain selected for retry.${reassignmentNotificationWarning ? " Reassignment notification was not sent." : ""}`,
+            variant: "destructive",
+          });
+          return;
         }
       } else {
         await Promise.all(selectedTasks.map((taskId) => {
@@ -964,7 +990,10 @@ export function EnhancedTaskTable({
                           bulkActionType === "star" ? "Starred" :
                           bulkActionType === "unstar" ? "Unstarred" :
                           bulkActionType === "reschedule" ? "Rescheduled" : "Updated";
-      toast({ title: `${actionLabel} ${selectedTasks.length} tasks` });
+      toast({
+        title: `${actionLabel} ${reassignedTaskCount ?? selectedTasks.length} tasks`,
+        description: reassignmentNotificationWarning ? "The tasks were reassigned, but the owner notification could not be sent." : undefined,
+      });
       setSelectedTasks([]);
       setBulkActionDialogOpen(false);
       setBulkActionType("");

@@ -77,6 +77,7 @@ export function sameTrimmedCaseInsensitive(a: string | null | undefined, b: stri
 export interface AutomationCollaboratorRow {
   user_id: string;
   role_tag?: string | null;
+  is_active?: boolean | null;
 }
 
 /** Minimal lead snapshot the automations rely on. */
@@ -84,6 +85,7 @@ export interface AutomationLeadSnapshot {
   id: string;
   name?: string | null;
   assigned_to?: string | null;
+  status?: string | null;
 }
 
 /** Minimal actor identity resolved from the activity row. */
@@ -105,6 +107,7 @@ export interface ComputeActivityCrossOwnerFieldsInput {
   actor: AutomationActorIdentity | null;
   /** The lead owner's profile id, resolved by the caller (`null` = unassigned). */
   ownerProfileId: string | null;
+  leadOwnerRole?: string | null;
 }
 
 /**
@@ -142,7 +145,10 @@ export function computeActivityCrossOwnerFields(
     actor_is_lead_owner: isOwner,
     actor_is_approved_collaborator: isCollaborator,
     actor_role: actorRole,
+    lead_owner_role: input.leadOwnerRole ?? null,
+    lead_status: lead?.status ?? null,
     cross_owner_activity: Boolean(actor.profileId) && !isOwner && !isCollaborator,
+    is_cross_owner_activity: Boolean(actor.profileId) && !isOwner && !isCollaborator,
     entity_name: entityName,
   };
 }
@@ -154,8 +160,10 @@ export interface ResolveLeadAutomationRecipientsInput {
   lead: AutomationLeadSnapshot | null;
   /** The resolved owner profile (`null` when the lead is unassigned or unresolvable). */
   ownerProfileId: string | null;
+  ownerProfileIsActive?: boolean;
   /** Approved collaborators of the lead. */
   collaboratorIds: readonly string[];
+  inactiveCollaboratorIds?: readonly string[];
   /** Active admin/super_admin profile ids — the fallback for unassigned leads. */
   adminProfileIds?: readonly string[];
 }
@@ -194,15 +202,17 @@ export function resolveLeadAutomationRecipients(
   const wantsOwner = recipients.includes("lead_owner");
   const wantsCollaborators = recipients.includes("lead_collaborators");
 
-  if (wantsOwner && input.ownerProfileId) {
+  if (wantsOwner && input.ownerProfileId && input.ownerProfileIsActive !== false) {
     pushUnique(input.ownerProfileId);
   }
-  if (wantsOwner && !input.ownerProfileId) {
+  if (wantsOwner && (!input.ownerProfileId || input.ownerProfileIsActive === false)) {
     // Unassigned lead: the owner token degrades to the admin fallback.
     needsAdminFallback = true;
   }
   if (wantsCollaborators) {
-    for (const id of input.collaboratorIds) pushUnique(id);
+    for (const id of input.collaboratorIds) {
+      if (!(input.inactiveCollaboratorIds ?? []).includes(id)) pushUnique(id);
+    }
   }
   if (needsAdminFallback) {
     for (const id of input.adminProfileIds ?? []) pushUnique(id);

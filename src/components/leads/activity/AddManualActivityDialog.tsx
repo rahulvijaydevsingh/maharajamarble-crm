@@ -41,10 +41,11 @@ interface AddManualActivityDialogProps {
   customerId?: string;
   professionalId?: string;
   blindDrop?: boolean;
+  collaborationStatus?: import("@/lib/leadCollaboration").CollaborationStatus | null;
   onLogged?: () => void;
 }
 
-export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId, professionalId, blindDrop = false, onLogged }: AddManualActivityDialogProps) {
+export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId, professionalId, blindDrop = false, collaborationStatus = null, onLogged }: AddManualActivityDialogProps) {
   const entityId = leadId || customerId || professionalId || '';
   const [activityType, setActivityType] = useState<string>('');
   const [activityDate, setActivityDate] = useState<Date>(new Date());
@@ -133,6 +134,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
             attachments: uploaded,
             requestCollab: requestCollaboration,
             requestMessage: requestCollaboration ? requestMessage.trim() || null : null,
+            activityTimestamp: selectedDateTime.toISOString(),
           });
         } catch (error) {
           if (uploaded.length) await supabase.storage.from("crm-attachments").remove(uploaded.map((attachment) => attachment.file_path));
@@ -325,7 +327,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
               </div>
             )}
           </div>
-          {blindDrop && <div className="space-y-2 rounded-md border p-3">
+          {blindDrop && collaborationStatus !== "pending" && collaborationStatus !== "denied_cooldown" && <div className="space-y-2 rounded-md border p-3">
             <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={requestCollaboration} onChange={(event) => setRequestCollaboration(event.target.checked)} />Also request collaboration</label>
             {requestCollaboration && <Textarea value={requestMessage} onChange={(event) => setRequestMessage(event.target.value)} placeholder="Optional message to the lead owner" rows={2} />}
           </div>}

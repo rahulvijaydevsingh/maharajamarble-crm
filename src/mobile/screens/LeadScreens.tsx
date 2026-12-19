@@ -796,8 +796,14 @@ export const MobileLeadForm: React.FC<{
   }, [normalizedPrimaryPhone, designation, editingLead?.id, duplicateCheckRetry, isOnline]);
 
   const matchedDuplicateLeadId = remoteDuplicateResult?.matchedLeadId ?? null;
-  const matchedDuplicateEntityName = leads.find((lead) => lead.id === matchedDuplicateLeadId)?.name || remoteDuplicateResult?.assignedTo || 'Unassigned';
+  const matchedDuplicateLead = leads.find((lead) => lead.id === matchedDuplicateLeadId);
+  const matchedDuplicateEntityName = matchedDuplicateLead?.name || remoteDuplicateResult?.assignedTo || 'Unassigned';
   const isUnapprovedCrossOwnerMatch = Boolean(matchedDuplicateLeadId && remoteDuplicateResult?.isMine === false && !['owner', 'collaborator', 'task_access'].includes(String(remoteDuplicateResult?.collaborationStatus ?? '')));
+  const localCollabStatus = collabRequestState === 'sent' || collabRequestState === 'pending'
+    ? 'pending'
+    : collabRequestState === 'cooldown'
+      ? 'denied_cooldown'
+      : remoteDuplicateResult?.collaborationStatus ?? null;
   useEffect(() => {
     setCollabRequestNote('');
     setCollabRequestState('idle');
@@ -2484,14 +2490,13 @@ export const MobileLeadForm: React.FC<{
                   <div className="space-y-2">
                     {remoteDuplicateResult.collaborationStatus === 'pending' ? <p className="text-xs font-semibold text-amber-900">Collaboration request pending approval</p> : null}
                     {remoteDuplicateResult.collaborationStatus === 'denied_cooldown' ? <p className="text-xs font-semibold text-amber-900">Collaboration request denied — 24-hour cooldown active</p> : null}
-                    {remoteDuplicateResult.collaborationStatus === 'none' ? <>
+                    {remoteDuplicateResult.collaborationStatus === 'none' && !['sent', 'pending', 'cooldown'].includes(collabRequestState) ? <>
                       <textarea value={collabRequestNote} onChange={(event) => setCollabRequestNote(event.target.value)} rows={2} maxLength={500} aria-label="Optional collaboration request message" placeholder="Optional message" className="w-full rounded-[10px] border border-amber-300 bg-white p-2 text-sm" />
-                      <button type="button" disabled={!isOnline || collabRequestState === 'sending'} className="w-full min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50" onClick={() => { setCollabRequestState('sending'); setCollabRequestError(''); void requestLeadCollaboration(matchedDuplicateLeadId, collabRequestNote.trim() || null).then((result) => setCollabRequestState(result.status === 'denied_cooldown' ? 'cooldown' : result.alreadyPending ? 'pending' : 'sent')).catch((error: unknown) => { setCollabRequestState('error'); setCollabRequestError(error instanceof Error ? error.message : 'Collaboration request failed.'); }); }}>{collabRequestState === 'sending' ? 'Sending…' : 'Request Collaboration'}</button>
-                      {collabRequestState === 'sent' ? <p role="status" className="text-xs text-emerald-800">Collaboration request sent</p> : null}
-                      {collabRequestState === 'pending' ? <p role="status" className="text-xs text-amber-900">Pending approval</p> : null}
-                      {collabRequestState === 'cooldown' ? <p role="status" className="text-xs text-amber-900">24-hour cooldown active</p> : null}
+                      <button type="button" disabled={!isOnline || collabRequestState === 'sending'} className="w-full min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold disabled:opacity-50" onClick={() => { setCollabRequestState('sending'); setCollabRequestError(''); void requestLeadCollaboration(matchedDuplicateLeadId, collabRequestNote.trim() || null).then((result) => setCollabRequestState(result.status === 'denied_cooldown' ? 'cooldown' : result.alreadyPending ? 'pending' : 'sent')).catch((error: unknown) => { setCollabRequestState('error'); setCollabRequestError(error instanceof Error ? error.message : 'Collaboration request failed.'); }); }}>{collabRequestState === 'sending' ? 'Sending…' : collabRequestState === 'sent' || collabRequestState === 'pending' ? 'Collaboration request pending approval' : 'Request Collaboration'}</button>
                       {collabRequestState === 'error' ? <p role="alert" className="text-xs text-red-700">{collabRequestError}</p> : null}
                     </> : null}
+                    {collabRequestState === 'sent' || collabRequestState === 'pending' ? <p role="status" className="text-xs text-amber-900">Collaboration request pending approval</p> : null}
+                    {collabRequestState === 'cooldown' ? <p role="status" className="text-xs text-amber-900">24-hour cooldown active</p> : null}
                   </div>
                 ) : null}
               </section>
@@ -3158,8 +3163,8 @@ export const MobileLeadForm: React.FC<{
         </button>
       </div>
 
-      {matchedDuplicateLeadId && duplicateMatchSheet === 'activity' ? <MobileAddActivitySheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} blindDrop={isUnapprovedCrossOwnerMatch} onSwitchToLogVisit={() => setDuplicateMatchSheet('visit')} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
-      {matchedDuplicateLeadId && duplicateMatchSheet === 'visit' ? <MobileLogVisitSheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} blindDrop={isUnapprovedCrossOwnerMatch} onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
+      {matchedDuplicateLeadId && duplicateMatchSheet === 'activity' ? <MobileAddActivitySheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} blindDrop={isUnapprovedCrossOwnerMatch} collaborationStatus={localCollabStatus} onSwitchToLogVisit={() => setDuplicateMatchSheet('visit')} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
+      {matchedDuplicateLeadId && duplicateMatchSheet === 'visit' ? <MobileLogVisitSheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} existingPlusCode={isUnapprovedCrossOwnerMatch ? undefined : matchedDuplicateLead?.site_plus_code} blindDrop={isUnapprovedCrossOwnerMatch} collaborationStatus={localCollabStatus} onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
 
       {/* D9 duplicate gate */}
       {duplicateWarning && (

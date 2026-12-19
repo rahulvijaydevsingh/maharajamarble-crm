@@ -103,7 +103,7 @@ export function useLeadCollaboration(leadId: string | null | undefined) {
     },
   });
   const invalidateCollaboration = useCallback(async (changedLeadId?: string) => {
-    const ids = ["leads", "lead_collaborators", "lead_collaboration_requests", "activity_log", "notifications"];
+    const ids = ["leads", "lead_collaborators", "lead_collaboration_requests", "activity_log", "notifications", "notifications-unread-count"];
     await Promise.all(ids.map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
     if (changedLeadId) {
       await Promise.all([

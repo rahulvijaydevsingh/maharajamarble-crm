@@ -449,6 +449,12 @@ describe("terminal orphan and lost-lead revisit regressions", () => {
   it("recognizes only open, unsuspended lost Lead revisit tasks", () => {
     const openLostRevisit = makeLeadProbeTask({ type: "Re-visit required", status: "Pending" });
     expect(isLostLeadRevisitTask(openLostRevisit, probeNow)).toBe(true);
+    const openPendingLostRevisit = makeLeadProbeTask({
+      type: "Re-visit required",
+      status: "Pending",
+      lead: { status: "pending_lost", deleted_at: null },
+    });
+    expect(isLostLeadRevisitTask(openPendingLostRevisit, probeNow)).toBe(true);
     expect(isLostLeadRevisitTask(makeLeadProbeTask({ type: "Re-visit required", status: "Completed", completed_at: "2026-12-04T08:00:00.000Z" }), probeNow)).toBe(false);
     expect(isLostLeadRevisitTask(makeLeadProbeTask({ type: "Re-visit required", status: "Pending", suspended_at: "2026-12-03T00:00:00Z" }), probeNow)).toBe(false);
     expect(isLostLeadRevisitTask(makeLeadProbeTask({ type: "Re-visit required", status: "Pending", lead: { status: "in-progress", deleted_at: null } }), probeNow)).toBe(false);

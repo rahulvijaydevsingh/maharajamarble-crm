@@ -85,8 +85,8 @@ BEGIN
   IF EXISTS (
     SELECT 1
     FROM jsonb_object_keys(v_result) AS keys(key)
-    WHERE key NOT IN ('blocked','reason','match_count','existing_designation','assigned_to','status')
-  ) OR (SELECT count(*) FROM jsonb_object_keys(v_result)) <> 6 THEN
+    WHERE key NOT IN ('blocked','reason','match_count','match_scope','existing_designation','assigned_to','status','matched_lead_id','matched_on','is_mine','collaboration_status')
+  ) OR (SELECT count(*) FROM jsonb_object_keys(v_result)) <> 11 THEN
     RAISE EXCEPTION 'Test 3 failed: RPC returned unexpected keys: %', v_result;
   END IF;
 END;
@@ -222,7 +222,18 @@ BEGIN
 END;
 $$;
 
--- Test 7: metadata and grants required by the Preview Security Advisor check.
+-- Test 7: service_role may call the RPC without an end-user JWT and receives the full response contract.
+DO $$
+DECLARE v_result jsonb;
+BEGIN
+  v_result := public.check_active_lead_phone_duplicate('9999000999','owner',NULL);
+  IF NOT (v_result ? 'blocked' AND v_result ? 'reason' AND v_result ? 'match_count' AND v_result ? 'match_scope' AND v_result ? 'matched_lead_id' AND v_result ? 'collaboration_status') THEN
+    RAISE EXCEPTION 'Test 7 failed: service_role response keys incomplete: %',v_result;
+  END IF;
+END;
+$$;
+
+-- Test 8: metadata and grants required by the Preview Security Advisor check.
 DO $$
 DECLARE
   v_bad integer;
@@ -238,12 +249,12 @@ BEGIN
       OR has_function_privilege('anon',p.oid,'EXECUTE')
     );
   IF v_bad <> 0 THEN
-    RAISE EXCEPTION 'Test 7 failed: new function security metadata incorrect';
+    RAISE EXCEPTION 'Test 8 failed: new function security metadata incorrect';
   END IF;
 
   IF NOT has_function_privilege('authenticated','public.check_active_lead_phone_duplicate(text,text,uuid)','EXECUTE')
      OR has_function_privilege('authenticated','public.enforce_active_lead_phone_uniqueness()','EXECUTE') THEN
-    RAISE EXCEPTION 'Test 7 failed: client RPC and trigger grants incorrect';
+    RAISE EXCEPTION 'Test 8 failed: client RPC and trigger grants incorrect';
   END IF;
 END;
 $$;

@@ -24,6 +24,7 @@ import {
   withIncrementedAttempt,
 } from '@/mobile/outbox/weakSignalOutbox';
 import type { OutboxMutation } from '@/mobile/types/crmTypes';
+import { runWithRecoveryLock } from '@/mobile/outbox/recoveryLock';
 
 function mutation(index: number, overrides: Partial<OutboxMutation> = {}): OutboxMutation {
   return {
@@ -391,5 +392,38 @@ describe('duplicate lead recovery candidates (Commit 3 review fixes)', () => {
     expect(next.map((item) => item.id)).toEqual(['m-0', 'm-2']);
     expect(next[1].status).toBe('queued');
     expect(isRecoveryCandidate(next[1])).toBe(false);
+  });
+});
+
+describe('per-ID duplicate recovery locks', () => {
+  it('allows different IDs concurrently and rejects a duplicate in-flight recovery', async () => {
+    const locks = new Set<string>();
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    const firstOperation = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const secondOperation = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const first = runWithRecoveryLock(locks, 'mutation-1', () => firstOperation);
+    const second = runWithRecoveryLock(locks, 'mutation-2', () => secondOperation);
+    let duplicateRan = false;
+    const duplicate = await runWithRecoveryLock(locks, 'mutation-1', async () => { duplicateRan = true; });
+
+    expect(duplicate).toEqual({ acquired: false });
+    expect(duplicateRan).toBe(false);
+    expect(locks).toEqual(new Set(['mutation-1', 'mutation-2']));
+
+    releaseFirst();
+    await expect(first).resolves.toEqual({ acquired: true, value: undefined });
+    expect(locks).toEqual(new Set(['mutation-2']));
+    releaseSecond();
+    await expect(second).resolves.toEqual({ acquired: true, value: undefined });
+    expect(locks.size).toBe(0);
+  });
+
+  it('clears the lock in finally when recovery fails', async () => {
+    const locks = new Set<string>();
+    await expect(runWithRecoveryLock(locks, 'mutation-fails', async () => {
+      throw new Error('upload failed');
+    })).rejects.toThrow('upload failed');
+    expect(locks.has('mutation-fails')).toBe(false);
   });
 });

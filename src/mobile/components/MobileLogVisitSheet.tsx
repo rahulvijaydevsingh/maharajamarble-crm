@@ -17,7 +17,7 @@ import {
 import { compressAndWatermarkVisitPhotoWithStatus } from "@/lib/visitWatermark";
 import { MANUAL_ACTIVITY_MAX_FILE_BYTES, submitManualActivity } from "@/lib/manualActivityService";
 import { readExifCaptureTime, readExifGps, revokePreviewUrl } from "@/mobile/lib/photoPipeline";
-import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment } from "@/lib/leadCollaboration";
+import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment, type CollaborationStatus } from "@/lib/leadCollaboration";
 
 export interface MobileLogVisitSheetProps {
   open: boolean;
@@ -28,6 +28,7 @@ export interface MobileLogVisitSheetProps {
   onOpenChange: (open: boolean) => void;
   onLogged?: () => void;
   blindDrop?: boolean;
+  collaborationStatus?: CollaborationStatus | null;
 }
 
 export function MobileLogVisitSheet({
@@ -39,6 +40,7 @@ export function MobileLogVisitSheet({
   onOpenChange,
   onLogged,
   blindDrop = false,
+  collaborationStatus = null,
 }: MobileLogVisitSheetProps) {
   const { user, profile } = useAuth();
   const { toast } = useToast();
@@ -305,6 +307,7 @@ export function MobileLogVisitSheet({
             title: "Site Visit",
             description,
             metadata: visitMetadata,
+            activityTimestamp: capturedAt.toISOString(),
             attachments: [attachment],
             requestCollab: requestCollaboration,
             requestMessage: requestCollaboration ? requestMessage.trim() || null : null,
@@ -449,7 +452,7 @@ export function MobileLogVisitSheet({
           <textarea id="mobile-visit-note" rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Add measurements, site status or client feedback…" className="w-full rounded-[12px] border border-[#CBD5E1] p-3 text-base" />
         </div>
 
-        {blindDrop && entityType === "lead" ? <div className="rounded-[12px] border border-[#E2E8F0] p-3 space-y-2">
+        {blindDrop && entityType === "lead" && collaborationStatus !== "pending" && collaborationStatus !== "denied_cooldown" ? <div className="rounded-[12px] border border-[#E2E8F0] p-3 space-y-2">
           <label className="flex min-h-[44px] items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={requestCollaboration} onChange={(event) => setRequestCollaboration(event.target.checked)} />Also request collaboration</label>
           {requestCollaboration ? <textarea rows={2} value={requestMessage} onChange={(event) => setRequestMessage(event.target.value)} placeholder="Optional message to the lead owner" className="w-full rounded-[10px] border border-[#CBD5E1] p-3 text-base" /> : null}
         </div> : null}

@@ -38,6 +38,7 @@ DROP TRIGGER IF EXISTS trg_automation_activity_site_visit ON public.activity_log
 --    and NEVER for automation-sourced rows (activity_category = 'automation'
 --    or user_name = 'automation'). The double COALESCE guard also covers
 --    legacy clients that insert the category as NULL.
+DROP TRIGGER IF EXISTS trg_automation_activity_manual ON public.activity_log;
 CREATE TRIGGER trg_automation_activity_manual
 AFTER INSERT ON public.activity_log
 FOR EACH ROW
@@ -48,7 +49,7 @@ WHEN (
     OR NEW.activity_type = 'site_visit'
   )
   AND COALESCE(NEW.activity_category, '') <> 'automation'
-  AND COALESCE(NEW.user_name, '') <> 'automation'
+  AND lower(btrim(COALESCE(NEW.user_name, ''))) <> 'automation'
 )
 EXECUTE FUNCTION public.notify_automation_engine();
 

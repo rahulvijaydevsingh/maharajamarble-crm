@@ -267,8 +267,9 @@ function useLeadsStore(): LeadsStore {
   const deleteLead = async (id: string) => {
     try {
       const leadToDelete = leads.find((l) => l.id === id);
-      const { error } = await supabase.from("leads").delete().eq("id", id);
+      const { data, error } = await supabase.from("leads").delete().eq("id", id).select("id");
       if (error) throw error;
+      if (!data || data.length === 0) throw new Error("Lead could not be deleted; access may be restricted.");
       setLeads((prev) => prev.filter((lead) => lead.id !== id));
 
       // Log to staff activity

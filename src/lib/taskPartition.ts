@@ -68,7 +68,7 @@ export function isLostLeadRevisitTask(
     isRevisitTaskType(task.type) &&
     !isSuspendedTask(task) &&
     !isTerminalTaskStatus(calculateTaskStatus(task, now)) &&
-    String(task.lead?.status ?? "").trim().toLowerCase() === "lost";
+    ["lost", "pending_lost"].includes(String(task.lead?.status ?? "").trim().toLowerCase());
 }
 
 /** A suspended task is frozen: it is never an open revisit. */

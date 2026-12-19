@@ -166,8 +166,12 @@ export function LeadDetailView({
   const [sendWAOpen, setSendWAOpen] = useState(false);
   const [fallbackConversionLead, setFallbackConversionLead] = useState<ConversionAwareLead | null>(null);
   const [fallbackConversionOpen, setFallbackConversionOpen] = useState(false);
-  const { user, isAdmin, role } = useAuth();
+  const { user, profile, isAdmin, role } = useAuth();
   const { hasPermission } = usePermissions();
+  const assignedOwner = String(lead?.assigned_to ?? "").trim().toLocaleLowerCase();
+  const isLeadOwner = Boolean(assignedOwner && [profile?.full_name, profile?.email].some((value) => String(value ?? "").trim().toLocaleLowerCase() === assignedOwner));
+  const canManageOwnerFields = isAdmin() || isLeadOwner;
+  const canManageLeadFields = canManageOwnerFields || (role === "manager" && hasPermission("leads.manage_shared"));
   const { settings: waSettings } = useWhatsAppSettings();
   const { session: waSession } = useWhatsAppSession();
   
@@ -491,10 +495,10 @@ export function LeadDetailView({
                 </Button>
               )}
 
-              <Button variant="outline" size="sm" onClick={handleEditClick}>
+              {canManageLeadFields && <Button variant="outline" size="sm" onClick={handleEditClick}>
                 <Edit className="h-4 w-4 mr-1" />
                 Edit
-              </Button>
+              </Button>}
               
               <Button variant="outline" size="sm" onClick={() => window.print()}>
                 <Printer className="h-4 w-4 mr-1" />
@@ -506,7 +510,7 @@ export function LeadDetailView({
                   <UserPlus className="h-4 w-4 mr-1" />
                   Converted to Customer
                 </Button>
-              ) : conversionAction !== 'hidden' && (
+              ) : canManageLeadFields && conversionAction !== 'hidden' && (
                 <Button 
                   size="sm" 
                   onClick={handleConvertToCustomer}
@@ -525,10 +529,10 @@ export function LeadDetailView({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="z-[130]">
-                  <DropdownMenuItem onClick={handleEditClick}>
+                  {canManageLeadFields && <DropdownMenuItem onClick={handleEditClick}>
                     <Edit className="h-4 w-4 mr-2" />
                     Edit Lead
-                  </DropdownMenuItem>
+                  </DropdownMenuItem>}
                   <DropdownMenuItem>
                     <Copy className="h-4 w-4 mr-2" />
                     Duplicate
@@ -542,13 +546,13 @@ export function LeadDetailView({
                     Export
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  {!['won', 'lost', 'deleted', 'pending_lost'].includes(currentLead.status) && (
+                  {canManageLeadFields && !['won', 'lost', 'deleted', 'pending_lost'].includes(currentLead.status) && (
                     <DropdownMenuItem onClick={() => setMarkLostOpen(true)}>
                       <XOctagon className="h-4 w-4 mr-2" />
                       Mark as Lost
                     </DropdownMenuItem>
                   )}
-                  {onDelete && canDeleteLeads && !['deleted'].includes(currentLead.status) && (
+                  {onDelete && isAdmin() && !['deleted'].includes(currentLead.status) && (
                     <DropdownMenuItem 
                       className="text-destructive"
                       onClick={() => onDelete(currentLead.id)}

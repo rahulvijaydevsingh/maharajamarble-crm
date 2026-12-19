@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClock, Camera, Check, Loader2, MapPin, Paperclip, X } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
@@ -11,7 +11,7 @@ import {
   validateManualActivityInput,
   type ManualActivityEntityType,
 } from "@/lib/manualActivityService";
-import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment } from "@/lib/leadCollaboration";
+import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment, type CollaborationStatus } from "@/lib/leadCollaboration";
 
 /**
  * The manual activity types the mobile sheet may file.
@@ -39,6 +39,7 @@ export interface MobileAddActivitySheetProps {
    */
   onSwitchToLogVisit?: () => void;
   blindDrop?: boolean;
+  collaborationStatus?: CollaborationStatus | null;
 }
 
 export function MobileAddActivitySheet({
@@ -50,6 +51,7 @@ export function MobileAddActivitySheet({
   onLogged,
   onSwitchToLogVisit,
   blindDrop = false,
+  collaborationStatus = null,
 }: MobileAddActivitySheetProps) {
   const { user, profile } = useAuth();
   const { toast } = useToast();
@@ -62,6 +64,7 @@ export function MobileAddActivitySheet({
   const [error, setError] = useState<string | null>(null);
   const [requestCollaboration, setRequestCollaboration] = useState(false);
   const [requestMessage, setRequestMessage] = useState("");
+  const submitLockRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -98,6 +101,7 @@ export function MobileAddActivitySheet({
   };
 
   const handleSubmit = async () => {
+    if (submitLockRef.current) return;
     const timestamp = new Date(activityDateTime);
     const validation = validateManualActivityInput({
       activityType,
@@ -109,6 +113,7 @@ export function MobileAddActivitySheet({
       setError(validation.message || "Check the activity details.");
       return;
     }
+    submitLockRef.current = true;
     setIsSubmitting(true);
     setError(null);
     try {
@@ -128,7 +133,8 @@ export function MobileAddActivitySheet({
             activityType: activityType as "phone_call" | "meeting" | "email_sent" | "custom_note" | "showroom_visit",
             title: selectedActivity?.label || activityType,
             description: description.trim(),
-            metadata: { manual_entry: true, cross_owner_drop: true, source: "mobile_activity_sheet", activity_timestamp: timestamp.toISOString() },
+            metadata: { manual_entry: true, cross_owner_drop: true, source: "mobile_activity_sheet" },
+            activityTimestamp: timestamp.toISOString(),
             attachments: uploaded,
             requestCollab: requestCollaboration,
             requestMessage: requestCollaboration ? requestMessage.trim() || null : null,
@@ -160,6 +166,7 @@ export function MobileAddActivitySheet({
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "The activity could not be saved.");
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -274,7 +281,7 @@ export function MobileAddActivitySheet({
           ) : null}
         </div>
 
-        {blindDrop ? <div className="rounded-[12px] border border-[#E2E8F0] p-3 space-y-2">
+        {blindDrop && collaborationStatus !== "pending" && collaborationStatus !== "denied_cooldown" ? <div className="rounded-[12px] border border-[#E2E8F0] p-3 space-y-2">
           <label className="flex min-h-[44px] items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={requestCollaboration} onChange={(event) => setRequestCollaboration(event.target.checked)} />Also request collaboration</label>
           {requestCollaboration ? <textarea rows={2} value={requestMessage} onChange={(event) => setRequestMessage(event.target.value)} placeholder="Optional message to the lead owner" className="w-full rounded-[10px] border border-[#CBD5E1] p-3 text-base" /> : null}
         </div> : null}
