@@ -24,6 +24,7 @@ import {
   withIncrementedAttempt,
 } from '@/mobile/outbox/weakSignalOutbox';
 import type { OutboxMutation } from '@/mobile/types/crmTypes';
+import { runWithRecoveryLock } from '@/mobile/outbox/recoveryLock';
 
 function mutation(index: number, overrides: Partial<OutboxMutation> = {}): OutboxMutation {
   return {
@@ -349,5 +350,80 @@ describe('replay backoff schedule', () => {
   it('stays at 15s for every further attempt', () => {
     expect(nextBackoffMs(4)).toBe(15000);
     expect(nextBackoffMs(10)).toBe(15000);
+  });
+});
+
+describe('duplicate lead recovery candidates (Commit 3 review fixes)', () => {
+  const queuedLead = { name: 'Site Lead', phone: '9829000000', notes: 'Front gate' };
+
+  const parkedDuplicate = (index: number): OutboxMutation => {
+    const parked = parkTerminalOutboxFailure(
+      mutation(index, { kind: 'create_lead', payload: { lead: queuedLead } }),
+      { code: '23505', message: 'duplicate key value violates unique constraint' },
+    );
+    expect(parked).not.toBeNull();
+    return parked as OutboxMutation;
+  };
+
+  const isRecoveryCandidate = (item: OutboxMutation): boolean =>
+    item.status === 'needs_review' &&
+    item.kind === 'create_lead' &&
+    item.conflictReason === 'duplicate_db';
+
+  it('produces the exact shape the PendingOutboxDrawer resolves via the duplicate RPC', () => {
+    const parked = parkedDuplicate(1);
+    expect(isRecoveryCandidate(parked)).toBe(true);
+    expect(readMutationPhone(parked.payload)).toBe('9829000000');
+  });
+
+  it('never treats a queued (not parked) lead as a recovery candidate', () => {
+    const queued = mutation(3, { kind: 'create_lead', payload: { lead: queuedLead } });
+    expect(isRecoveryCandidate(queued)).toBe(false);
+  });
+
+  it('keeps sibling queue entries intact when one recovery is committed after a reload', () => {
+    const parked = parkedDuplicate(1);
+    const queue = [
+      mutation(0),
+      parked,
+      mutation(2, { kind: 'create_lead', payload: { lead: { name: 'Other lead', phone: '9829000001' } } }),
+    ];
+    const next = removeFromOutbox(queue, parked.id);
+    expect(next.map((item) => item.id)).toEqual(['m-0', 'm-2']);
+    expect(next[1].status).toBe('queued');
+    expect(isRecoveryCandidate(next[1])).toBe(false);
+  });
+});
+
+describe('per-ID duplicate recovery locks', () => {
+  it('allows different IDs concurrently and rejects a duplicate in-flight recovery', async () => {
+    const locks = new Set<string>();
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    const firstOperation = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const secondOperation = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const first = runWithRecoveryLock(locks, 'mutation-1', () => firstOperation);
+    const second = runWithRecoveryLock(locks, 'mutation-2', () => secondOperation);
+    let duplicateRan = false;
+    const duplicate = await runWithRecoveryLock(locks, 'mutation-1', async () => { duplicateRan = true; });
+
+    expect(duplicate).toEqual({ acquired: false });
+    expect(duplicateRan).toBe(false);
+    expect(locks).toEqual(new Set(['mutation-1', 'mutation-2']));
+
+    releaseFirst();
+    await expect(first).resolves.toEqual({ acquired: true, value: undefined });
+    expect(locks).toEqual(new Set(['mutation-2']));
+    releaseSecond();
+    await expect(second).resolves.toEqual({ acquired: true, value: undefined });
+    expect(locks.size).toBe(0);
+  });
+
+  it('clears the lock in finally when recovery fails', async () => {
+    const locks = new Set<string>();
+    await expect(runWithRecoveryLock(locks, 'mutation-fails', async () => {
+      throw new Error('upload failed');
+    })).rejects.toThrow('upload failed');
+    expect(locks.has('mutation-fails')).toBe(false);
   });
 });

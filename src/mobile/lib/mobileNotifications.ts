@@ -285,6 +285,9 @@ export function resolveAlertTargetRoute(alert: MobileAlertTarget): MobileRoute |
   if (entityType === 'task' || entityType === 'tasks') {
     return { name: 'work', taskId: entityId };
   }
+  if (entityType === 'activity') {
+    return { name: 'entity_profile', entityType: 'lead', entityId, initialTab: 'overview' };
+  }
   return undefined;
 }
 

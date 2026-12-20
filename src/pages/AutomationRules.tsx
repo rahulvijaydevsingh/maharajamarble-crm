@@ -190,6 +190,7 @@ const AutomationRules = () => {
         case "send_email": return "Send email";
         case "execute_webhook": return "Execute webhook";
         case "trigger_automation": return "Trigger automation";
+        case "auto_add_collaborator": return "Add activity author as collaborator";
         default: return "1 action";
       }
     }

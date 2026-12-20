@@ -58,7 +58,7 @@ import { toast } from "sonner";
 type AppRole = "super_admin" | "admin" | "manager" | "sales_user" | "sales_viewer" | "field_agent";
 
 type Permission = 
-  | "leads.create" | "leads.edit" | "leads.delete" | "leads.bulk_actions" | "leads.export" | "leads.convert"
+  | "leads.create" | "leads.edit" | "leads.delete" | "leads.bulk_actions" | "leads.export" | "leads.convert" | "leads.manage_shared"
   | "customers.create" | "customers.edit" | "customers.delete" | "customers.bulk_actions" | "customers.manage_attachments"
   | "tasks.create" | "tasks.edit" | "tasks.delete" | "tasks.bulk_actions" | "tasks.assign" | "tasks.status_override"
   | "professionals.create" | "professionals.edit" | "professionals.delete"
@@ -82,6 +82,7 @@ const availablePermissions: PermissionInfo[] = [
   { id: "leads.bulk_actions", name: "Bulk Actions", description: "Perform bulk operations on leads", module: "Leads" },
   { id: "leads.export", name: "Export Leads", description: "Export lead data to files", module: "Leads" },
   { id: "leads.convert", name: "Convert Leads", description: "Convert leads to customers", module: "Leads" },
+  { id: "leads.manage_shared", name: "Manage Shared / Team Leads (Edit, Status, Mark Lost, Convert)", description: "Manage shared leads the manager can access", module: "Leads" },
   // Customers
   { id: "customers.create", name: "Create Customers", description: "Add new customers", module: "Customers" },
   { id: "customers.edit", name: "Edit Customers", description: "Modify customer details", module: "Customers" },

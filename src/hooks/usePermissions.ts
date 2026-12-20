@@ -10,7 +10,7 @@ type Permission =
   | "leads.delete"
   | "leads.bulk_actions"
   | "leads.export"
-  | "leads.convert"
+  | "leads.convert" | "leads.manage_shared"
   | "customers.create"
   | "customers.edit"
   | "customers.delete"
@@ -41,7 +41,7 @@ type Permission =
 // System roles have fixed permissions
 const systemRolePermissions: Record<string, Permission[]> = {
   super_admin: [
-    "leads.create", "leads.edit", "leads.delete", "leads.bulk_actions", "leads.export", "leads.convert",
+    "leads.create", "leads.edit", "leads.delete", "leads.bulk_actions", "leads.export", "leads.convert", "leads.manage_shared",
     "customers.create", "customers.edit", "customers.delete", "customers.bulk_actions", "customers.manage_attachments",
     "tasks.create", "tasks.edit", "tasks.delete", "tasks.bulk_actions", "tasks.assign", "tasks.status_override",
     "professionals.create", "professionals.edit", "professionals.delete", "professionals.bulk_actions",
@@ -52,7 +52,7 @@ const systemRolePermissions: Record<string, Permission[]> = {
     "activity_log.add_manual", "activity_log.edit", "activity_log.delete",
   ],
   admin: [
-    "leads.create", "leads.edit", "leads.delete", "leads.bulk_actions", "leads.export", "leads.convert",
+    "leads.create", "leads.edit", "leads.delete", "leads.bulk_actions", "leads.export", "leads.convert", "leads.manage_shared",
     "customers.create", "customers.edit", "customers.delete", "customers.bulk_actions", "customers.manage_attachments",
     "tasks.create", "tasks.edit", "tasks.delete", "tasks.bulk_actions", "tasks.assign", "tasks.status_override",
     "professionals.create", "professionals.edit", "professionals.delete", "professionals.bulk_actions",

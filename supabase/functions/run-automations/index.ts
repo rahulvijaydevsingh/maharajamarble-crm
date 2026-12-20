@@ -219,6 +219,344 @@ async function resolveAutomationStaffFullName(
   return fallback;
 }
 
+// ---------------------------------------------------------------------------
+// Commit 3 (PR #179): cross-owner lead automation helpers.
+//
+// These are the DB-aware counterparts of the pure helpers in
+// `src/lib/automationCrossOwner.ts` (a Deno Edge Function cannot import from
+// src/, so the logic is mirrored here and pinned by the shared unit tests).
+//
+// `profiles` and `user_roles` have NO foreign key between them, so every
+// lookup below is a separate query — an embedded `profiles!inner(user_roles)`
+// join would fail with PGRST200 exactly like the recipient resolver above.
+// ---------------------------------------------------------------------------
+
+/** Highest-privilege CRM role picker (mirror of the pure helper). */
+const ROLE_PRIVILEGE_ORDER = ["super_admin", "admin", "manager", "sales_user", "field_agent", "sales_viewer"];
+
+function pickHighestPrivilegeRole(roles: unknown): string | null {
+  if (!Array.isArray(roles)) return null;
+  let best: string | null = null;
+  let bestIndex = Number.POSITIVE_INFINITY;
+  for (const role of roles) {
+    if (typeof role !== "string") continue;
+    const normalized = role.trim().toLowerCase();
+    const index = ROLE_PRIVILEGE_ORDER.indexOf(normalized);
+    if (index !== -1 && index < bestIndex) {
+      bestIndex = index;
+      best = normalized;
+    }
+  }
+  return best;
+}
+
+function sameTrimmedCaseInsensitive(a: unknown, b: unknown): boolean {
+  const left = String(a ?? "").trim().toLowerCase();
+  const right = String(b ?? "").trim().toLowerCase();
+  return Boolean(left) && Boolean(right) && left === right;
+}
+
+interface AutomationLeadOwnerProfile {
+  id: string;
+  email: string;
+  full_name: string;
+}
+
+interface AutomationLead {
+  id: string;
+  name: string | null;
+  assigned_to: string | null;
+  status?: string | null;
+  deleted_at?: string | null;
+  is_converted?: boolean | null;
+}
+
+/**
+ * Resolves the lead owner profile from `lead.assigned_to`.
+ *
+ * REVIEW FIX #3 (Commit 3 review): the lookup is CASE-INSENSITIVE and
+ * wildcard-safe. Postgres `ILIKE` treats `%`, `_` and `\` as pattern
+ * characters, so an owner literally named "a_b" or "100% site" would
+ * otherwise match the wrong profile (or every profile). The name is escaped
+ * before the ILIKE, active profiles are preferred over inactive ones, and an
+ * email fallback covers legacy leads whose `assigned_to` still stores an
+ * email instead of the canonical full name.
+ */
+async function resolveAutomationLeadOwnerProfile(
+  supabase: any,
+  lead: AutomationLead | null,
+): Promise<AutomationLeadOwnerProfile | null> {
+  const ownerName = String(lead?.assigned_to ?? "").trim();
+  if (!ownerName) return null;
+  const escaped = ownerName.replace(/[\\%_]/g, "\\$&");
+
+  try {
+    const { data: byName, error: nameError } = await supabase
+      .from("profiles")
+      .select("id, email, full_name, is_active")
+      .eq("is_active", true)
+      .ilike("full_name", escaped)
+      .order("is_active", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (!nameError && byName?.id) return byName as AutomationLeadOwnerProfile;
+
+    const { data: byEmail, error: emailError } = await supabase
+      .from("profiles")
+      .select("id, email, full_name, is_active")
+      .eq("is_active", true)
+      .ilike("email", escaped)
+      .order("is_active", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (!emailError && byEmail?.id) return byEmail as AutomationLeadOwnerProfile;
+  } catch (ownerError) {
+    console.error("[Automation] Could not resolve the lead owner profile:", ownerError);
+  }
+  return null;
+}
+
+/** Approved `lead_collaborators` user ids of a lead, de-duplicated and ordered. */
+async function resolveAutomationCollaboratorIds(
+  supabase: any,
+  leadId: string,
+): Promise<string[]> {
+  if (!leadId) return [];
+  try {
+    const { data, error } = await supabase
+      .from("lead_collaborators")
+      .select("user_id")
+      .eq("lead_id", leadId);
+    if (error) throw error;
+    const ids: string[] = [];
+    for (const row of Array.isArray(data) ? data : []) {
+      const id = String(row?.user_id ?? "").trim();
+      if (id && !ids.includes(id)) ids.push(id);
+    }
+    return ids;
+  } catch (collabError) {
+    console.error("[Automation] Could not load lead collaborators:", collabError);
+    return [];
+  }
+}
+
+/** Profile id + email pairs for a list of user ids (single query). */
+async function resolveProfilesByIds(
+  supabase: any,
+  userIds: string[],
+): Promise<{ id: string; email: string }[]> {
+  const ids = userIds.filter((id) => id && id.trim());
+  if (ids.length === 0) return [];
+  try {
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("id, email, is_active")
+      .eq("is_active", true)
+      .in("id", ids);
+    if (error) throw error;
+    const profiles: { id: string; email: string }[] = [];
+    for (const row of Array.isArray(data) ? data : []) {
+      if (row?.id && !profiles.some((p) => p.id === row.id)) {
+        profiles.push({ id: row.id, email: String(row.email ?? "") });
+      }
+    }
+    return profiles;
+  } catch (profileError) {
+    console.error("[Automation] Could not load recipient profiles:", profileError);
+    return [];
+  }
+}
+
+/**
+ * REVIEW FIX #2: resolves the lead id for `lead_owner` / `lead_collaborators`
+ * recipients from ANY trigger entity. An activity/task row carries
+ * `lead_id`; a leads row IS the lead, so its own `id` is used. Empty string
+ * (never `undefined`) keeps `.trim()` safe for non-lead entities.
+ */
+function resolveAutomationLeadId(
+  newRow: Record<string, unknown>,
+  entityType: string,
+): string {
+  return String(newRow.lead_id ?? (entityType === "leads" ? newRow.id : "")).trim();
+}
+
+interface AutomationLeadContext {
+  leadId: string | null;
+  lead: AutomationLead | null;
+  ownerProfile: AutomationLeadOwnerProfile | null;
+  collaboratorIds: string[];
+}
+
+async function fetchAutomationUserRoles(supabase: any, userId: string | null | undefined): Promise<string | null> {
+  if (!userId) return null;
+  try {
+    const { data, error } = await supabase.from("user_roles").select("role").eq("user_id", userId);
+    if (error) return null;
+    return pickHighestPrivilegeRole((Array.isArray(data) ? data : []).map((row: { role?: unknown }) => row?.role));
+  } catch (error) {
+    console.error("[Automation] Could not load user roles:", error);
+    return null;
+  }
+}
+
+/** One-shot lead context (lead row, owner profile, approved collaborators). */
+async function resolveAutomationLeadContext(
+  supabase: any,
+  entityType: string,
+  newRow: Record<string, unknown>,
+): Promise<AutomationLeadContext> {
+  const leadId = resolveAutomationLeadId(newRow, entityType);
+  if (!leadId) return { leadId: null, lead: null, ownerProfile: null, collaboratorIds: [] };
+
+  let lead: AutomationLead | null = null;
+  if (entityType === "leads") {
+    lead = {
+      id: leadId,
+      name: typeof newRow.name === "string" ? newRow.name : null,
+      assigned_to: typeof newRow.assigned_to === "string" ? newRow.assigned_to : null,
+      status: typeof newRow.status === "string" ? newRow.status : null,
+      deleted_at: typeof newRow.deleted_at === "string" ? newRow.deleted_at : null,
+      is_converted: newRow.is_converted === true,
+    };
+  } else {
+    try {
+      const { data, error } = await supabase
+        .from("leads")
+        .select("id, name, assigned_to, status, deleted_at, is_converted")
+        .eq("id", leadId)
+        .maybeSingle();
+      if (error) throw error;
+      lead = data ? { id: data.id, name: data.name ?? null, assigned_to: data.assigned_to ?? null, status: data.status ?? null, deleted_at: data.deleted_at ?? null, is_converted: data.is_converted ?? null } : null;
+    } catch (leadError) {
+      console.error("[Automation] Could not load the trigger lead:", leadError);
+    }
+  }
+
+  const ownerProfile = await resolveAutomationLeadOwnerProfile(supabase, lead);
+  const collaboratorIds = await resolveAutomationCollaboratorIds(supabase, leadId);
+  return { leadId, lead, ownerProfile, collaboratorIds };
+}
+
+/**
+ * Resolves the `lead_owner` / `lead_collaborators` recipient tokens.
+ *
+ * Mirrors `resolveLeadAutomationRecipients` in `src/lib/automationCrossOwner.ts`:
+ * an Unassigned lead degrades the `lead_owner` token to the active admins
+ * (never a silent no-op), collaborators are de-duplicated, and the owner
+ * comes first in the result order.
+ */
+async function resolveLeadOwnerAndCollaboratorProfiles(
+  supabase: any,
+  recipients: string[],
+  leadContext: AutomationLeadContext,
+): Promise<{ id: string; email: string }[]> {
+  const profiles: { id: string; email: string }[] = [];
+  const pushUnique = (profile: { id: string; email: string } | null | undefined) => {
+    if (!profile?.id) return;
+    if (!profiles.some((p) => p.id === profile.id)) profiles.push(profile);
+  };
+
+  if (recipients.includes("lead_owner")) {
+    if (leadContext.ownerProfile) {
+      pushUnique(leadContext.ownerProfile);
+    } else {
+      // Unassigned lead: notify the active admins instead of nobody.
+      for (const admin of await resolveActiveProfilesByRoles(supabase, ["admin", "super_admin"])) {
+        pushUnique(admin);
+      }
+    }
+  }
+  if (recipients.includes("lead_collaborators")) {
+    for (const profile of await resolveProfilesByIds(supabase, leadContext.collaboratorIds)) {
+      pushUnique(profile);
+    }
+  }
+  return profiles;
+}
+
+/**
+ * REVIEW FIX #3: merges the cross-owner facts of an ACTIVITY row into the
+ * evaluation record. Mirrors `computeActivityCrossOwnerFields` in
+ * `src/lib/automationCrossOwner.ts` and additionally guarantees that
+ * `entity_name` is never blank — a blank entity name made every notification
+ * template render "logged a site visit for ." (review finding).
+ */
+async function enrichActivityCrossOwnerFields(
+  supabase: any,
+  record: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  try {
+    const leadId = String(record.lead_id ?? "").trim();
+    let lead: AutomationLead | null = null;
+    if (leadId) {
+      const { data, error } = await supabase
+        .from("leads")
+        .select("id, name, assigned_to, status, deleted_at, is_converted")
+        .eq("id", leadId)
+        .maybeSingle();
+      if (error) throw error;
+      lead = data ? { id: data.id, name: data.name ?? null, assigned_to: data.assigned_to ?? null, status: data.status ?? null, deleted_at: data.deleted_at ?? null, is_converted: data.is_converted ?? null } : null;
+    }
+
+    const collaboratorIds = leadId ? await resolveAutomationCollaboratorIds(supabase, leadId) : [];
+    const ownerProfile = await resolveAutomationLeadOwnerProfile(supabase, lead);
+
+    // The actor: activity_log carries user_id directly; legacy rows only
+    // carry the canonical user_name, so fall back to a case-insensitive
+    // full_name lookup (never an email/UUID — INVARIANT-04).
+    let actorProfileId = String(record.user_id ?? "").trim() || null;
+    let actorRoles: string[] = [];
+    const actorName = String(record.user_name ?? "").trim();
+    if (!actorProfileId && actorName) {
+      const escapedActor = actorName.replace(/[\\%_]/g, "\\$&");
+      const { data: actorProfile } = await supabase
+        .from("profiles")
+        .select("id")
+        .ilike("full_name", escapedActor)
+        .order("is_active", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      actorProfileId = actorProfile?.id ?? null;
+    }
+    if (actorProfileId) {
+      const { data: roleRows, error: roleError } = await supabase
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", actorProfileId);
+      if (!roleError && Array.isArray(roleRows)) {
+        actorRoles = roleRows.map((row: { role?: unknown }) => String(row?.role ?? ""));
+      }
+    }
+
+    const isOwner = Boolean(actorProfileId && ownerProfile?.id && actorProfileId === ownerProfile.id);
+    const isCollaborator = Boolean(actorProfileId && collaboratorIds.includes(actorProfileId));
+
+    return {
+      ...record,
+      // REVIEW FIX #3: fall back to the lead name when entity_name is blank.
+      entity_name: !String(record.entity_name ?? "").trim() && lead?.name
+        ? String(lead.name)
+        : String(record.entity_name ?? ""),
+      lead_id: leadId || null,
+      lead_name: String(lead?.name ?? "").trim() || null,
+      lead_owner_name: String(lead?.assigned_to ?? "").trim() || null,
+      actor_user_id: actorProfileId,
+      actor_is_lead_owner: isOwner,
+      actor_is_approved_collaborator: isCollaborator,
+      actor_role: pickHighestPrivilegeRole(actorRoles),
+      cross_owner_activity: Boolean(actorProfileId) && !isOwner && !isCollaborator,
+      is_cross_owner_activity: Boolean(actorProfileId) && !isOwner && !isCollaborator,
+      lead_owner_role: await fetchAutomationUserRoles(supabase, ownerProfile?.id),
+      lead_status: lead?.status ?? null,
+    };
+  } catch (enrichError) {
+    // Enrichment is best-effort: a failed lookup must never fail the whole
+    // automation run, so the un-enriched record is evaluated as-is.
+    console.error("[Automation] Cross-owner enrichment failed:", enrichError);
+    return record;
+  }
+}
+
 function evaluateAllConditions(
   conditions: TriggerCondition[],
   logic: string,
@@ -372,6 +710,29 @@ async function executeAction(
           }
         }
 
+        // Commit 3: cross-owner lead recipients. `lead_owner` resolves to the
+        // lead's assigned profile (falling back to the active admins when the
+        // lead is Unassigned) and `lead_collaborators` to every approved
+        // collaborator. The lead id works for BOTH trigger shapes — an
+        // activity row carries `lead_id`, a leads row IS the lead.
+        if (recipients?.includes("lead_owner") || recipients?.includes("lead_collaborators")) {
+          const leadContext = await resolveAutomationLeadContext(supabase, entityType, newRow);
+          if (!leadContext.leadId) {
+            console.warn("[Automation] lead_owner/lead_collaborators requested but the trigger row has no lead id");
+          } else {
+            const leadRecipientProfiles = await resolveLeadOwnerAndCollaboratorProfiles(
+              supabase,
+              recipients as string[],
+              leadContext,
+            );
+            for (const profile of leadRecipientProfiles) {
+              if (!resolvedProfiles.some((entry) => entry.id === profile.id)) {
+                resolvedProfiles.push(profile);
+              }
+            }
+          }
+        }
+
         const seenProfileIds = new Set<string>();
         resolvedProfiles = resolvedProfiles.filter((profile) => {
           if (!profile.id || seenProfileIds.has(profile.id)) return false;
@@ -392,8 +753,8 @@ async function executeAction(
           message,
           type: "automation",
           priority: String(config.priority || "normal"),
-          entity_type: entityType,
-          entity_id: entityId,
+          entity_type: entityType === "activity" && String(newRow.lead_id ?? "").trim() ? "lead" : entityType,
+          entity_id: entityType === "activity" && String(newRow.lead_id ?? "").trim() ? String(newRow.lead_id) : entityId,
           related_automation_rule_id: ruleId,
         }));
 
@@ -416,6 +777,13 @@ async function executeAction(
           assignedTo = String(newRow.created_by || newRow.user_email || "");
         } else if (assignType === "specific_user" && config.assigned_to_user) {
           assignedTo = String(config.assigned_to_user);
+        } else if (assignType === "lead_owner") {
+          // Commit 3: assign the task to the lead's owner. Works for BOTH
+          // trigger shapes (activity rows carry lead_id; a leads row IS the
+          // lead) and INVARIANT-04 holds because the owner profile's
+          // canonical full_name is used — never a raw email or UUID.
+          const leadContext = await resolveAutomationLeadContext(supabase, entityType, newRow);
+          assignedTo = String(leadContext.ownerProfile?.full_name || "Unassigned");
         }
 
         if (!assignedTo) {
@@ -500,6 +868,11 @@ async function executeAction(
           assignedTo = String(newRow.created_by || newRow.user_email || "");
         } else if (assignType === "specific_user" && config.assigned_to_user) {
           assignedTo = String(config.assigned_to_user);
+        } else if (assignType === "lead_owner") {
+          // Commit 3: remind the lead's owner (works from activity AND leads
+          // triggers; the owner profile's canonical full_name is used).
+          const leadContext = await resolveAutomationLeadContext(supabase, entityType, newRow);
+          assignedTo = String(leadContext.ownerProfile?.full_name || "Unassigned");
         }
         if (!assignedTo) {
           assignedTo = String(newRow.assigned_to || newRow.created_by || newRow.user_email || "system");
@@ -704,6 +1077,143 @@ async function executeAction(
         return { status: "success", details: `${operation}: ${updatedCount}/${openTasks.length} tasks updated` };
       }
 
+      case "auto_add_collaborator": {
+        // Commit 3: grant the ACTIVITY AUTHOR collaborator access on the lead
+        // so their next visit is no longer a blind drop. Runs from a manual
+        // activity trigger; the lead comes from `lead_id` (activity/task rows)
+        // or from the row itself (leads trigger).
+        const allowedRoleTags = ["collaborator", "field_support", "showroom_assist"];
+        const roleTagRaw = String(config.role_tag || "collaborator").trim().toLowerCase();
+        const roleTag = allowedRoleTags.includes(roleTagRaw) ? roleTagRaw : "collaborator";
+
+        const leadId = resolveAutomationLeadId(newRow, entityType);
+        if (!leadId) return { status: "failed", error: "No lead id on the trigger row" };
+
+        let lead: AutomationLead | null;
+        if (entityType === "leads") {
+          lead = {
+            id: leadId,
+            name: typeof newRow.name === "string" ? newRow.name : null,
+            assigned_to: typeof newRow.assigned_to === "string" ? newRow.assigned_to : null,
+            status: typeof newRow.status === "string" ? newRow.status : null,
+            deleted_at: typeof newRow.deleted_at === "string" ? newRow.deleted_at : null,
+            is_converted: newRow.is_converted === true,
+          };
+        } else {
+          const { data: leadRow, error: leadError } = await supabase
+            .from("leads")
+            .select("id, name, assigned_to, status, deleted_at, is_converted")
+            .eq("id", leadId)
+            .maybeSingle();
+          if (leadError) return { status: "failed", error: leadError.message };
+          lead = leadRow
+            ? { id: leadRow.id, name: leadRow.name ?? null, assigned_to: leadRow.assigned_to ?? null, status: leadRow.status ?? null, deleted_at: leadRow.deleted_at ?? null, is_converted: leadRow.is_converted ?? null }
+            : null;
+        }
+        if (!lead) return { status: "failed", error: "The trigger lead could not be loaded" };
+        if (lead.deleted_at != null || lead.is_converted === true || String(lead.status ?? "").toLowerCase() === "deleted") {
+          return { status: "failed", error: "Lead is not eligible for collaborator access" };
+        }
+
+        // The actor: activity_log carries user_id; legacy rows only carry the
+        // canonical full_name, so fall back to a case-insensitive lookup.
+        let actorProfileId = String(newRow.user_id ?? "").trim() || null;
+        if (!actorProfileId) {
+          const actorName = String(newRow.user_name ?? "").trim();
+          if (actorName) {
+            const escapedActor = actorName.replace(/[\\%_]/g, "\\$&");
+            const { data: actorByName } = await supabase
+              .from("profiles")
+              .select("id, full_name, email, is_active")
+              .eq("is_active", true)
+              .ilike("full_name", escapedActor)
+              .order("is_active", { ascending: false })
+              .limit(1)
+              .maybeSingle();
+            actorProfileId = actorByName?.id ?? null;
+          }
+        }
+        if (!actorProfileId) {
+          return { status: "failed", error: "Could not resolve the activity author to a staff profile" };
+        }
+
+        const { data: actorProfile } = await supabase
+          .from("profiles")
+          .select("id, full_name, email, is_active")
+          .eq("is_active", true)
+          .eq("id", actorProfileId)
+          .maybeSingle();
+
+        // REVIEW FIX #3: never self-authorize. Skip when the actor IS the
+        // owner (by profile id) OR when the actor's canonical name or email
+        // matches the lead's assigned_to case-insensitively (covers legacy
+        // leads whose owner profile could not be resolved by id).
+        const ownerProfile = await resolveAutomationLeadOwnerProfile(supabase, lead);
+        const ownerId = ownerProfile?.id ?? null;
+        if (
+          (ownerId && ownerId === actorProfileId) ||
+          sameTrimmedCaseInsensitive(actorProfile?.full_name, lead.assigned_to) ||
+          sameTrimmedCaseInsensitive(actorProfile?.email, lead.assigned_to)
+        ) {
+          return { status: "success", details: "Actor is the lead owner — no collaborator grant needed" };
+        }
+
+        // A sales_viewer is a read-only observer: an automation must never
+        // silently upgrade their access.
+        if (actorProfile?.is_active !== true) return { status: "failed", error: "Activity author profile is inactive" };
+
+        const { data: actorRoleRows, error: actorRoleError } = await supabase
+          .from("user_roles")
+          .select("role")
+          .eq("user_id", actorProfileId);
+        const actorHighestRole = !actorRoleError ? pickHighestPrivilegeRole((actorRoleRows ?? []).map((row: { role?: unknown }) => row?.role)) : null;
+        if (actorRoleError || !["super_admin", "admin", "manager", "sales_user", "field_agent"].includes(String(actorHighestRole))) {
+          return { status: "failed", error: "Activity author has no eligible active staff role" };
+        }
+        if (actorHighestRole === "sales_viewer") {
+          return { status: "success", details: "Actor is a read-only sales_viewer — collaborator grant skipped" };
+        }
+
+        // Already an approved collaborator? Skip without a redundant write.
+        const existingCollaborators = await resolveAutomationCollaboratorIds(supabase, leadId);
+        if (existingCollaborators.includes(actorProfileId)) {
+          return { status: "success", details: "Actor is already an approved collaborator" };
+        }
+
+        // Upsert with ON CONFLICT DO NOTHING: a concurrent grant (or the
+        // unique (lead_id, user_id) constraint) wins, never a duplicate row.
+        const { error: upsertError } = await supabase
+          .from("lead_collaborators")
+          .upsert(
+            {
+              lead_id: leadId,
+              user_id: actorProfileId,
+              role_tag: roleTag,
+              added_by_user_id: ownerId,
+              added_by_name: ownerProfile?.full_name || actorProfile.full_name,
+            },
+            { onConflict: "lead_id,user_id", ignoreDuplicates: true },
+          );
+        if (upsertError) return { status: "failed", error: upsertError.message };
+
+        // Tell the lead owner who just gained access. The notification keeps
+        // the INVARIANT-04 canonical names on both sides.
+        if (ownerProfile?.id && ownerProfile.id !== actorProfileId) {
+          const actorDisplayName = String(actorProfile?.full_name ?? "").trim() || "A teammate";
+          await supabase.from("notifications").insert({
+            user_id: ownerProfile.id,
+            title: "Collaborator added automatically",
+            message: `${actorDisplayName} was added as a ${roleTag.replace(/_/g, " ")} on lead ${lead.name ?? leadId} after logging activity.`,
+            type: "info",
+            priority: "normal",
+            entity_type: "lead",
+            entity_id: leadId,
+          });
+        }
+
+        return { status: "success", details: `Collaborator added with role_tag "${roleTag}"` };
+      }
+
       default:
         return { status: "failed", error: `Unsupported action type: ${action.type}` };
     }
@@ -754,15 +1264,17 @@ Deno.serve(async (req) => {
     // Map DB table name to automation entity_type
     const entityType = TABLE_ENTITY_MAP[dbTable] || dbTable;
 
-    // Site Visit Activity rules evaluate a flattened, safe view of location audit
-    // metadata while preserving all original activity_log columns for templates.
-    const evaluationRecord = entityType === "activity"
-      ? enrichSiteVisitActivityRecord(new_row)
-      : new_row;
-
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const supabase = createClient<any>(supabaseUrl, serviceRoleKey);
+
+    // Site Visit Activity rules evaluate a flattened, safe view of location audit
+    // metadata while preserving all original activity_log columns for templates.
+    // Commit 3 additionally merges the cross-owner facts (lead owner, approved
+    // collaborators, actor role) so conditions and templates can reference them.
+    const evaluationRecord = entityType === "activity"
+      ? await enrichActivityCrossOwnerFields(supabase, enrichSiteVisitActivityRecord(new_row))
+      : new_row;
 
     // Fetch active automation rules for this entity type
     const { data: rules, error: rulesError } = await supabase

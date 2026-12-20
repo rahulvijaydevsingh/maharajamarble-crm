@@ -37,10 +37,16 @@ import { PlusCodeLink } from '@/components/shared/PlusCodeLink';
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
 import { realtimeRegistry } from '@/lib/realtimeRegistry';
 import { isProfessionalDesignation } from '@/lib/professionalResolver';
+import { useAuth } from '@/contexts/AuthContext';
+import { usePermissions } from '@/hooks/usePermissions';
+import { useLeadCollaboration } from '@/hooks/useLeadCollaboration';
+import { LeadCollaborationBanner } from '@/components/leads/LeadCollaborationBanner';
+import { LeadCollaboratorsSection } from '@/components/leads/LeadCollaboratorsSection';
 import {
   ProfessionalLeadLink,
   resolveLinkedProfessionalsForLead,
 } from '@/lib/professionalLeadAssociations';
+import { formatLeadAssigneeDisplay } from '@/lib/leadAssigneeGuard';
 
 interface LeadProfileTabProps {
   lead: Lead;
@@ -69,10 +75,57 @@ const PRIORITY_LEVELS: Record<number, { label: string; color: string; bgColor: s
 
 export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }: LeadProfileTabProps) {
   const { getOptionLabel } = useControlPanelSettings();
-  const { updateLead } = useLeads();
+  const { updateLead, refetch: refetchLeads } = useLeads();
   const { professionals } = useProfessionals();
   const { toast } = useToast();
   const { logActivity } = useLogActivity();
+  const { profile, user } = useAuth();
+  const { role, hasPermission } = usePermissions();
+  const assignedOwner = String(lead.assigned_to ?? '').trim().toLocaleLowerCase();
+  const assignedToDisplay = formatLeadAssigneeDisplay(lead.assigned_to);
+  const canManageOwnerFields = role === 'admin' || role === 'super_admin' || Boolean(assignedOwner && [profile?.full_name, profile?.email].some((value) => String(value ?? '').trim().toLocaleLowerCase() === assignedOwner));
+  const canManageLeadFields = canManageOwnerFields || (role === 'manager' && hasPermission('leads.manage_shared'));
+  // REVIEW FIX: an APPROVED collaborator may enrich the lead through the
+  // collaboration RPCs — append material interests and fill a BLANK site
+  // Plus Code — even though every other owner-field edit stays locked
+  // behind `canManageOwnerFields`.
+  const { collaborators, appendMaterials, fillPlusCode, isMutating: isMutatingCollab } = useLeadCollaboration(lead.id);
+  const isApprovedCollaborator = Boolean(
+    !canManageOwnerFields && user?.id && collaborators.some((collaborator) => collaborator.user_id === user.id),
+  );
+  const [collabMaterialInput, setCollabMaterialInput] = useState('');
+  const [collabPlusCodeInput, setCollabPlusCodeInput] = useState('');
+  useEffect(() => { setCollabMaterialInput(''); setCollabPlusCodeInput(''); }, [lead.id]);
+
+  const handleCollabAppendMaterial = async () => {
+    const trimmed = collabMaterialInput.trim();
+    if (!trimmed) return;
+    try {
+      await appendMaterials({ id: lead.id, materials: [trimmed] });
+      await refetchLeads();
+      setCollabMaterialInput('');
+      toast({ title: 'Material interest added' });
+    } catch (error) {
+      toast({ title: 'Could not add material', description: error instanceof Error ? error.message : 'Try again.', variant: 'destructive' });
+    }
+  };
+
+  const handleCollabSavePlusCode = async () => {
+    const trimmed = collabPlusCodeInput.trim();
+    if (!trimmed) return;
+    try {
+      const result = await fillPlusCode({ id: lead.id, plusCode: trimmed });
+      if (result.updated) {
+        await refetchLeads();
+        setCollabPlusCodeInput('');
+        toast({ title: 'Site Plus Code saved' });
+      } else {
+        toast({ title: 'Plus Code not saved', description: 'A Site Plus Code is already saved for this lead.' });
+      }
+    } catch (error) {
+      toast({ title: 'Could not save Plus Code', description: error instanceof Error ? error.message : 'Try again.', variant: 'destructive' });
+    }
+  };
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [latestActivity, setLatestActivity] = useState<{
     activity_type: string;
@@ -169,6 +222,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
   const priorityConfig = PRIORITY_LEVELS[lead.priority] || { label: 'Medium', color: 'text-yellow-700', bgColor: 'bg-yellow-50' };
   
   const handleStatusChange = async (newStatus: string) => {
+    if (!canManageLeadFields) return;
     if (newStatus === 'lost' || newStatus === 'pending_lost') {
       onMarkAsLost?.();
       return;
@@ -227,6 +281,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
 
   return (
     <div className="space-y-6">
+      <LeadCollaborationBanner leadId={lead.id} assignedTo={lead.assigned_to} />
       {/* Header with Edit Button */}
       <div className="flex justify-between items-start">
         <div className="flex items-center gap-4">
@@ -240,10 +295,10 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
             <p className="text-muted-foreground capitalize">{lead.designation}</p>
           </div>
         </div>
-        <Button variant="outline" onClick={onEdit}>
+        {canManageLeadFields && <Button variant="outline" onClick={onEdit}>
           <Edit className="h-4 w-4 mr-2" />
           Edit Lead
-        </Button>
+        </Button>}
       </div>
 
       {/* Status & Priority Cards */}
@@ -254,7 +309,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
             <Select 
               value={lead.status} 
               onValueChange={handleStatusChange}
-              disabled={updatingStatus}
+              disabled={updatingStatus || !canManageLeadFields}
             >
               <SelectTrigger className="w-full h-auto p-0 border-0 bg-transparent">
                 <SelectValue>
@@ -301,11 +356,13 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
             <div className="text-xs text-muted-foreground uppercase tracking-wider mb-2">Assigned To</div>
             <div className="flex items-center gap-2">
               <Avatar className="h-6 w-6">
-                <AvatarFallback className="text-xs">
-                  {lead.assigned_to.split(' ').map(n => n[0]).join('').slice(0, 2)}
+                <AvatarFallback className="text-xs text-muted-foreground">
+                  {assignedToDisplay.initials}
                 </AvatarFallback>
               </Avatar>
-              <span className="font-medium text-sm">{lead.assigned_to}</span>
+              <span className={`font-medium text-sm${assignedToDisplay.isAssigned ? '' : ' text-muted-foreground'}`}>
+                {assignedToDisplay.label}
+              </span>
             </div>
           </CardContent>
         </Card>
@@ -400,6 +457,33 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                 </div>
               </div>
             )}
+
+            {/* REVIEW FIX: a blank site Plus Code can be filled by an approved
+                collaborator through the collaboration RPC (blank-only — a
+                concurrent value is never overwritten). */}
+            {!lead.site_plus_code?.trim() && isApprovedCollaborator && (
+              <div className="flex items-center gap-3">
+                <div className="h-9 w-9 rounded-full bg-muted flex items-center justify-center">
+                  <MapPin className="h-4 w-4 text-muted-foreground" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs text-muted-foreground">Site Plus Code</div>
+                  <div className="mt-1 flex gap-2">
+                    <input
+                      type="text"
+                      value={collabPlusCodeInput}
+                      onChange={(event) => setCollabPlusCodeInput(event.target.value)}
+                      placeholder="e.g. 7J4V5+2X Jaipur"
+                      aria-label="Add Site Plus Code"
+                      className="h-8 min-w-0 flex-1 rounded-md border px-2 text-sm"
+                    />
+                    <Button type="button" size="sm" variant="outline" disabled={!collabPlusCodeInput.trim() || isMutatingCollab} onClick={() => void handleCollabSavePlusCode()}>
+                      Save
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -450,6 +534,24 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                     </div>
                   </div>
                 )}
+
+                {/* REVIEW FIX: an approved collaborator can append material
+                    interests without owning the lead. */}
+                {isApprovedCollaborator && (
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={collabMaterialInput}
+                      onChange={(event) => setCollabMaterialInput(event.target.value)}
+                      placeholder="Add material interest"
+                      aria-label="Add material interest"
+                      className="h-8 min-w-0 flex-1 rounded-md border px-2 text-sm"
+                    />
+                    <Button type="button" size="sm" variant="outline" disabled={!collabMaterialInput.trim() || isMutatingCollab} onClick={() => void handleCollabAppendMaterial()}>
+                      Add
+                    </Button>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2 md:border-l md:pl-4">
@@ -489,6 +591,8 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                 )}
               </div>
             </div>
+
+            <LeadCollaboratorsSection leadId={lead.id} assignedTo={lead.assigned_to} />
 
             {/* Follow-up Dates */}
             <Separator />

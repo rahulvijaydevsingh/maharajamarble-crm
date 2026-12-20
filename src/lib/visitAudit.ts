@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { coordinatesToPlusCode, decodePlusCode } from "@/lib/plusCode";
+import { fillLeadSitePlusCodeIfEmpty } from "@/lib/leadCollaboration";
 
 export interface VisitGpsSample {
   lat: number;
@@ -361,7 +362,20 @@ export async function fetchSameDayStaffLocationAnchor(userId: string): Promise<S
   }
 }
 
-/** Atomically fills a blank saved-site Plus Code; a concurrent value is never overwritten. */
+/**
+ * Atomically fills a blank saved-site Plus Code; a concurrent value is never overwritten.
+ *
+ * Two write paths, same blank-only rule:
+ * 1. Direct table update — the fast path for owners/admins whose RLS allows
+ *    writing the lead row.
+ * 2. `fill_lead_site_plus_code_if_empty` RPC — REVIEW FIX (Commit 3 review):
+ *    an APPROVED COLLABORATOR cannot write the lead's owner fields through
+ *    RLS, so their direct update silently affects 0 rows and the Plus Code
+ *    was never saved. The RPC is SECURITY DEFINER with the same blank-only
+ *    guard and collaborator access check, so for leads the fallback saves
+ *    the value the collaborator verified on site. Professionals keep the
+ *    direct path only.
+ */
 export async function fillMissingEntityPlusCode(
   entityType: "lead" | "professional",
   entityId: string,
@@ -382,8 +396,23 @@ export async function fillMissingEntityPlusCode(
       .select("id")
       .maybeSingle();
     if (result.error) throw result.error;
-    return { updated: Boolean(result.data?.id) };
+    if (result.data?.id) return { updated: true };
+    // 0 rows affected: either the record was concurrently filled (fine) or
+    // RLS hid the row from this actor. The RPC answers that question — it
+    // reports updated=false for an already-filled Plus Code and performs the
+    // write only when the actor may collaborate on the lead.
+    if (entityType === "lead") {
+      return await fillLeadSitePlusCodeIfEmpty(entityId, plusCode);
+    }
+    return { updated: false };
   } catch (error) {
+    // A hard direct-write failure (RLS or connectivity) on a lead still gets
+    // the RPC chance; a professional write failure is reported as before.
+    if (entityType === "lead") {
+      console.warn("[site visit] Direct lead Plus Code write failed, trying the collaborator RPC.", error);
+      try { return await fillLeadSitePlusCodeIfEmpty(entityId, plusCode); }
+      catch (rpcError) { console.warn("[site visit] Collaborator Plus Code RPC failed.", rpcError); return { updated: false }; }
+    }
     console.warn("[site visit] Could not auto-fill the saved site Plus Code.", error);
     return { updated: false };
   }

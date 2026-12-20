@@ -7,7 +7,7 @@ export interface CreateTaskActionConfig {
   description?: string;
   type: string;
   priority: string;
-  assigned_to_type: "trigger.assigned_to" | "trigger.created_by" | "specific_user";
+  assigned_to_type: "trigger.assigned_to" | "trigger.created_by" | "specific_user" | "lead_owner";
   assigned_to_user?: string;
   due_date_type: "today" | "tomorrow" | "relative" | "absolute";
   due_date_offset?: number;
@@ -29,7 +29,7 @@ export interface CreateReminderActionConfig {
   reminder_offset?: number;
   reminder_offset_unit?: "hours" | "days";
   reminder_datetime_absolute?: string;
-  assigned_to_type: "trigger.assigned_to" | "trigger.created_by" | "specific_user";
+  assigned_to_type: "trigger.assigned_to" | "trigger.created_by" | "specific_user" | "lead_owner";
   assigned_to_user?: string;
   is_recurring?: boolean;
   recurrence_pattern?: string;

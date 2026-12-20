@@ -149,13 +149,18 @@ export function NotificationDropdown() {
     const looksLikePendingLost = /pending|approval|lost/.test(text);
 
     if (entityType === 'lead' || entityType === 'leads') {
-      if (isAutomation || looksLikePendingLost) {
+      if (looksLikePendingLost) {
         navigate('/leads?status=pending_lost');
       } else if (entityId) {
         navigate(`/leads?view=${entityId}`);
       } else {
         navigate('/leads');
       }
+      return;
+    }
+    if (entityType === 'activity') {
+      if (entityId) navigate(`/leads?view=${entityId}`);
+      else navigate('/leads');
       return;
     }
     if (entityType === 'customer' || entityType === 'customers') {

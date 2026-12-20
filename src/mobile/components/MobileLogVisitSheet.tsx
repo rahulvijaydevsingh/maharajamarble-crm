@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Camera, CheckCircle2, Loader2, MapPin, RefreshCw, X } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
+import { supabase } from "@/integrations/supabase/client";
 import { resolveCanonicalActivityActorName } from "@/lib/activityAttribution";
 import {
   captureVerifiedVisitLocation,
@@ -16,6 +17,7 @@ import {
 import { compressAndWatermarkVisitPhotoWithStatus } from "@/lib/visitWatermark";
 import { MANUAL_ACTIVITY_MAX_FILE_BYTES, submitManualActivity } from "@/lib/manualActivityService";
 import { readExifCaptureTime, readExifGps, revokePreviewUrl } from "@/mobile/lib/photoPipeline";
+import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment, type CollaborationStatus } from "@/lib/leadCollaboration";
 
 export interface MobileLogVisitSheetProps {
   open: boolean;
@@ -25,6 +27,8 @@ export interface MobileLogVisitSheetProps {
   existingPlusCode?: string | null;
   onOpenChange: (open: boolean) => void;
   onLogged?: () => void;
+  blindDrop?: boolean;
+  collaborationStatus?: CollaborationStatus | null;
 }
 
 export function MobileLogVisitSheet({
@@ -35,6 +39,8 @@ export function MobileLogVisitSheet({
   existingPlusCode,
   onOpenChange,
   onLogged,
+  blindDrop = false,
+  collaborationStatus = null,
 }: MobileLogVisitSheetProps) {
   const { user, profile } = useAuth();
   const { toast } = useToast();
@@ -46,6 +52,8 @@ export function MobileLogVisitSheet({
   const [note, setNote] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [requestCollaboration, setRequestCollaboration] = useState(false);
+  const [requestMessage, setRequestMessage] = useState("");
   const mountedPreviewUrl = useRef<string | null>(null);
   /** False once the sheet is unmounted — no state update may follow. */
   const mountedRef = useRef(true);
@@ -109,6 +117,8 @@ export function MobileLogVisitSheet({
     setExifGps(null);
     setNote("");
     setError(null);
+    setRequestCollaboration(false);
+    setRequestMessage("");
     setWatermarkApplied(true);
     watermarkAppliedRef.current = true;
     releasePreview();
@@ -270,30 +280,68 @@ export function MobileLogVisitSheet({
       }
 
       const description = note.trim() || "Site visit logged at " + freshLocation.plusCode;
-      await submitManualActivity({
-        entityType,
-        entityId,
-        entityName,
-        activityType: "site_visit",
-        description,
-        activityTimestamp: capturedAt.toISOString(),
-        attachments: [proofPhoto],
-        skipPreparation: true,
-        allowShortDescription: true,
-        userId: user.id,
-        userEmail: user.email ?? null,
-        profileFullName: profile?.full_name ?? null,
-        metadata: {
-          location_audit: audit,
-          entity_name: entityName,
-          visit_source: "mobile_log_visit",
-          plus_code: freshLocation.plusCode,
-          watermark_applied: watermarkAppliedRef.current === true,
-        },
-      });
-
+      // Whether the lead's blank saved Site Plus Code was filled by THIS save.
+      // Declared before both write paths: the blind-drop RPC reports its own
+      // fill result, the direct path reports the atomic update below.
       let siteSaved = false;
-      if ((!existingPlusCode || !existingPlusCode.trim()) && audit.audit_severity !== "red") {
+      const visitMetadata = {
+        location_audit: audit,
+        entity_name: entityName,
+        visit_source: "mobile_log_visit",
+        plus_code: freshLocation.plusCode,
+        watermark_applied: watermarkAppliedRef.current === true,
+      };
+      if (blindDrop && entityType === "lead") {
+        const safeName = `${crypto.randomUUID()}-${proofPhoto.name.replace(/[^A-Za-z0-9._-]/g, "_")}`;
+        const filePath = buildCrossOwnerAttachmentPath(entityId, user.id, safeName);
+        const { error: uploadError } = await supabase.storage.from("crm-attachments").upload(filePath, proofPhoto, { upsert: false, contentType: proofPhoto.type || "image/jpeg" });
+        if (uploadError) throw uploadError;
+        const attachment: CrossOwnerActivityAttachment = {
+          id: crypto.randomUUID(), file_path: filePath, file_name: proofPhoto.name,
+          mime_type: proofPhoto.type || "image/jpeg", file_size: proofPhoto.size,
+        };
+        try {
+          const blindResult = await logCrossOwnerLeadActivity({
+            leadId: entityId,
+            activityType: "site_visit",
+            title: "Site Visit",
+            description,
+            metadata: visitMetadata,
+            activityTimestamp: capturedAt.toISOString(),
+            attachments: [attachment],
+            requestCollab: requestCollaboration,
+            requestMessage: requestCollaboration ? requestMessage.trim() || null : null,
+            // A RED audit must never update the lead's saved Site Plus Code:
+            // a fake, spoofed or impossible-travel visit cannot be allowed to
+            // move the authoritative site location.
+            sitePlusCode: audit.audit_severity !== "red" ? freshLocation.plusCode : null,
+          });
+          // The blind-drop RPC owns the same blank-only fill; the toast below
+          // reports exactly what it saved instead of guessing.
+          siteSaved = blindResult.plusCodeUpdated;
+        } catch (logError) {
+          await supabase.storage.from("crm-attachments").remove([filePath]);
+          throw logError;
+        }
+      } else {
+        await submitManualActivity({
+          entityType,
+          entityId,
+          entityName,
+          activityType: "site_visit",
+          description,
+          activityTimestamp: capturedAt.toISOString(),
+          attachments: [proofPhoto],
+          skipPreparation: true,
+          allowShortDescription: true,
+          userId: user.id,
+          userEmail: user.email ?? null,
+          profileFullName: profile?.full_name ?? null,
+          metadata: visitMetadata,
+        });
+      }
+
+      if (!blindDrop && (!existingPlusCode || !existingPlusCode.trim()) && audit.audit_severity !== "red") {
         const fill = await fillMissingEntityPlusCode(entityType, entityId, freshLocation.plusCode, actorName, audit.audit_severity);
         siteSaved = fill.updated;
       }
@@ -403,6 +451,11 @@ export function MobileLogVisitSheet({
           <label htmlFor="mobile-visit-note" className="block text-xs font-bold text-[#1A1A2E]">Optional visit notes</label>
           <textarea id="mobile-visit-note" rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Add measurements, site status or client feedback…" className="w-full rounded-[12px] border border-[#CBD5E1] p-3 text-base" />
         </div>
+
+        {blindDrop && entityType === "lead" && collaborationStatus !== "pending" && collaborationStatus !== "denied_cooldown" ? <div className="rounded-[12px] border border-[#E2E8F0] p-3 space-y-2">
+          <label className="flex min-h-[44px] items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={requestCollaboration} onChange={(event) => setRequestCollaboration(event.target.checked)} />Also request collaboration</label>
+          {requestCollaboration ? <textarea rows={2} value={requestMessage} onChange={(event) => setRequestMessage(event.target.value)} placeholder="Optional message to the lead owner" className="w-full rounded-[10px] border border-[#CBD5E1] p-3 text-base" /> : null}
+        </div> : null}
 
         {error ? <p role="alert" className="rounded-lg bg-red-50 p-3 text-xs font-semibold text-red-700">{error}</p> : null}
         <button type="button" onClick={() => void handleSubmit()} disabled={!gpsOk || !watermarkedPhoto || isSubmitting} className="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[12px] bg-[#C9A84C] text-base font-bold text-[#1A1A2E] disabled:opacity-50">

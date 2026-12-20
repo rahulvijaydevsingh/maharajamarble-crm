@@ -4,6 +4,7 @@ import {
   isCountableActiveTask,
   isLeadOwnedTask,
   isLostLeadTask,
+  isLostLeadRevisitTask,
   isOrphanLeadTask,
   isRecycleBinTask,
   isRevisitTaskType,
@@ -433,5 +434,43 @@ describe("PR #164 partition regression locks", () => {
       expect(isTaskActiveAndNotOrphan(leadTaskOrphaned)).toBe(false);
       expect(isTaskActiveAndNotOrphan(leadTaskDeletedLead)).toBe(false);
     });
+  });
+});
+
+
+describe("terminal orphan and lost-lead revisit regressions", () => {
+  it("recycles an open missing-lead task but not a completed missing-lead task", () => {
+    const openOrphan = makeLeadProbeTask({ status: "Pending", lead: null });
+    const completedOrphan = makeLeadProbeTask({ status: "Completed", completed_at: "2026-12-04T08:00:00.000Z", lead: null });
+    expect(isOrphanLeadTask(openOrphan, probeNow)).toBe(true);
+    expect(isOrphanLeadTask(completedOrphan, probeNow)).toBe(false);
+  });
+
+  it("recognizes only open, unsuspended lost Lead revisit tasks", () => {
+    const openLostRevisit = makeLeadProbeTask({ type: "Re-visit required", status: "Pending" });
+    expect(isLostLeadRevisitTask(openLostRevisit, probeNow)).toBe(true);
+    const openPendingLostRevisit = makeLeadProbeTask({
+      type: "Re-visit required",
+      status: "Pending",
+      lead: { status: "pending_lost", deleted_at: null },
+    });
+    expect(isLostLeadRevisitTask(openPendingLostRevisit, probeNow)).toBe(true);
+    expect(isLostLeadRevisitTask(makeLeadProbeTask({ type: "Re-visit required", status: "Completed", completed_at: "2026-12-04T08:00:00.000Z" }), probeNow)).toBe(false);
+    expect(isLostLeadRevisitTask(makeLeadProbeTask({ type: "Re-visit required", status: "Pending", suspended_at: "2026-12-03T00:00:00Z" }), probeNow)).toBe(false);
+    expect(isLostLeadRevisitTask(makeLeadProbeTask({ type: "Re-visit required", status: "Pending", lead: { status: "in-progress", deleted_at: null } }), probeNow)).toBe(false);
+    expect(isLostLeadRevisitTask(makeLeadProbeTask({ type: "Follow-up Call", status: "Pending" }), probeNow)).toBe(false);
+  });
+
+  it("keeps mobile orphan classification in parity for completed null-lead tasks", () => {
+    const completedOrphan = {
+      lead_id: "lead-1",
+      lead: null,
+      related_entity_type: "lead",
+      status: "Completed",
+      is_deleted: false,
+    } as Parameters<typeof isTaskActiveAndNotOrphan>[0];
+    const openOrphan = { ...completedOrphan, status: "Pending" };
+    expect(isTaskActiveAndNotOrphan(completedOrphan)).toBe(true);
+    expect(isTaskActiveAndNotOrphan(openOrphan)).toBe(false);
   });
 });

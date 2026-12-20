@@ -10,6 +10,7 @@ import {
   formatDuplicateLeadBlockMessage,
   isDuplicateLeadDbError,
 } from "@/lib/leadDuplicateCheck";
+import { assertValidLeadAssigneeUpdate } from "@/lib/leadAssigneeGuard";
 
 function duplicateLeadErrorMessage(error: any): string {
   const message = typeof error?.message === "string" ? error.message : "";
@@ -204,9 +205,10 @@ function useLeadsStore(): LeadsStore {
       if (!updatedBy) {
         throw new Error("Your staff profile needs a valid full name before a lead can be updated.");
       }
+      const sanitizedUpdates = assertValidLeadAssigneeUpdate(updates);
       const { data, error } = await supabase
         .from("leads")
-        .update({ ...updates, updated_by: updatedBy })
+        .update({ ...sanitizedUpdates, updated_by: updatedBy })
         .eq("id", id)
         .select()
         .single();
@@ -267,8 +269,9 @@ function useLeadsStore(): LeadsStore {
   const deleteLead = async (id: string) => {
     try {
       const leadToDelete = leads.find((l) => l.id === id);
-      const { error } = await supabase.from("leads").delete().eq("id", id);
+      const { data, error } = await supabase.from("leads").delete().eq("id", id).select("id");
       if (error) throw error;
+      if (!data || data.length === 0) throw new Error("Lead could not be deleted; access may be restricted.");
       setLeads((prev) => prev.filter((lead) => lead.id !== id));
 
       // Log to staff activity
