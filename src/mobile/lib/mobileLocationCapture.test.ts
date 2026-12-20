@@ -21,6 +21,7 @@ import {
   isSitePhotoImageFile,
   normalizePlusCode,
   overwriteLeadSitePlusCode,
+  resolveLateCreatedLeadLocationPatch,
   resolveAutoFieldVisitSource,
 } from './mobileLocationCapture';
 
@@ -315,5 +316,41 @@ describe('New Lead source auto-switch', () => {
       defaultSource: 'walk_in',
       sourceOptions: [],
     })).toBe('field_visit');
+  });
+});
+
+describe('late GPS reconciliation after New Lead save', () => {
+  const successfulGps = {
+    ok: true as const,
+    plusCode: '7JRQWR7M+4C',
+    lat: 30.7,
+    lng: 76.7,
+    accuracyM: 7,
+  };
+
+  it('allows only an online New Lead with a blank submitted location to receive the late location patch', () => {
+    expect(resolveLateCreatedLeadLocationPatch({
+      isOnline: true,
+      mode: 'create',
+      submittedPlusCode: '',
+      gpsResult: successfulGps,
+    })).toBe('7JRQWR7M+4C');
+  });
+
+  it.each([
+    { isOnline: false, mode: 'create' as const, submittedPlusCode: '' },
+    { isOnline: true, mode: 'edit' as const, submittedPlusCode: '' },
+    { isOnline: true, mode: 'create' as const, submittedPlusCode: 'OLD+CODE' },
+  ])('does not patch offline, edit, or already-located submissions', (params) => {
+    expect(resolveLateCreatedLeadLocationPatch({ ...params, gpsResult: successfulGps })).toBeNull();
+  });
+
+  it('does not patch after a failed GPS request, leaving source changes impossible after save', () => {
+    expect(resolveLateCreatedLeadLocationPatch({
+      isOnline: true,
+      mode: 'create',
+      submittedPlusCode: '',
+      gpsResult: { ok: false, code: 'timeout', message: 'GPS timed out.' },
+    })).toBeNull();
   });
 });

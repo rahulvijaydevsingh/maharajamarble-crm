@@ -285,3 +285,26 @@ export function resolveAutoFieldVisitSource(params: {
   if (!isWalkIn) return null;
   return canonicalFieldVisit ?? 'field_visit';
 }
+
+/**
+ * Returns the one safe post-save location patch for an online New Lead.
+ *
+ * This is deliberately location-only: a GPS response that arrives after the
+ * form was saved must never retrospectively alter the lead source.
+ */
+export function resolveLateCreatedLeadLocationPatch(params: {
+  isOnline: boolean;
+  mode: 'create' | 'edit';
+  submittedPlusCode: string | null | undefined;
+  gpsResult: MobileGpsCaptureResult;
+}): string | null {
+  if (
+    !params.isOnline ||
+    params.mode !== 'create' ||
+    Boolean(params.submittedPlusCode?.trim()) ||
+    params.gpsResult.ok === false
+  ) {
+    return null;
+  }
+  return params.gpsResult.plusCode;
+}

@@ -95,6 +95,7 @@ import {
   isSitePhotoImageFile,
   normalizeSourceToken,
   overwriteLeadSitePlusCode,
+  resolveLateCreatedLeadLocationPatch,
   resolveAutoFieldVisitSource,
   type MobileGpsCaptureResult,
 } from '@/mobile/lib/mobileLocationCapture';
@@ -1471,6 +1472,11 @@ export const MobileLeadForm: React.FC<{
   };
 
   const removeStagedAttachment = (id: string) => {
+    // A removed photo must not leave its in-flight GPS response able to
+    // change the form after the user has withdrawn that photo.
+    gpsRequestIdRef.current += 1;
+    gpsPendingRef.current = false;
+    inFlightGpsRef.current = null;
     const target = stagedAttachments.find((a) => a.id === id);
     revokeObjectUrl(target?.url);
     setStagedAttachments((prev) => prev.filter((a) => a.id !== id));
@@ -2122,10 +2128,16 @@ export const MobileLeadForm: React.FC<{
           const pendingGpsPromise = inFlightGpsRef.current.promise;
           const createdLeadId = savedLead.id;
           void pendingGpsPromise.then(async (result) => {
-            if (!result.ok) return;
+            const latePlusCode = resolveLateCreatedLeadLocationPatch({
+              isOnline,
+              mode,
+              submittedPlusCode: formInput.plus_code,
+              gpsResult: result,
+            });
+            if (!latePlusCode) return;
             const update = await fillBlankLeadSitePlusCode(
               createdLeadId,
-              result.plusCode,
+              latePlusCode,
               profile?.full_name,
             );
             if (update.status === 'updated') await refetchLeads();
@@ -2756,9 +2768,9 @@ export const MobileLeadForm: React.FC<{
             </div>
 
             {gpsError ? (
-              <div role="alert" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50/10 p-3 text-xs text-amber-900">
+              <div role="alert" className="space-y-2 rounded-lg border border-border bg-muted/40 p-3 text-xs text-foreground">
                 <p>{gpsError}</p>
-                <button type="button" onClick={handleUseCurrentLocation} className="min-h-[44px] rounded-md border border-amber-700 px-3 font-semibold">
+                <button type="button" onClick={handleUseCurrentLocation} className="min-h-[44px] rounded-md border border-border bg-card px-3 font-semibold text-foreground">
                   Retry Location
                 </button>
               </div>

@@ -440,12 +440,12 @@ export function MobileEntityAttachmentUploader({
       </div>
       <p className="text-xs text-[#47464C]">{uploading ? progressLabel : helperText}</p>
       {gpsError ? (
-        <div role="alert" className="space-y-2 rounded-lg border border-amber-300 bg-amber-50/10 p-3 text-xs text-amber-900">
+        <div role="alert" className="space-y-2 rounded-lg border border-border bg-muted/40 p-3 text-xs text-foreground">
           <p>{gpsError}</p>
           <button
             type="button"
             onClick={() => void captureLocationForSitePhoto()}
-            className="min-h-[44px] rounded-md border border-amber-700 px-3 font-semibold"
+            className="min-h-[44px] rounded-md border border-border bg-card px-3 font-semibold text-foreground"
           >
             Retry Location
           </button>
