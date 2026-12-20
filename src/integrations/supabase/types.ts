@@ -1558,6 +1558,124 @@ export type Database = {
           },
         ]
       }
+      lead_collaboration_requests: {
+        Row: {
+          created_at: string
+          id: string
+          lead_id: string
+          message: string | null
+          requester_name: string
+          requester_user_id: string
+          reviewed_at: string | null
+          reviewed_by_name: string | null
+          reviewed_by_user_id: string | null
+          status: string
+          updated_at: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          lead_id: string
+          message?: string | null
+          requester_name: string
+          requester_user_id: string
+          reviewed_at?: string | null
+          reviewed_by_name?: string | null
+          reviewed_by_user_id?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          lead_id?: string
+          message?: string | null
+          requester_name?: string
+          requester_user_id?: string
+          reviewed_at?: string | null
+          reviewed_by_name?: string | null
+          reviewed_by_user_id?: string | null
+          status?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "lead_collaboration_requests_lead_id_fkey"
+            columns: ["lead_id"]
+            isOneToOne: false
+            referencedRelation: "leads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "lead_collaboration_requests_requester_user_id_fkey"
+            columns: ["requester_user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "lead_collaboration_requests_reviewed_by_user_id_fkey"
+            columns: ["reviewed_by_user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      lead_collaborators: {
+        Row: {
+          added_by_name: string
+          added_by_user_id: string | null
+          created_at: string
+          id: string
+          lead_id: string
+          role_tag: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          added_by_name: string
+          added_by_user_id?: string | null
+          created_at?: string
+          id?: string
+          lead_id: string
+          role_tag?: string
+          user_id: string
+        }
+        Update: {
+          added_by_name?: string
+          added_by_user_id?: string | null
+          created_at?: string
+          id?: string
+          lead_id?: string
+          role_tag?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "lead_collaborators_added_by_user_id_fkey"
+            columns: ["added_by_user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "lead_collaborators_lead_id_fkey"
+            columns: ["lead_id"]
+            isOneToOne: false
+            referencedRelation: "leads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "lead_collaborators_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       lead_lost_reasons: {
         Row: {
           cooling_off_days: number | null
@@ -3935,6 +4053,18 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      append_lead_material_interests: {
+        Args: { p_lead_id: string; p_materials: string[] }
+        Returns: Json
+      }
+      can_actor_blind_drop_on_lead: {
+        Args: { p_lead_id: string }
+        Returns: boolean
+      }
+      can_cleanup_unreferenced_cross_owner_upload: {
+        Args: { p_path: string }
+        Returns: boolean
+      }
       can_manage_customer_attachments: {
         Args: Record<PropertyKey, never>
         Returns: boolean
@@ -3960,6 +4090,10 @@ export type Database = {
         }[]
       }
       crm_object_uploaded_by_me: { Args: { p_path: string }; Returns: boolean }
+      fill_lead_site_plus_code_if_empty: {
+        Args: { p_lead_id: string; p_plus_code: string }
+        Returns: Json
+      }
       get_all_staff_roles: {
         Args: Record<PropertyKey, never>
         Returns: {
@@ -3991,6 +4125,15 @@ export type Database = {
           staff_name: string
         }[]
       }
+      get_authenticated_active_actor: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          email: string
+          full_name: string
+          role: string
+          user_id: string
+        }[]
+      }
       get_current_user_email: {
         Args: Record<PropertyKey, never>
         Returns: string
@@ -3999,9 +4142,21 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: string
       }
+      get_my_accessible_lead_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
       get_user_role: {
         Args: { _user_id: string }
         Returns: Database["public"]["Enums"]["app_role"]
+      }
+      has_discretionary_lead_manage_right: {
+        Args: Record<PropertyKey, never>
+        Returns: boolean
+      }
+      has_lead_task_or_collab_access: {
+        Args: { p_lead_id: string }
+        Returns: boolean
       }
       has_role: {
         Args: {
@@ -4016,6 +4171,36 @@ export type Database = {
         Args: { assigned_to_value: string }
         Returns: boolean
       }
+      is_lead_owner_or_admin: { Args: { p_lead_id: string }; Returns: boolean }
+      is_working_staff_role: { Args: { p_role: string }; Returns: boolean }
+      log_cross_owner_lead_activity: {
+        Args: {
+          p_activity_timestamp?: string
+          p_activity_type: string
+          p_attachments?: Json
+          p_description?: string
+          p_lead_id: string
+          p_metadata?: Json
+          p_request_collab?: boolean
+          p_request_message?: string
+          p_site_plus_code?: string
+          p_title: string
+        }
+        Returns: Json
+      }
+      manage_lead_collaborators: {
+        Args: {
+          p_action: string
+          p_lead_ids: string[]
+          p_role_tag?: string
+          p_user_ids: string[]
+        }
+        Returns: Json
+      }
+      notify_task_reassignment_batch: {
+        Args: { p_new_assignee_name: string; p_task_ids: string[] }
+        Returns: Json
+      }
       parse_ist_task_timestamp: {
         Args: { p_due_date: string; p_due_time: string }
         Returns: string
@@ -4024,9 +4209,17 @@ export type Database = {
         Args: { lead_uuid: string }
         Returns: undefined
       }
+      request_lead_collaboration: {
+        Args: { p_lead_id: string; p_message?: string }
+        Returns: Json
+      }
       resolve_primary_professional_for_lead: {
         Args: { p_lead_id: string }
         Returns: string
+      }
+      respond_lead_collaboration_request: {
+        Args: { p_decision: string; p_request_id: string }
+        Returns: Json
       }
       snooze_task: {
         Args: {
