@@ -35,6 +35,7 @@ import { ColumnConfig } from "@/hooks/useTablePreferences";
 import { PhoneLink } from "@/components/shared/PhoneLink";
 import { PlusCodeLink } from "@/components/shared/PlusCodeLink";
 import { FilterableHeader } from "@/components/shared/FilterableHeader";
+import { isBlankOrUnassignedAssignee } from "@/lib/leadAssigneeGuard";
 
 interface DateRange {
   from: Date | undefined;
@@ -375,8 +376,15 @@ export function LeadsTableContainer({
             {priorities[lead.priority as keyof typeof priorities]?.label}
           </span>
         );
-      case "assignedTo":
-        return assigneeDisplayMap?.get(lead.assigned_to) || assigneeDisplayMap?.get(lead.assigned_to.toLowerCase()) || lead.assigned_to;
+      case "assignedTo": {
+        if (isBlankOrUnassignedAssignee(lead.assigned_to)) {
+          return <span className="text-muted-foreground">Unassigned</span>;
+        }
+        const trimmedAssignee = String(lead.assigned_to).trim();
+        return assigneeDisplayMap?.get(trimmedAssignee)
+          || assigneeDisplayMap?.get(trimmedAssignee.toLowerCase())
+          || trimmedAssignee;
+      }
       case "tasks":
         return <PendingTasksBadge leadId={lead.id} leadName={lead.name} />;
       case "address":

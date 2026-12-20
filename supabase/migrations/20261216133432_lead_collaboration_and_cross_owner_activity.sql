@@ -1,4 +1,24 @@
 BEGIN;
+SET LOCAL lock_timeout = '5s';
+
+UPDATE public.leads
+   SET assigned_to = 'Unassigned'
+ WHERE assigned_to IS NOT NULL
+   AND btrim(assigned_to) = '';
+
+DO $constraint$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+     WHERE conname = 'leads_assigned_to_not_blank'
+       AND conrelid = 'public.leads'::regclass
+  ) THEN
+    ALTER TABLE public.leads
+      ADD CONSTRAINT leads_assigned_to_not_blank
+      CHECK (assigned_to IS NULL OR btrim(assigned_to) <> '');
+  END IF;
+END;
+$constraint$;
 
 CREATE TABLE IF NOT EXISTS public.lead_collaborators (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -160,6 +180,63 @@ REVOKE ALL ON FUNCTION public.is_lead_owner_or_admin(uuid) FROM PUBLIC,anon;
 GRANT EXECUTE ON FUNCTION public.is_lead_owner_or_admin(uuid) TO authenticated;
 
 DROP POLICY IF EXISTS "Users can view own notifications" ON public.notifications;
+-- Secure cleanup checks committed references through a definer context.
+CREATE OR REPLACE FUNCTION public.can_cleanup_unreferenced_cross_owner_upload(p_path text)
+RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $function$
+DECLARE v_actor record; v_parts text[];
+BEGIN
+  IF NULLIF(btrim(COALESCE(p_path,'')),'') IS NULL OR position('..' IN p_path)>0 OR position('//' IN p_path)>0 OR position(E'\\' IN p_path)>0 THEN RETURN false; END IF;
+  BEGIN SELECT * INTO v_actor FROM public.get_authenticated_active_actor() LIMIT 1;
+  EXCEPTION WHEN insufficient_privilege THEN RETURN false; END;
+  IF NOT public.is_working_staff_role(v_actor.role) THEN RETURN false; END IF;
+  v_parts:=storage.foldername(p_path);
+  IF COALESCE(array_length(v_parts,1),0)<>4 OR v_parts[1]<>'lead'
+    OR v_parts[2]!~*'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    OR v_parts[3]<>'cross-owner' OR v_parts[4]<>v_actor.user_id::text THEN RETURN false; END IF;
+  RETURN NOT EXISTS(SELECT 1 FROM public.entity_attachments ea WHERE ea.file_path=p_path);
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.can_cleanup_unreferenced_cross_owner_upload(text) FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.can_cleanup_unreferenced_cross_owner_upload(text) TO authenticated;
+
+-- Set-based access helper avoids invoking active-actor resolution per candidate lead.
+CREATE OR REPLACE FUNCTION public.get_my_accessible_lead_ids()
+RETURNS SETOF uuid LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $function$
+DECLARE v_uid uuid:=(SELECT auth.uid()); v_name text; v_email text; v_role text;
+BEGIN
+  IF v_uid IS NULL THEN RETURN; END IF;
+  BEGIN SELECT a.full_name,a.email,a.role INTO v_name,v_email,v_role FROM public.get_authenticated_active_actor() a LIMIT 1;
+  EXCEPTION WHEN insufficient_privilege THEN RETURN; END;
+  IF NOT public.is_working_staff_role(v_role) THEN RETURN; END IF;
+  RETURN QUERY SELECT DISTINCT l.id FROM public.leads l WHERE l.deleted_at IS NULL AND lower(COALESCE(l.status,''))<>'deleted'
+  AND (EXISTS(SELECT 1 FROM public.lead_collaborators lc WHERE lc.lead_id=l.id AND lc.user_id=v_uid)
+    OR EXISTS(SELECT 1 FROM public.tasks t WHERE t.lead_id=l.id AND t.is_deleted=false AND t.deleted_at IS NULL
+      AND (lower(btrim(COALESCE(t.assigned_to,'')))=lower(btrim(v_name)) OR (v_email IS NOT NULL AND lower(btrim(COALESCE(t.assigned_to,'')))=lower(btrim(v_email))))
+      AND (lower(btrim(COALESCE(t.status,''))) NOT IN ('completed','cancelled') OR (t.completed_at IS NOT NULL AND t.completed_at>=now()-interval '7 days'))));
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.get_my_accessible_lead_ids() FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.get_my_accessible_lead_ids() TO authenticated;
+
+-- Admin-discretionary shared-lead editing is role-scoped and defaults off for managers.
+INSERT INTO public.custom_role_permissions(role,permissions)
+VALUES ('manager',ARRAY['leads.create','leads.edit','leads.bulk_actions','leads.export','leads.convert','customers.create','customers.edit','customers.bulk_actions','tasks.create','tasks.edit','tasks.bulk_actions','tasks.assign','professionals.create','professionals.edit','quotations.create','quotations.edit']::text[])
+ON CONFLICT(role) DO UPDATE SET permissions=CASE WHEN 'leads.manage_shared'=ANY(public.custom_role_permissions.permissions) THEN public.custom_role_permissions.permissions ELSE array_remove(public.custom_role_permissions.permissions,'leads.manage_shared') END;
+INSERT INTO public.custom_role_permissions(role,permissions) VALUES ('admin',ARRAY['leads.manage_shared']::text[]),('super_admin',ARRAY['leads.manage_shared']::text[])
+ON CONFLICT(role) DO UPDATE SET permissions=CASE WHEN 'leads.manage_shared'=ANY(public.custom_role_permissions.permissions) THEN public.custom_role_permissions.permissions ELSE array_append(public.custom_role_permissions.permissions,'leads.manage_shared') END;
+CREATE OR REPLACE FUNCTION public.has_discretionary_lead_manage_right()
+RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $function$
+DECLARE v_actor record;
+BEGIN
+  BEGIN SELECT * INTO v_actor FROM public.get_authenticated_active_actor() LIMIT 1;
+  EXCEPTION WHEN insufficient_privilege THEN RETURN false; END;
+  IF v_actor.role<>'manager' THEN RETURN false; END IF;
+  RETURN EXISTS(SELECT 1 FROM public.custom_role_permissions crp WHERE crp.role='manager' AND 'leads.manage_shared'=ANY(crp.permissions));
+END;
+$function$;
+REVOKE ALL ON FUNCTION public.has_discretionary_lead_manage_right() FROM PUBLIC,anon;
+GRANT EXECUTE ON FUNCTION public.has_discretionary_lead_manage_right() TO authenticated;
+
 CREATE POLICY "Users can view own notifications" ON public.notifications FOR SELECT TO authenticated
 USING (user_id=(SELECT auth.uid())::text OR lower(user_id)=lower((SELECT public.get_current_user_email())) OR (SELECT public.is_admin()));
 DROP POLICY IF EXISTS "Users can update own notifications" ON public.notifications;
@@ -256,6 +333,13 @@ ON storage.objects FOR INSERT TO authenticated WITH CHECK (
   AND (storage.foldername(name))[3]='cross-owner'
   AND (storage.foldername(name))[4]=(SELECT auth.uid())::text
   AND public.can_actor_blind_drop_on_lead(((storage.foldername(name))[2])::uuid)
+);
+
+DROP POLICY IF EXISTS "Authenticated staff can view own unreferenced cross-owner uploads" ON storage.objects;
+CREATE POLICY "Authenticated staff can view own unreferenced cross-owner uploads"
+ON storage.objects FOR SELECT TO authenticated USING (
+  bucket_id = 'crm-attachments'
+  AND public.can_cleanup_unreferenced_cross_owner_upload(storage.objects.name)
 );
 
 DROP POLICY IF EXISTS "Authenticated staff can clean up own unreferenced cross-owner uploads" ON storage.objects;
@@ -556,11 +640,20 @@ BEGIN
     END;
   END IF;
 
-  SELECT p.id INTO v_owner_id FROM public.profiles p
-  WHERE p.is_active IS TRUE AND (
-    lower(btrim(COALESCE(p.full_name,'')))=lower(btrim(COALESCE(v_lead.assigned_to,'')))
-    OR lower(btrim(COALESCE(p.email,'')))=lower(btrim(COALESCE(v_lead.assigned_to,'')))
-  ) ORDER BY p.created_at LIMIT 1;
+  v_owner_id := NULL;
+  IF NULLIF(btrim(COALESCE(v_lead.assigned_to, '')), '') IS NOT NULL
+     AND lower(btrim(v_lead.assigned_to)) <> 'unassigned' THEN
+    SELECT p.id INTO v_owner_id
+    FROM public.profiles p
+    WHERE p.is_active IS TRUE
+      AND (
+        lower(btrim(COALESCE(p.full_name, ''))) = lower(btrim(v_lead.assigned_to))
+        OR (NULLIF(btrim(COALESCE(p.email, '')), '') IS NOT NULL
+            AND lower(btrim(p.email)) = lower(btrim(v_lead.assigned_to)))
+      )
+    ORDER BY p.created_at
+    LIMIT 1;
+  END IF;
 
   v_alert_title:=CASE WHEN v_request_id IS NULL THEN 'New lead activity from '||v_actor.full_name
     ELSE 'Collaboration requested by '||v_actor.full_name END;
@@ -617,10 +710,20 @@ BEGIN
     WHERE cr.lead_id=p_lead_id AND cr.requester_user_id=v_actor.user_id AND cr.status='pending' LIMIT 1;
     RETURN jsonb_build_object('request_id',v_request_id,'status',v_status,'created',false);
   END IF;
-  SELECT p.id INTO v_owner_id FROM public.profiles p WHERE p.is_active IS TRUE
-    AND (lower(btrim(COALESCE(p.full_name,'')))=lower(btrim(COALESCE(v_lead.assigned_to,'')))
-      OR lower(btrim(COALESCE(p.email,'')))=lower(btrim(COALESCE(v_lead.assigned_to,''))))
-    ORDER BY p.created_at LIMIT 1;
+  v_owner_id := NULL;
+  IF NULLIF(btrim(COALESCE(v_lead.assigned_to, '')), '') IS NOT NULL
+     AND lower(btrim(v_lead.assigned_to)) <> 'unassigned' THEN
+    SELECT p.id INTO v_owner_id
+    FROM public.profiles p
+    WHERE p.is_active IS TRUE
+      AND (
+        lower(btrim(COALESCE(p.full_name, ''))) = lower(btrim(v_lead.assigned_to))
+        OR (NULLIF(btrim(COALESCE(p.email, '')), '') IS NOT NULL
+            AND lower(btrim(p.email)) = lower(btrim(v_lead.assigned_to)))
+      )
+    ORDER BY p.created_at
+    LIMIT 1;
+  END IF;
   IF v_owner_id IS NOT NULL THEN
     IF v_owner_id<>v_actor.user_id THEN
       INSERT INTO public.notifications(user_id,title,message,type,entity_type,entity_id)
@@ -939,68 +1042,14 @@ DROP TRIGGER IF EXISTS trg_enforce_task_lead_link_access ON public.tasks;
 CREATE TRIGGER trg_enforce_task_lead_link_access BEFORE INSERT OR UPDATE OF lead_id ON public.tasks
 FOR EACH ROW EXECUTE FUNCTION public.enforce_task_lead_link_access();
 
--- Secure cleanup checks committed references through a definer context.
-CREATE OR REPLACE FUNCTION public.can_cleanup_unreferenced_cross_owner_upload(p_path text)
-RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $function$
-DECLARE v_actor record; v_parts text[];
-BEGIN
-  IF NULLIF(btrim(COALESCE(p_path,'')),'') IS NULL OR position('..' IN p_path)>0 OR position('//' IN p_path)>0 OR position(E'\\' IN p_path)>0 THEN RETURN false; END IF;
-  BEGIN SELECT * INTO v_actor FROM public.get_authenticated_active_actor() LIMIT 1;
-  EXCEPTION WHEN insufficient_privilege THEN RETURN false; END;
-  IF NOT public.is_working_staff_role(v_actor.role) THEN RETURN false; END IF;
-  v_parts:=storage.foldername(p_path);
-  IF COALESCE(array_length(v_parts,1),0)<>4 OR v_parts[1]<>'lead'
-    OR v_parts[2]!~*'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-    OR v_parts[3]<>'cross-owner' OR v_parts[4]<>v_actor.user_id::text THEN RETURN false; END IF;
-  RETURN NOT EXISTS(SELECT 1 FROM public.entity_attachments ea WHERE ea.file_path=p_path);
-END;
-$function$;
-REVOKE ALL ON FUNCTION public.can_cleanup_unreferenced_cross_owner_upload(text) FROM PUBLIC,anon;
-GRANT EXECUTE ON FUNCTION public.can_cleanup_unreferenced_cross_owner_upload(text) TO authenticated;
 DROP POLICY IF EXISTS "Authenticated staff can clean up own unreferenced cross-owner uploads" ON storage.objects;
 CREATE POLICY "Authenticated staff can clean up own unreferenced cross-owner uploads" ON storage.objects FOR DELETE TO authenticated
 USING (bucket_id='crm-attachments' AND public.can_cleanup_unreferenced_cross_owner_upload(storage.objects.name));
 
--- Set-based access helper avoids invoking active-actor resolution per candidate lead.
-CREATE OR REPLACE FUNCTION public.get_my_accessible_lead_ids()
-RETURNS SETOF uuid LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $function$
-DECLARE v_uid uuid:=(SELECT auth.uid()); v_name text; v_email text; v_role text;
-BEGIN
-  IF v_uid IS NULL THEN RETURN; END IF;
-  BEGIN SELECT a.full_name,a.email,a.role INTO v_name,v_email,v_role FROM public.get_authenticated_active_actor() a LIMIT 1;
-  EXCEPTION WHEN insufficient_privilege THEN RETURN; END;
-  IF NOT public.is_working_staff_role(v_role) THEN RETURN; END IF;
-  RETURN QUERY SELECT DISTINCT l.id FROM public.leads l WHERE l.deleted_at IS NULL AND lower(COALESCE(l.status,''))<>'deleted'
-  AND (EXISTS(SELECT 1 FROM public.lead_collaborators lc WHERE lc.lead_id=l.id AND lc.user_id=v_uid)
-    OR EXISTS(SELECT 1 FROM public.tasks t WHERE t.lead_id=l.id AND t.is_deleted=false AND t.deleted_at IS NULL
-      AND (lower(btrim(COALESCE(t.assigned_to,'')))=lower(btrim(v_name)) OR (v_email IS NOT NULL AND lower(btrim(COALESCE(t.assigned_to,'')))=lower(btrim(v_email))))
-      AND (lower(btrim(COALESCE(t.status,''))) NOT IN ('completed','cancelled') OR (t.completed_at IS NOT NULL AND t.completed_at>=now()-interval '7 days'))));
-END;
-$function$;
-REVOKE ALL ON FUNCTION public.get_my_accessible_lead_ids() FROM PUBLIC,anon;
-GRANT EXECUTE ON FUNCTION public.get_my_accessible_lead_ids() TO authenticated;
 DROP POLICY IF EXISTS "Users can view assigned or created leads" ON public.leads;
 CREATE POLICY "Users can view assigned or created leads" ON public.leads FOR SELECT TO authenticated
 USING (is_assigned_to_me(assigned_to) OR is_assigned_to_me(created_by) OR (SELECT public.is_admin()) OR id IN (SELECT public.get_my_accessible_lead_ids()));
 
--- Admin-discretionary shared-lead editing is role-scoped and defaults off for managers.
-INSERT INTO public.custom_role_permissions(role,permissions)
-VALUES ('manager',ARRAY['leads.create','leads.edit','leads.bulk_actions','leads.export','leads.convert','customers.create','customers.edit','customers.bulk_actions','tasks.create','tasks.edit','tasks.bulk_actions','tasks.assign','professionals.create','professionals.edit','quotations.create','quotations.edit']::text[])
-ON CONFLICT(role) DO UPDATE SET permissions=CASE WHEN 'leads.manage_shared'=ANY(public.custom_role_permissions.permissions) THEN public.custom_role_permissions.permissions ELSE array_remove(public.custom_role_permissions.permissions,'leads.manage_shared') END;
-INSERT INTO public.custom_role_permissions(role,permissions) VALUES ('admin',ARRAY['leads.manage_shared']::text[]),('super_admin',ARRAY['leads.manage_shared']::text[])
-ON CONFLICT(role) DO UPDATE SET permissions=CASE WHEN 'leads.manage_shared'=ANY(public.custom_role_permissions.permissions) THEN public.custom_role_permissions.permissions ELSE array_append(public.custom_role_permissions.permissions,'leads.manage_shared') END;
-CREATE OR REPLACE FUNCTION public.has_discretionary_lead_manage_right()
-RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path=public,pg_temp AS $function$
-DECLARE v_actor record;
-BEGIN
-  BEGIN SELECT * INTO v_actor FROM public.get_authenticated_active_actor() LIMIT 1;
-  EXCEPTION WHEN insufficient_privilege THEN RETURN false; END;
-  IF v_actor.role<>'manager' THEN RETURN false; END IF;
-  RETURN EXISTS(SELECT 1 FROM public.custom_role_permissions crp WHERE crp.role='manager' AND 'leads.manage_shared'=ANY(crp.permissions));
-END;
-$function$;
-REVOKE ALL ON FUNCTION public.has_discretionary_lead_manage_right() FROM PUBLIC,anon;
-GRANT EXECUTE ON FUNCTION public.has_discretionary_lead_manage_right() TO authenticated;
 DROP POLICY IF EXISTS "Users can update assigned or created leads" ON public.leads;
 CREATE POLICY "Users can update assigned or created leads" ON public.leads FOR UPDATE TO authenticated
 USING (is_assigned_to_me(assigned_to) OR is_assigned_to_me(created_by) OR is_admin()

@@ -46,6 +46,7 @@ import {
   ProfessionalLeadLink,
   resolveLinkedProfessionalsForLead,
 } from '@/lib/professionalLeadAssociations';
+import { formatLeadAssigneeDisplay } from '@/lib/leadAssigneeGuard';
 
 interface LeadProfileTabProps {
   lead: Lead;
@@ -81,6 +82,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
   const { profile, user } = useAuth();
   const { role, hasPermission } = usePermissions();
   const assignedOwner = String(lead.assigned_to ?? '').trim().toLocaleLowerCase();
+  const assignedToDisplay = formatLeadAssigneeDisplay(lead.assigned_to);
   const canManageOwnerFields = role === 'admin' || role === 'super_admin' || Boolean(assignedOwner && [profile?.full_name, profile?.email].some((value) => String(value ?? '').trim().toLocaleLowerCase() === assignedOwner));
   const canManageLeadFields = canManageOwnerFields || (role === 'manager' && hasPermission('leads.manage_shared'));
   // REVIEW FIX: an APPROVED collaborator may enrich the lead through the
@@ -354,11 +356,13 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
             <div className="text-xs text-muted-foreground uppercase tracking-wider mb-2">Assigned To</div>
             <div className="flex items-center gap-2">
               <Avatar className="h-6 w-6">
-                <AvatarFallback className="text-xs">
-                  {lead.assigned_to.split(' ').map(n => n[0]).join('').slice(0, 2)}
+                <AvatarFallback className="text-xs text-muted-foreground">
+                  {assignedToDisplay.initials}
                 </AvatarFallback>
               </Avatar>
-              <span className="font-medium text-sm">{lead.assigned_to}</span>
+              <span className={`font-medium text-sm${assignedToDisplay.isAssigned ? '' : ' text-muted-foreground'}`}>
+                {assignedToDisplay.label}
+              </span>
             </div>
           </CardContent>
         </Card>

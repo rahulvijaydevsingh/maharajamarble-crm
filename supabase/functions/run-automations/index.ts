@@ -783,9 +783,7 @@ async function executeAction(
           // lead) and INVARIANT-04 holds because the owner profile's
           // canonical full_name is used — never a raw email or UUID.
           const leadContext = await resolveAutomationLeadContext(supabase, entityType, newRow);
-          if (leadContext.ownerProfile?.full_name) {
-            assignedTo = String(leadContext.ownerProfile.full_name);
-          }
+          assignedTo = String(leadContext.ownerProfile?.full_name || "Unassigned");
         }
 
         if (!assignedTo) {
@@ -874,9 +872,7 @@ async function executeAction(
           // Commit 3: remind the lead's owner (works from activity AND leads
           // triggers; the owner profile's canonical full_name is used).
           const leadContext = await resolveAutomationLeadContext(supabase, entityType, newRow);
-          if (leadContext.ownerProfile?.full_name) {
-            assignedTo = String(leadContext.ownerProfile.full_name);
-          }
+          assignedTo = String(leadContext.ownerProfile?.full_name || "Unassigned");
         }
         if (!assignedTo) {
           assignedTo = String(newRow.assigned_to || newRow.created_by || newRow.user_email || "system");

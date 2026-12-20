@@ -24,6 +24,7 @@
 -- - Idempotent: every statement is guarded (IF EXISTS / OR REPLACE).
 
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 -- 1. Retire the legacy catch-all trigger (fired on EVERY activity insert and
 --    update — including automation-written rows).

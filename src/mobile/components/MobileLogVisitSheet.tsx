@@ -341,7 +341,7 @@ export function MobileLogVisitSheet({
         });
       }
 
-      if (!blindDrop && entityType === "lead" && (!existingPlusCode || !existingPlusCode.trim()) && audit.audit_severity !== "red") {
+      if (!blindDrop && (!existingPlusCode || !existingPlusCode.trim()) && audit.audit_severity !== "red") {
         const fill = await fillMissingEntityPlusCode(entityType, entityId, freshLocation.plusCode, actorName, audit.audit_severity);
         siteSaved = fill.updated;
       }
