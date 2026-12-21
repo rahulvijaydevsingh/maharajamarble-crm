@@ -20,7 +20,11 @@ import { supabase } from '@/integrations/supabase/client';
 import { requireSafeStaffName } from '@/mobile/lib/staffAttribution';
 import { mapDesignationToProfessionalType } from '@/lib/professionalResolver';
 import { buildReferralLinkInsert } from '@/lib/professionalLeadAssociations';
-import { createLeadAndRegisterProfessionalLink, getOutboxProfessionalContacts } from '@/mobile/lib/outboxProfessionalRegistration';
+import {
+  createLeadAndRegisterProfessionalLink,
+  getOutboxProfessionalContacts,
+  registerProfessionalLinksForLead,
+} from '@/mobile/lib/outboxProfessionalRegistration';
 import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment } from '@/lib/leadCollaboration';
 import { runWithRecoveryLock } from '@/mobile/outbox/recoveryLock';
 
@@ -132,7 +136,7 @@ async function activityMutationExists(clientMutationId: string | undefined): Pro
  * True when a lead with the same phone and the same owner was created inside
  * the replay window — the first attempt landed and only the response was lost.
  */
-async function recentLeadExists(phone: string, createdBy: string): Promise<boolean> {
+async function findRecentLeadForReplay(phone: string, createdBy: string): Promise<{ id: string } | null> {
   const windowStart = new Date(Date.now() - OUTBOX_LEAD_REPLAY_WINDOW_MS).toISOString();
   const { data, error } = await supabase
     .from('leads')
@@ -140,7 +144,8 @@ async function recentLeadExists(phone: string, createdBy: string): Promise<boole
     .gte('created_at', windowStart)
     .limit(100);
   if (error) throw error;
-  return (data ?? []).some((lead) => isDuplicateLeadForReplay(lead, phone, createdBy));
+  const existing = (data ?? []).find((lead) => isDuplicateLeadForReplay(lead, phone, createdBy));
+  return existing ? { id: existing.id } : null;
 }
 
 /** True when an identical reminder already exists. */
@@ -329,9 +334,9 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
           // Idempotent replay: the first attempt may have landed without the
           // response ever reaching the device.
           const phone10 = normalizePhone10(readMutationPhone(payload));
-          if (phone10) {
-            if (await recentLeadExists(phone10, creatorValue)) return { ok: true };
-          }
+          const recoveredLead = phone10
+            ? await findRecentLeadForReplay(phone10, creatorValue)
+            : null;
 
           const { forceSave, ...leadPayload } = toRecord(payload.lead);
           // A queued lead can never be attributed without a staff full name.
@@ -343,13 +348,8 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
             ...leadPayload,
             created_by: creatorValue,
           };
-          await createLeadAndRegisterProfessionalLink(replayLeadPayload, {
-            addLead: async (newLeadPayload) => addLead(
-              newLeadPayload as unknown as Parameters<typeof addLead>[0],
-              // The outbox reports the failure once, through the drawer.
-              { suppressToast: true },
-            ),
-            registerProfessionalLink: async (createdLead, newLeadPayload) => {
+          const linkRegistrationDeps = {
+            registerProfessionalLink: async (createdLead: { id: string }, newLeadPayload: typeof replayLeadPayload) => {
               const candidates = getOutboxProfessionalContacts(
                 newLeadPayload as Record<string, unknown>,
               );
@@ -469,7 +469,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
                 throw new Error(errors.join('; '));
               }
             },
-            onLinkFailure: (error) => {
+            onLinkFailure: (error: unknown) => {
               const message = error instanceof Error ? error.message : String(error);
               toast({
                 title: 'Lead saved; professional link needs attention',
@@ -477,7 +477,22 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
                 variant: 'destructive',
               });
             },
-          });
+          };
+
+          if (recoveredLead) {
+            // The lead insert landed on the previous attempt, but the app may
+            // have stopped before junction linking. Repair it without reinsert.
+            await registerProfessionalLinksForLead(recoveredLead, replayLeadPayload, linkRegistrationDeps);
+          } else {
+            await createLeadAndRegisterProfessionalLink(replayLeadPayload, {
+              addLead: async (newLeadPayload) => addLead(
+                newLeadPayload as unknown as Parameters<typeof addLead>[0],
+                // The outbox reports the failure once, through the drawer.
+                { suppressToast: true },
+              ),
+              ...linkRegistrationDeps,
+            });
+          }
           return { ok: true };
         }
         case 'update_lead': {

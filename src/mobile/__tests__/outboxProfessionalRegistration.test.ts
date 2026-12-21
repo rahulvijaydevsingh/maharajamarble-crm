@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createLeadAndRegisterProfessionalLink,
   getOutboxProfessionalContacts,
+  registerProfessionalLinksForLead,
 } from "@/mobile/lib/outboxProfessionalRegistration";
 
 describe("offline professional contact extraction", () => {
@@ -101,6 +102,25 @@ describe("offline queued professional lead replay", () => {
     expect(addLead).toHaveBeenCalledTimes(1);
     expect(registerProfessionalLink).toHaveBeenCalledTimes(1);
     expect(onLinkFailure).toHaveBeenCalledWith(linkError);
+  });
+
+  it("repairs professional links for a recovered lead without calling addLead again", async () => {
+    const recoveredLead = { id: "lead-recovered" };
+    const registerProfessionalLink = vi.fn(async () => undefined);
+    const onLinkFailure = vi.fn();
+
+    await registerProfessionalLinksForLead(
+      recoveredLead,
+      { name: "Recovered Architect", designation: "architect" },
+      { registerProfessionalLink, onLinkFailure },
+    );
+
+    expect(registerProfessionalLink).toHaveBeenCalledTimes(1);
+    expect(registerProfessionalLink).toHaveBeenCalledWith(recoveredLead, {
+      name: "Recovered Architect",
+      designation: "architect",
+    });
+    expect(onLinkFailure).not.toHaveBeenCalled();
   });
 
   it("does not start professional registration for an ordinary owner lead", async () => {

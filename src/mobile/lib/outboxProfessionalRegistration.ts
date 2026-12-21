@@ -107,9 +107,37 @@ export interface OutboxProfessionalRegistrationDeps<TPayload, TLead extends { id
 }
 
 /**
- * Creates the lead once, then attempts all Group 1 and Group 3 professional
- * associations. A link failure is non-fatal: the lead now exists and must
- * never be re-created by a retry of this follow-up step.
+ * Runs the Group 1 / Group 3 link step for an already-created lead. This is
+ * also used when replay recovers a lead inserted by an earlier interrupted
+ * attempt, so the junction rows can be repaired without another lead insert.
+ */
+export async function registerProfessionalLinksForLead<
+  TPayload extends { designation?: unknown; additional_contacts?: unknown; referred_by?: unknown },
+  TLead extends { id: string },
+>(
+  lead: TLead,
+  payload: TPayload,
+  deps: Pick<OutboxProfessionalRegistrationDeps<TPayload, TLead>, "registerProfessionalLink" | "onLinkFailure">,
+): Promise<void> {
+  const record = payload as Record<string, unknown>;
+  if (
+    getOutboxProfessionalContacts(record).length === 0
+    && !hasStructuredProfessionalReferrer(record.referred_by)
+  ) {
+    return;
+  }
+
+  try {
+    await deps.registerProfessionalLink(lead, payload);
+  } catch (error) {
+    deps.onLinkFailure(error);
+  }
+}
+
+/**
+ * Creates the lead once, then runs the same repairable Group 1 / Group 3 link
+ * step used by replay recovery. Link failures are non-fatal: the lead now
+ * exists and must never be re-created by a retry of this follow-up step.
  */
 export async function createLeadAndRegisterProfessionalLink<
   TPayload extends { designation?: unknown; additional_contacts?: unknown; referred_by?: unknown },
@@ -119,16 +147,6 @@ export async function createLeadAndRegisterProfessionalLink<
   deps: OutboxProfessionalRegistrationDeps<TPayload, TLead>,
 ): Promise<TLead> {
   const lead = await deps.addLead(payload);
-  const record = payload as Record<string, unknown>;
-  if (
-    getOutboxProfessionalContacts(record).length > 0
-    || hasStructuredProfessionalReferrer(record.referred_by)
-  ) {
-    try {
-      await deps.registerProfessionalLink(lead, payload);
-    } catch (error) {
-      deps.onLinkFailure(error);
-    }
-  }
+  await registerProfessionalLinksForLead(lead, payload, deps);
   return lead;
 }
