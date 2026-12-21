@@ -9,6 +9,9 @@ DECLARE
   v_new text;
 BEGIN
   v_definition := pg_get_functiondef('public.enforce_task_lead_link_access()'::regprocedure);
+  IF position('public.is_assigned_to_me(l.created_by)' IN v_definition) > 0 THEN
+    RETURN;
+  END IF;
   v_old := 'OR public.has_lead_task_or_collab_access(NEW.lead_id) THEN RETURN NEW; END IF;';
   v_new := $replacement$OR EXISTS (
       SELECT 1
@@ -46,6 +49,9 @@ BEGIN
   v_definition := pg_get_functiondef(
     'public.log_cross_owner_lead_activity(uuid,text,text,text,jsonb,jsonb,boolean,text,text,timestamp with time zone)'::regprocedure
   );
+  IF position('IN (''clean'', ''amber'')' IN v_definition) > 0 THEN
+    RETURN;
+  END IF;
   v_old := $old$AND lower(btrim(COALESCE(p_metadata->'location_audit'->>'audit_severity',''))) <> 'red';$old$;
   v_new := $new$AND lower(btrim(COALESCE(p_metadata->'location_audit'->>'audit_severity',''))) <> 'red'
       AND (
@@ -88,8 +94,36 @@ USING (
   OR public.has_lead_task_or_collab_access(lead_id)
 );
 
--- The helper is SECURITY DEFINER and reads the junction table as its owner,
--- avoiding recursive evaluation of the lead_professionals SELECT policy.
+-- The SECURITY DEFINER helper reads the junction table as its owner,
+-- avoiding a second evaluation of its SELECT policy while retaining lead-scoped access.
+CREATE OR REPLACE FUNCTION public.can_view_linked_professional(p_professional_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $fn$
+BEGIN
+  IF p_professional_id IS NULL OR (SELECT auth.uid()) IS NULL THEN
+    RETURN false;
+  END IF;
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.lead_professionals lp
+    JOIN public.leads l ON l.id = lp.lead_id
+    WHERE lp.professional_id = p_professional_id
+      AND (
+        public.is_assigned_to_me(l.assigned_to)
+        OR public.is_assigned_to_me(l.created_by)
+        OR public.has_lead_task_or_collab_access(lp.lead_id)
+      )
+  );
+END;
+$fn$;
+
+REVOKE ALL ON FUNCTION public.can_view_linked_professional(uuid) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.can_view_linked_professional(uuid) TO authenticated;
+
 DROP POLICY IF EXISTS "Users can view assigned professionals" ON public.professionals;
 CREATE POLICY "Users can view assigned professionals"
 ON public.professionals
@@ -99,12 +133,7 @@ USING (
   public.is_assigned_to_me(assigned_to)
   OR public.is_assigned_to_me(created_by)
   OR public.is_admin()
-  OR EXISTS (
-    SELECT 1
-    FROM public.lead_professionals lp
-    WHERE lp.professional_id = professionals.id
-      AND public.has_lead_task_or_collab_access(lp.lead_id)
-  )
+  OR public.can_view_linked_professional(id)
 );
 
 -- Full replica identity lets filtered DELETE events carry lead_id so open

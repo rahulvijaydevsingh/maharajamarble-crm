@@ -13,7 +13,7 @@ describe("role permission catalogue", () => {
     expect(availablePermissions.some((permission) => permission.id === "professionals.bulk_actions")).toBe(true);
   });
 
-  it("keeps professionals.bulk_actions in the manager fallback without adding unchecked permissions", () => {
+  it("matches the 17-permission manager default fallback used when no DB row exists", () => {
     expect(defaultCustomRolePermissions.manager).toContain("professionals.bulk_actions");
     expect(defaultCustomRolePermissions.manager).toContain("leads.export");
     expect(defaultCustomRolePermissions.manager).toContain("customers.bulk_actions");

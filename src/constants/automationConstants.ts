@@ -98,7 +98,7 @@ export const FIELD_CHANGE_WHEN_OPTIONS = [
 
 export function getFieldChangeWhenOptions(entityType: string) {
   return entityType === "activity"
-    ? FIELD_CHANGE_WHEN_OPTIONS.filter((option) => option.value === "record_created")
+    ? FIELD_CHANGE_WHEN_OPTIONS.filter((option) => option.value === "record_created" || option.value === "field_matches")
     : FIELD_CHANGE_WHEN_OPTIONS;
 }
 
