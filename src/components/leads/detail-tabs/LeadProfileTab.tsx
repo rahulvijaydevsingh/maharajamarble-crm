@@ -218,11 +218,15 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
         if (unresolvedIds.length > 0) {
           setProfessionalLinksError('One or more linked professional records are no longer available. Retry to refresh.');
         }
-        setHydratedProfessionals((previous) => {
-          const byId = new Map(previous.map((professional) => [professional.id, professional]));
-          rows.forEach((professional) => byId.set(professional.id, professional));
-          return Array.from(byId.values());
-        });
+        // Do not publish a new state array for an empty / inaccessible result:
+        // that would retrigger this effect forever while missingIds stays non-empty.
+        if (rows.length > 0) {
+          setHydratedProfessionals((previous) => {
+            const byId = new Map(previous.map((professional) => [professional.id, professional]));
+            rows.forEach((professional) => byId.set(professional.id, professional));
+            return Array.from(byId.values());
+          });
+        }
       });
 
     return () => {
