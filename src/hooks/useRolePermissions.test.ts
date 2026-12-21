@@ -15,8 +15,9 @@ describe("role permission catalogue", () => {
 
   it("keeps professionals.bulk_actions in the manager fallback without adding unchecked permissions", () => {
     expect(defaultCustomRolePermissions.manager).toContain("professionals.bulk_actions");
-    expect(defaultCustomRolePermissions.manager).not.toContain("leads.export");
-    expect(defaultCustomRolePermissions.manager).not.toContain("customers.bulk_actions");
+    expect(defaultCustomRolePermissions.manager).toContain("leads.export");
+    expect(defaultCustomRolePermissions.manager).toContain("customers.bulk_actions");
+    expect(defaultCustomRolePermissions.manager).toHaveLength(15);
   });
 
   it("includes professionals.bulk_actions for fixed administrator roles", () => {

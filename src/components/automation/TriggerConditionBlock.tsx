@@ -12,7 +12,6 @@ import { EntityType, TriggerType, ConditionLogic, EntityField } from "@/types/au
 import { 
   TRIGGER_TYPES, 
   ENTITY_FIELDS, 
-  FIELD_CHANGE_WHEN_OPTIONS,
   getFieldChangeWhenOptions, 
   TIME_OFFSET_UNITS, 
   TIME_OFFSET_DIRECTIONS, 

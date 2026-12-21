@@ -52,8 +52,8 @@ export const systemRolePermissions: Record<string, Permission[]> = {
 // Default permissions for custom roles (used when no database entry exists)
 export const defaultCustomRolePermissions: Record<string, Permission[]> = {
   manager: [
-    "leads.create", "leads.edit", "leads.bulk_actions", "leads.convert",
-    "customers.create", "customers.edit",
+    "leads.create", "leads.edit", "leads.bulk_actions", "leads.export", "leads.convert",
+    "customers.create", "customers.edit", "customers.bulk_actions",
     "tasks.create", "tasks.edit", "tasks.bulk_actions", "tasks.assign",
     "professionals.create", "professionals.edit", "professionals.bulk_actions",
     "quotations.create", "quotations.edit",
