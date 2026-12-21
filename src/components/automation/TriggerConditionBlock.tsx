@@ -12,7 +12,8 @@ import { EntityType, TriggerType, ConditionLogic, EntityField } from "@/types/au
 import { 
   TRIGGER_TYPES, 
   ENTITY_FIELDS, 
-  FIELD_CHANGE_WHEN_OPTIONS, 
+  FIELD_CHANGE_WHEN_OPTIONS,
+  getFieldChangeWhenOptions, 
   TIME_OFFSET_UNITS, 
   TIME_OFFSET_DIRECTIONS, 
   SAVED_FILTER_CONDITIONS,
@@ -74,6 +75,7 @@ export const TriggerConditionBlock = ({
     return fields;
   }, [entityType, staffMembers]);
   const selectedField = entityFields.find(f => f.name === condition.triggerConfig.field);
+  const availableWhenOptions = useMemo(() => getFieldChangeWhenOptions(entityType), [entityType]);
 
   /**
    * Entity-scoped trigger types. The run-automations engine evaluates
@@ -242,7 +244,7 @@ export const TriggerConditionBlock = ({
                       <SelectValue placeholder="Select when to trigger..." />
                     </SelectTrigger>
                     <SelectContent className="z-[220]">
-                      {FIELD_CHANGE_WHEN_OPTIONS.map(o => (
+                      {availableWhenOptions.map(o => (
                         <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>
                       ))}
                     </SelectContent>

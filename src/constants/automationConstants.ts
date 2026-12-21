@@ -96,6 +96,12 @@ export const FIELD_CHANGE_WHEN_OPTIONS = [
   { value: "record_deleted", label: "Record is deleted" },
 ];
 
+export function getFieldChangeWhenOptions(entityType: string) {
+  return entityType === "activity"
+    ? FIELD_CHANGE_WHEN_OPTIONS.filter((option) => option.value === "record_created")
+    : FIELD_CHANGE_WHEN_OPTIONS;
+}
+
 export const FIELD_OPERATORS = [
   { value: "equals", label: "Equals" },
   { value: "not_equals", label: "Not equals" },

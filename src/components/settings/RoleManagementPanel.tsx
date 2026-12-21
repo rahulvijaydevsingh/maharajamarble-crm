@@ -57,11 +57,11 @@ import { toast } from "sonner";
 
 type AppRole = "super_admin" | "admin" | "manager" | "sales_user" | "sales_viewer" | "field_agent";
 
-type Permission = 
+export type Permission = 
   | "leads.create" | "leads.edit" | "leads.delete" | "leads.bulk_actions" | "leads.export" | "leads.convert" | "leads.manage_shared"
   | "customers.create" | "customers.edit" | "customers.delete" | "customers.bulk_actions" | "customers.manage_attachments"
   | "tasks.create" | "tasks.edit" | "tasks.delete" | "tasks.bulk_actions" | "tasks.assign" | "tasks.status_override"
-  | "professionals.create" | "professionals.edit" | "professionals.delete"
+  | "professionals.create" | "professionals.edit" | "professionals.bulk_actions" | "professionals.delete"
   | "quotations.create" | "quotations.edit" | "quotations.delete"
   | "settings.view" | "settings.edit" | "control_panel.view" | "control_panel.edit" | "roles.manage"
   | "activity_log.add_manual" | "activity_log.edit" | "activity_log.delete";
@@ -74,7 +74,7 @@ interface PermissionInfo {
 }
 
 // All available permissions in the system
-const availablePermissions: PermissionInfo[] = [
+export const availablePermissions: PermissionInfo[] = [
   // Leads
   { id: "leads.create", name: "Create Leads", description: "Create new leads in the system", module: "Leads" },
   { id: "leads.edit", name: "Edit Leads", description: "Modify existing lead information", module: "Leads" },
@@ -99,6 +99,7 @@ const availablePermissions: PermissionInfo[] = [
   // Professionals
   { id: "professionals.create", name: "Create Professionals", description: "Add new professionals", module: "Professionals" },
   { id: "professionals.edit", name: "Edit Professionals", description: "Modify professional details", module: "Professionals" },
+  { id: "professionals.bulk_actions", name: "Bulk Actions", description: "Perform bulk operations on professionals", module: "Professionals" },
   { id: "professionals.delete", name: "Delete Professionals", description: "Remove professionals", module: "Professionals" },
   // Quotations
   { id: "quotations.create", name: "Create Quotations", description: "Create new quotations", module: "Quotations" },
