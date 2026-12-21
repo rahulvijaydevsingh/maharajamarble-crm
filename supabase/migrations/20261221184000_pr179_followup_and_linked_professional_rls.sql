@@ -88,30 +88,6 @@ USING (
   OR public.has_lead_task_or_collab_access(lead_id)
 );
 
-CREATE OR REPLACE FUNCTION public.has_accessible_linked_lead_for_professional(p_professional_id uuid)
-RETURNS boolean
-LANGUAGE plpgsql
-STABLE
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $function$
-BEGIN
-  IF p_professional_id IS NULL OR (SELECT auth.uid()) IS NULL THEN
-    RETURN false;
-  END IF;
-
-  RETURN EXISTS (
-    SELECT 1
-    FROM public.lead_professionals lp
-    WHERE lp.professional_id = p_professional_id
-      AND public.has_lead_task_or_collab_access(lp.lead_id)
-  );
-END;
-$function$;
-
-REVOKE ALL ON FUNCTION public.has_accessible_linked_lead_for_professional(uuid) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.has_accessible_linked_lead_for_professional(uuid) TO authenticated;
-
 -- The helper is SECURITY DEFINER and reads the junction table as its owner,
 -- avoiding recursive evaluation of the lead_professionals SELECT policy.
 DROP POLICY IF EXISTS "Users can view assigned professionals" ON public.professionals;
@@ -123,7 +99,12 @@ USING (
   public.is_assigned_to_me(assigned_to)
   OR public.is_assigned_to_me(created_by)
   OR public.is_admin()
-  OR public.has_accessible_linked_lead_for_professional(id)
+  OR EXISTS (
+    SELECT 1
+    FROM public.lead_professionals lp
+    WHERE lp.professional_id = professionals.id
+      AND public.has_lead_task_or_collab_access(lp.lead_id)
+  )
 );
 
 -- Full replica identity lets filtered DELETE events carry lead_id so open
