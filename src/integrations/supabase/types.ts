@@ -599,6 +599,8 @@ export type Database = {
           created_at: string
           duration_ms: number | null
           error_message: string | null
+          finalizing_lease_expires_at: string | null
+          finalizing_lease_token: string | null
           id: string
           include_files: boolean
           include_modules: string[]
@@ -629,6 +631,8 @@ export type Database = {
           created_at?: string
           duration_ms?: number | null
           error_message?: string | null
+          finalizing_lease_expires_at?: string | null
+          finalizing_lease_token?: string | null
           id?: string
           include_files?: boolean
           include_modules: string[]
@@ -658,6 +662,8 @@ export type Database = {
           created_at?: string
           duration_ms?: number | null
           error_message?: string | null
+          finalizing_lease_expires_at?: string | null
+          finalizing_lease_token?: string | null
           id?: string
           include_files?: boolean
           include_modules?: string[]
@@ -4076,6 +4082,18 @@ export type Database = {
           p_phone: string
         }
         Returns: Json
+      }
+      claim_backup_finalization: {
+        Args: {
+          p_job_id: string
+          p_lease_seconds?: number
+          p_lease_token: string
+        }
+        Returns: {
+          already_completed: boolean
+          claimed: boolean
+          current_status: string
+        }[]
       }
       claim_backup_table: {
         Args: { p_job_id: string; p_table_name: string }
