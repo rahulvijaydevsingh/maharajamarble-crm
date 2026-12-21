@@ -1656,6 +1656,13 @@ export const MobileLeadForm: React.FC<{
 
       if (error) {
         console.warn('[mobile lead] Unable to create the professional.', error);
+        toast({
+          title: error.code === '23505' ? 'Lead saved; professional phone already exists' : 'Lead saved; professional link needs attention',
+          description: error.code === '23505'
+            ? 'A professional with this phone already exists. Link it from the lead profile.'
+            : `The lead was saved, but the professional could not be created: ${error.message}`,
+          variant: 'destructive',
+        });
         return null;
       }
       return data?.id ?? null;
@@ -1724,7 +1731,12 @@ export const MobileLeadForm: React.FC<{
         .upsert(links, { onConflict: 'lead_id,professional_id' });
       if (group1Error) {
         console.warn('[mobile lead] Unable to link professionals.', group1Error);
-        throw group1Error;
+        toast({
+          title: 'Lead saved; professional link needs attention',
+          description: `The lead was saved, but one or more professional associations could not be saved: ${group1Error.message}. Retry from the lead profile.`,
+          variant: 'destructive',
+        });
+        return [];
       }
     }
 
@@ -1755,7 +1767,11 @@ export const MobileLeadForm: React.FC<{
       });
     if (referralError) {
       console.warn('[mobile lead] The referral link was not saved.', referralError);
-      throw referralError;
+      toast({
+        title: 'Lead saved; referral link needs attention',
+        description: `The lead was saved, but the referral association could not be saved: ${referralError.message}. Retry from the lead profile.`,
+        variant: 'destructive',
+      });
     }
   };
 

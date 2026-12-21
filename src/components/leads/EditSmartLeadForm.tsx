@@ -356,11 +356,21 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
             if (createdPhones.has(phone)) continue;
             createdPhones.add(phone);
 
-            const { data: existing } = await supabase
+            const { data: existing, error: professionalLookupError } = await supabase
               .from("professionals")
               .select("id, name")
               .or(`phone.eq.${phone},alternate_phone.eq.${phone}`)
               .limit(1);
+
+            if (professionalLookupError) {
+              toast({
+                title: "Lead will be saved; professional lookup needs attention",
+                description: `Could not look up the professional: ${professionalLookupError.message}. The lead edit will continue.`,
+                variant: "destructive",
+              });
+              failedPhones.add(phone);
+              continue;
+            }
 
             if (existing && existing.length > 0) {
               professionalId = existing[0].id;
@@ -386,7 +396,17 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
                 .select("id")
                 .single();
 
-              if (insertError) throw insertError;
+              if (insertError) {
+                const duplicatePhone = insertError.code === "23505";
+                toast({
+                  title: duplicatePhone ? "Professional phone already exists" : "Professional could not be created",
+                  description: duplicatePhone
+                    ? "The lead edit will continue. Link the existing professional from the lead profile."
+                    : `The lead edit will continue, but the professional link needs attention: ${insertError.message}`,
+                  variant: "destructive",
+                });
+                throw insertError;
+              }
 
               if (insertedProfessional?.id) {
                 professionalId = insertedProfessional.id;
@@ -410,14 +430,16 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
                 { onConflict: "lead_id,professional_id" }
               );
             if (group1LinkError) {
-              throw new Error(`Failed to save Group 1 contact link: ${group1LinkError.message}`);
+              failedPhones.add(phone);
+              toast({
+                title: "Lead edit saved with a professional-link warning",
+                description: `The professional association could not be saved: ${group1LinkError.message}. Retry it from the lead profile.`,
+                variant: "destructive",
+              });
             }
           }
         } catch (err: any) {
           console.error("Failed to link professional contact:", err);
-          if (err instanceof Error && err.message.startsWith("Failed to save Group 1 contact link:")) {
-            throw err;
-          }
           if (phone.length === 10) failedPhones.add(phone);
         }
       }
@@ -439,7 +461,13 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
           .upsert([referralLink], {
             onConflict: "lead_id,professional_id",
           });
-        if (referralLinkError) throw referralLinkError;
+        if (referralLinkError) {
+          toast({
+            title: "Lead edit saved; referral link needs attention",
+            description: `The referral association could not be saved: ${referralLinkError.message}. Retry it from the lead profile.`,
+            variant: "destructive",
+          });
+        }
       }
 
       // 2. Construct updatedData AFTER professional IDs are resolved on contacts
@@ -500,7 +528,13 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
         .from("lead_professionals")
         .select("professional_id")
         .eq("lead_id", lead.id);
-      if (existingLinksError) throw existingLinksError;
+      if (existingLinksError) {
+        toast({
+          title: "Lead edit saved; professional links could not be refreshed",
+          description: `Existing links could not be read, so stale-link cleanup was skipped: ${existingLinksError.message}`,
+          variant: "destructive",
+        });
+      }
 
       const staleProfessionalIds = (existingLinks || [])
         .map((r) => r.professional_id)
@@ -511,7 +545,13 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
           .delete()
           .eq("lead_id", lead.id)
           .in("professional_id", staleProfessionalIds);
-        if (staleCleanupError) throw staleCleanupError;
+        if (staleCleanupError) {
+          toast({
+            title: "Lead edit saved; stale professional links remain",
+            description: `Some removed professional associations could not be cleaned up: ${staleCleanupError.message}`,
+            variant: "destructive",
+          });
+        }
       }
 
       // Link pending task

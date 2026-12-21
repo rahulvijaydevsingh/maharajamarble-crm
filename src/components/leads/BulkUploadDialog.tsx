@@ -1058,7 +1058,16 @@ export function BulkUploadDialog({
                 .select("id")
                 .single();
 
-              if (insertError) console.error("BulkUpload: Failed to insert professional:", insertError);
+              if (insertError) {
+                console.error("BulkUpload: Failed to insert professional:", insertError);
+                toast({
+                  title: insertError.code === "23505" ? "Lead imported; professional phone already exists" : "Lead imported; professional link needs attention",
+                  description: insertError.code === "23505"
+                    ? "The lead was imported, but an existing professional uses this phone. Link the existing professional from the lead profile."
+                    : `The lead was imported, but its professional could not be created: ${insertError.message}`,
+                  variant: "destructive",
+                });
+              }
               if (insertedProfessional) {
                 primaryProfessionalId = insertedProfessional.id;
                 importProfessionalCache.set(newProfessionalKey, insertedProfessional.id);
@@ -1079,7 +1088,14 @@ export function BulkUploadDialog({
                   { onConflict: "lead_id,professional_id" }
                 );
 
-              if (upsertError) console.error("BulkUpload: Failed to upsert lead_professionals relation:", upsertError);
+              if (upsertError) {
+                console.error("BulkUpload: Failed to upsert lead_professionals relation:", upsertError);
+                toast({
+                  title: "Lead imported; professional link needs attention",
+                  description: `The professional exists, but the lead association could not be saved: ${upsertError.message}. Retry from the lead profile.`,
+                  variant: "destructive",
+                });
+              }
             }
           }
 

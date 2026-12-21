@@ -202,16 +202,26 @@ const Leads = () => {
             if (createdPhones.has(phone)) continue;
             createdPhones.add(phone);
 
-            const { data: existing } = await supabase
+            const { data: existing, error: professionalLookupError } = await supabase
               .from("professionals")
               .select("id")
               .or(`phone.eq.${phone},alternate_phone.eq.${phone}`)
               .limit(1);
 
+            if (professionalLookupError) {
+              console.warn("Lead created but professional lookup failed:", professionalLookupError);
+              toast({
+                title: "Lead created; professional link needs attention",
+                description: `Professional lookup failed: ${professionalLookupError.message}. Retry the link from the lead profile.`,
+                variant: "destructive",
+              });
+              continue;
+            }
+
             if (existing && existing.length > 0) {
               professionalId = existing[0].id;
             } else {
-              const { data: insertedProfessional } = await supabase
+              const { data: insertedProfessional, error: professionalInsertError } = await supabase
                 .from("professionals")
                 .insert([
                   {
@@ -233,7 +243,20 @@ const Leads = () => {
                 .select("id")
                 .single();
 
-              if (insertedProfessional) {
+              if (professionalInsertError) {
+                console.warn("Lead created but professional insert failed:", professionalInsertError);
+                const duplicatePhone = professionalInsertError.code === "23505";
+                toast({
+                  title: duplicatePhone ? "Lead created; professional phone already exists" : "Lead created; professional link needs attention",
+                  description: duplicatePhone
+                    ? "A professional with this phone number already exists. The lead was saved; link the existing professional from the lead profile."
+                    : `Professional creation failed: ${professionalInsertError.message}. The lead was saved.`,
+                  variant: "destructive",
+                });
+                continue;
+              }
+
+              if (insertedProfessional?.id) {
                 professionalId = insertedProfessional.id;
               }
             }
@@ -261,7 +284,14 @@ const Leads = () => {
                 },
                 { onConflict: "lead_id,professional_id" }
               );
-            if (group1LinkError) throw group1LinkError;
+            if (group1LinkError) {
+              console.warn("Lead created but its professional link failed:", group1LinkError);
+              toast({
+                title: "Lead created; professional link needs attention",
+                description: `The professional was found, but its lead association failed: ${group1LinkError.message}. Retry from the lead profile.`,
+                variant: "destructive",
+              });
+            }
           }
         }
 

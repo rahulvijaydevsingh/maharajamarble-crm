@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { Lead, useLeads } from '@/hooks/useLeads';
 import { useProfessionals } from '@/hooks/useProfessionals';
+import type { Professional } from '@/hooks/useProfessionals';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { format, formatDistanceToNow } from 'date-fns';
 import { useToast } from '@/hooks/use-toast';
@@ -47,6 +48,7 @@ import {
   resolveLinkedProfessionalsForLead,
 } from '@/lib/professionalLeadAssociations';
 import { formatLeadAssigneeDisplay } from '@/lib/leadAssigneeGuard';
+import { getMissingProfessionalIds, shouldRefreshLeadProfessionalLinks } from '@/lib/leadProfessionalProfileState';
 
 interface LeadProfileTabProps {
   lead: Lead;
@@ -135,35 +137,109 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
   } | null>(null);
   const [professionalLinks, setProfessionalLinks] = useState<ProfessionalLeadLink[]>([]);
   const [professionalLinksLoading, setProfessionalLinksLoading] = useState(true);
+  const [professionalLinksError, setProfessionalLinksError] = useState<string | null>(null);
+  const [hydratedProfessionals, setHydratedProfessionals] = useState<Professional[]>([]);
+
+  const refreshProfessionalLinks = useCallback(async () => {
+    setProfessionalLinksLoading(true);
+    setProfessionalLinksError(null);
+    try {
+      const { data, error } = await supabase
+        .from('lead_professionals')
+        .select('lead_id, professional_id, is_primary_contact, contact_designation')
+        .eq('lead_id', lead.id);
+      if (error) {
+        console.warn('[lead profile] failed to load professional links', error);
+        setProfessionalLinks([]);
+        setProfessionalLinksError(error.message || 'The linked professionals could not be loaded.');
+      } else {
+        setProfessionalLinks((data || []) as ProfessionalLeadLink[]);
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'The linked professionals could not be loaded.';
+      setProfessionalLinks([]);
+      setProfessionalLinksError(message);
+    } finally {
+      setProfessionalLinksLoading(false);
+    }
+  }, [lead.id]);
+
+  // Refetch when the lead is switched or its updated_at changes. A separate
+  // channel subscription handles link-table changes without reconnecting on
+  // every lead update.
+  useEffect(() => {
+    setProfessionalLinks([]);
+    setHydratedProfessionals([]);
+    void refreshProfessionalLinks();
+  }, [refreshProfessionalLinks, lead.updated_at]);
 
   useEffect(() => {
-    let cancelled = false;
-    setProfessionalLinksLoading(true);
+    const channel = supabase
+      .channel(`lead-professionals-${lead.id}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'lead_professionals' },
+        (payload) => {
+          const row = payload.new as { lead_id?: string } | null;
+          const oldRow = payload.old as { lead_id?: string } | null;
+          if (shouldRefreshLeadProfessionalLinks(lead.id, payload.eventType, row, oldRow)) {
+            void refreshProfessionalLinks();
+          }
+        },
+      )
+      .subscribe();
 
-    supabase
-      .from('lead_professionals')
-      .select('lead_id, professional_id, is_primary_contact, contact_designation')
-      .eq('lead_id', lead.id)
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [lead.id, refreshProfessionalLinks]);
+
+  // The shared professionals context can briefly lag behind a successful
+  // junction-table upsert. Fetch only referenced ids that are missing there.
+  useEffect(() => {
+    const availableIds = [...professionals, ...hydratedProfessionals].map((professional) => professional.id);
+    const missingIds = getMissingProfessionalIds(professionalLinks, availableIds);
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+    void supabase
+      .from('professionals')
+      .select('*')
+      .in('id', missingIds)
       .then(({ data, error }) => {
         if (cancelled) return;
         if (error) {
-          console.warn('[lead profile] failed to load professional links', error);
-          setProfessionalLinks([]);
-        } else {
-          setProfessionalLinks((data || []) as ProfessionalLeadLink[]);
+          setProfessionalLinksError(`A linked professional could not be loaded: ${error.message}`);
+          return;
         }
-        setProfessionalLinksLoading(false);
+        const rows = (data || []) as Professional[];
+        const fetchedIds = new Set(rows.map((professional) => professional.id));
+        const unresolvedIds = missingIds.filter((id) => !fetchedIds.has(id));
+        if (unresolvedIds.length > 0) {
+          setProfessionalLinksError('One or more linked professional records are no longer available. Retry to refresh.');
+        }
+        setHydratedProfessionals((previous) => {
+          const byId = new Map(previous.map((professional) => [professional.id, professional]));
+          rows.forEach((professional) => byId.set(professional.id, professional));
+          return Array.from(byId.values());
+        });
       });
 
     return () => {
       cancelled = true;
     };
-  }, [lead.id]);
+  }, [lead.id, professionalLinks, professionals, hydratedProfessionals]);
+
+  const professionalDirectory = useMemo(() => {
+    const byId = new Map<string, Professional>();
+    [...professionals, ...hydratedProfessionals].forEach((professional) => byId.set(professional.id, professional));
+    return Array.from(byId.values());
+  }, [professionals, hydratedProfessionals]);
 
   const linkedProfessionals = resolveLinkedProfessionalsForLead(
     lead,
     professionalLinks,
-    professionals,
+    professionalDirectory,
     (professionalType) => getOptionLabel('professionals', 'professional_type', professionalType),
   );
 
@@ -558,6 +634,13 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                 <div className="text-xs text-muted-foreground uppercase tracking-wider">Linked Professionals</div>
                 {professionalLinksLoading ? (
                   <div className="text-sm text-muted-foreground">Loading professionals…</div>
+                ) : professionalLinksError ? (
+                  <div className="space-y-2 text-sm" role="alert">
+                    <p className="text-destructive">Unable to load linked professionals: {professionalLinksError}</p>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void refreshProfessionalLinks()}>
+                      Retry
+                    </Button>
+                  </div>
                 ) : linkedProfessionals.length === 0 ? (
                   <div className="text-sm text-muted-foreground">No professionals linked</div>
                 ) : (
