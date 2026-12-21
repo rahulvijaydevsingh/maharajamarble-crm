@@ -1,23 +1,88 @@
 import { describe, expect, it, vi } from "vitest";
-import { createLeadAndRegisterProfessionalLink } from "@/mobile/lib/outboxProfessionalRegistration";
+import {
+  createLeadAndRegisterProfessionalLink,
+  getOutboxProfessionalContacts,
+} from "@/mobile/lib/outboxProfessionalRegistration";
+
+describe("offline professional contact extraction", () => {
+  it("includes the primary professional and professional Additional Contacts", () => {
+    expect(getOutboxProfessionalContacts({
+      name: "Primary Builder",
+      phone: "9876543210",
+      designation: "builder",
+      additional_contacts: [
+        { name: "Architect A", phone: "9876543211", designation: "architect", isProfessional: true },
+        { name: "Owner B", phone: "9876543212", designation: "owner", isProfessional: false },
+        { name: "Architect C", phone: "9876543213", designation: "architect" },
+      ],
+    })).toEqual([
+      {
+        professionalId: null,
+        name: "Primary Builder",
+        phone: "9876543210",
+        alternatePhone: null,
+        email: null,
+        firmName: null,
+        designation: "builder",
+        isPrimaryContact: true,
+      },
+      {
+        professionalId: null,
+        name: "Architect A",
+        phone: "9876543211",
+        alternatePhone: null,
+        email: null,
+        firmName: null,
+        designation: "architect",
+        isPrimaryContact: false,
+      },
+      {
+        professionalId: null,
+        name: "Architect C",
+        phone: "9876543213",
+        alternatePhone: null,
+        email: null,
+        firmName: null,
+        designation: "architect",
+        isPrimaryContact: false,
+      },
+    ]);
+  });
+
+  it("keeps the primary-contact flag when the same phone appears in Additional Contacts", () => {
+    const contacts = getOutboxProfessionalContacts({
+      name: "Architect A",
+      phone: "9876543210",
+      designation: "architect",
+      additional_contacts: [
+        { name: "Architect A", phone: "+91 98765 43210", designation: "architect" },
+      ],
+    });
+    expect(contacts).toHaveLength(1);
+    expect(contacts[0].isPrimaryContact).toBe(true);
+  });
+});
 
 describe("offline queued professional lead replay", () => {
-  it("registers the professional association after addLead returns its new id", async () => {
+  it("registers associations after addLead returns its new id", async () => {
     const addLead = vi.fn(async () => ({ id: "lead-1" }));
     const registerProfessionalLink = vi.fn(async () => undefined);
     const onLinkFailure = vi.fn();
+    const payload = {
+      name: "A. Architect",
+      designation: "architect",
+      additional_contacts: [{ name: "A. Designer", phone: "9876543211", designation: "interior_designer" }],
+    };
 
-    const result = await createLeadAndRegisterProfessionalLink(
-      { name: "A. Architect", designation: "architect" },
-      { addLead, registerProfessionalLink, onLinkFailure },
-    );
+    const result = await createLeadAndRegisterProfessionalLink(payload, {
+      addLead,
+      registerProfessionalLink,
+      onLinkFailure,
+    });
 
     expect(result).toEqual({ id: "lead-1" });
     expect(addLead).toHaveBeenCalledTimes(1);
-    expect(registerProfessionalLink).toHaveBeenCalledWith({ id: "lead-1" }, {
-      name: "A. Architect",
-      designation: "architect",
-    });
+    expect(registerProfessionalLink).toHaveBeenCalledWith({ id: "lead-1" }, payload);
     expect(onLinkFailure).not.toHaveBeenCalled();
   });
 
@@ -38,16 +103,30 @@ describe("offline queued professional lead replay", () => {
     expect(onLinkFailure).toHaveBeenCalledWith(linkError);
   });
 
-  it("does not register a professional for a non-professional designation", async () => {
+  it("does not start professional registration for an ordinary owner lead", async () => {
     const addLead = vi.fn(async () => ({ id: "lead-3" }));
     const registerProfessionalLink = vi.fn(async () => undefined);
 
     await createLeadAndRegisterProfessionalLink(
-      { name: "Owner", designation: "owner" },
+      { name: "Owner", designation: "owner", additional_contacts: [] },
       { addLead, registerProfessionalLink, onLinkFailure: vi.fn() },
     );
 
     expect(addLead).toHaveBeenCalledTimes(1);
     expect(registerProfessionalLink).not.toHaveBeenCalled();
+  });
+
+  it("attempts a structured referrer even when the lead and contacts are not professionals", async () => {
+    const addLead = vi.fn(async () => ({ id: "lead-4" }));
+    const registerProfessionalLink = vi.fn(async () => undefined);
+    const payload = { name: "Owner", designation: "owner", referred_by: { id: "professional-1" } };
+
+    await createLeadAndRegisterProfessionalLink(payload, {
+      addLead,
+      registerProfessionalLink,
+      onLinkFailure: vi.fn(),
+    });
+
+    expect(registerProfessionalLink).toHaveBeenCalledTimes(1);
   });
 });

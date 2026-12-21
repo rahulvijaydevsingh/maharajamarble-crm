@@ -18,8 +18,9 @@ import { useToast } from '@/hooks/use-toast';
 import { normalizePhone10 } from '@/lib/phone';
 import { supabase } from '@/integrations/supabase/client';
 import { requireSafeStaffName } from '@/mobile/lib/staffAttribution';
-import { isProfessionalDesignation, mapDesignationToProfessionalType } from '@/lib/professionalResolver';
-import { createLeadAndRegisterProfessionalLink } from '@/mobile/lib/outboxProfessionalRegistration';
+import { mapDesignationToProfessionalType } from '@/lib/professionalResolver';
+import { buildReferralLinkInsert } from '@/lib/professionalLeadAssociations';
+import { createLeadAndRegisterProfessionalLink, getOutboxProfessionalContacts } from '@/mobile/lib/outboxProfessionalRegistration';
 import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment } from '@/lib/leadCollaboration';
 import { runWithRecoveryLock } from '@/mobile/outbox/recoveryLock';
 
@@ -349,93 +350,124 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
               { suppressToast: true },
             ),
             registerProfessionalLink: async (createdLead, newLeadPayload) => {
-              const designation = typeof newLeadPayload.designation === 'string'
-                ? newLeadPayload.designation
-                : '';
-              if (!isProfessionalDesignation(designation)) return;
-
-              const normalizedPhone = normalizePhone10(
-                typeof newLeadPayload.phone === 'string' ? newLeadPayload.phone : '',
+              const candidates = getOutboxProfessionalContacts(
+                newLeadPayload as Record<string, unknown>,
               );
-              if (!normalizedPhone) {
-                throw new Error('A valid 10-digit phone is required to link this professional.');
-              }
+              const errors: string[] = [];
+              const linkedRows = new Map<string, {
+                lead_id: string;
+                professional_id: string;
+                is_primary_contact: boolean;
+                contact_designation: string;
+              }>();
+              const phoneToProfessionalId = new Map<string, string>();
 
-              const lookup = await supabase
-                .from('professionals')
-                .select('id')
-                .eq('status', 'active')
-                .or(`phone.eq.${normalizedPhone},alternate_phone.eq.${normalizedPhone}`)
-                .limit(2);
-              if (lookup.error) throw lookup.error;
-              if ((lookup.data || []).length > 1) {
-                throw new Error('More than one active professional matches this phone. The link needs manual review.');
-              }
-
-              let professionalId = lookup.data?.[0]?.id ?? null;
-              if (!professionalId) {
-                const alternatePhone = typeof newLeadPayload.alternate_phone === 'string'
-                  ? normalizePhone10(newLeadPayload.alternate_phone)
-                  : '';
-                const assignedTo = typeof newLeadPayload.assigned_to === 'string' && newLeadPayload.assigned_to.trim()
-                  ? newLeadPayload.assigned_to.trim()
-                  : creatorValue;
-                const insert = await supabase
+              const findActiveProfessional = async (phone10: string): Promise<string | null> => {
+                if (phoneToProfessionalId.has(phone10)) return phoneToProfessionalId.get(phone10) ?? null;
+                const lookup = await supabase
                   .from('professionals')
-                  .insert({
-                    name: typeof newLeadPayload.name === 'string' && newLeadPayload.name.trim()
-                      ? newLeadPayload.name.trim()
-                      : 'Professional',
-                    phone: normalizedPhone,
-                    alternate_phone: alternatePhone || null,
-                    email: typeof newLeadPayload.email === 'string' ? newLeadPayload.email : null,
-                    firm_name: typeof newLeadPayload.firm_name === 'string' ? newLeadPayload.firm_name : null,
-                    address: typeof newLeadPayload.address === 'string'
-                      ? newLeadPayload.address
-                      : (typeof newLeadPayload.site_location === 'string' ? newLeadPayload.site_location : null),
-                    professional_type: mapDesignationToProfessionalType(designation),
-                    status: 'active',
-                    priority: 3,
-                    assigned_to: assignedTo,
-                    created_by: creatorValue,
-                    site_plus_code: typeof newLeadPayload.site_plus_code === 'string' ? newLeadPayload.site_plus_code : null,
-                    added_via_lead_id: createdLead.id,
-                  })
                   .select('id')
-                  .single();
+                  .eq('status', 'active')
+                  .or(`phone.eq.${phone10},alternate_phone.eq.${phone10}`)
+                  .limit(2);
+                if (lookup.error) throw lookup.error;
+                if ((lookup.data || []).length > 1) {
+                  throw new Error('More than one active professional matches this phone. The link needs manual review.');
+                }
+                const professionalId = lookup.data?.[0]?.id ?? null;
+                if (professionalId) phoneToProfessionalId.set(phone10, professionalId);
+                return professionalId;
+              };
 
-                if (insert.error?.code === '23505') {
-                  const duplicateLookup = await supabase
-                    .from('professionals')
-                    .select('id')
-                    .eq('status', 'active')
-                    .or(`phone.eq.${normalizedPhone},alternate_phone.eq.${normalizedPhone}`)
-                    .limit(2);
-                  if (duplicateLookup.error) throw duplicateLookup.error;
-                  if ((duplicateLookup.data || []).length !== 1) {
-                    throw new Error('A duplicate professional phone was detected, but a unique existing professional could not be resolved.');
+              for (const candidate of candidates) {
+                try {
+                  const phone10 = normalizePhone10(candidate.phone);
+                  let professionalId = candidate.professionalId;
+                  if (!professionalId) {
+                    if (!phone10) continue;
+                    professionalId = await findActiveProfessional(phone10);
                   }
-                  professionalId = duplicateLookup.data[0].id;
-                } else if (insert.error) {
-                  throw insert.error;
-                } else {
-                  professionalId = insert.data?.id ?? null;
+
+                  if (!professionalId) {
+                    if (!phone10) continue;
+                    const alternatePhone = normalizePhone10(candidate.alternatePhone);
+                    const assignedTo = typeof newLeadPayload.assigned_to === 'string' && newLeadPayload.assigned_to.trim()
+                      ? newLeadPayload.assigned_to.trim()
+                      : creatorValue;
+                    const insert = await supabase
+                      .from('professionals')
+                      .insert({
+                        name: candidate.name || 'Professional',
+                        phone: phone10,
+                        alternate_phone: alternatePhone || null,
+                        email: candidate.email,
+                        firm_name: candidate.firmName,
+                        address: typeof newLeadPayload.address === 'string'
+                          ? newLeadPayload.address
+                          : (typeof newLeadPayload.site_location === 'string' ? newLeadPayload.site_location : null),
+                        professional_type: mapDesignationToProfessionalType(candidate.designation),
+                        status: 'active',
+                        priority: 3,
+                        assigned_to: assignedTo,
+                        created_by: creatorValue,
+                        site_plus_code: typeof newLeadPayload.site_plus_code === 'string' ? newLeadPayload.site_plus_code : null,
+                        added_via_lead_id: createdLead.id,
+                      })
+                      .select('id')
+                      .single();
+
+                    if (insert.error?.code === '23505') {
+                      professionalId = await findActiveProfessional(phone10);
+                      if (!professionalId) {
+                        throw new Error('A duplicate professional phone was detected, but a unique active professional could not be resolved.');
+                      }
+                    } else if (insert.error) {
+                      throw insert.error;
+                    } else {
+                      professionalId = insert.data?.id ?? null;
+                      if (professionalId) phoneToProfessionalId.set(phone10, professionalId);
+                    }
+                  }
+
+                  if (!professionalId) {
+                    throw new Error('The professional record was not returned after registration.');
+                  }
+
+                  const previous = linkedRows.get(professionalId);
+                  if (!previous || (candidate.isPrimaryContact && !previous.is_primary_contact)) {
+                    linkedRows.set(professionalId, {
+                      lead_id: createdLead.id,
+                      professional_id: professionalId,
+                      is_primary_contact: candidate.isPrimaryContact,
+                      contact_designation: candidate.designation,
+                    });
+                  }
+                } catch (error) {
+                  errors.push(error instanceof Error ? error.message : String(error));
                 }
               }
 
-              if (!professionalId) {
-                throw new Error('The professional record was not returned after registration.');
+              if (linkedRows.size > 0) {
+                const { error: linkError } = await supabase
+                  .from('lead_professionals')
+                  .upsert(Array.from(linkedRows.values()), { onConflict: 'lead_id,professional_id' });
+                if (linkError) errors.push(`Group 1 link upsert failed: ${linkError.message}`);
               }
 
-              const { error: linkError } = await supabase
-                .from('lead_professionals')
-                .upsert({
-                  lead_id: createdLead.id,
-                  professional_id: professionalId,
-                  is_primary_contact: true,
-                  contact_designation: designation,
-                }, { onConflict: 'lead_id,professional_id' });
-              if (linkError) throw linkError;
+              const referralLink = buildReferralLinkInsert(createdLead.id, newLeadPayload.referred_by);
+              if (referralLink) {
+                const { error: referralError } = await supabase
+                  .from('lead_professionals')
+                  .upsert([referralLink], {
+                    onConflict: 'lead_id,professional_id',
+                    ignoreDuplicates: true,
+                  });
+                if (referralError) errors.push(`Group 3 referral link failed: ${referralError.message}`);
+              }
+
+              if (errors.length > 0) {
+                throw new Error(errors.join('; '));
+              }
             },
             onLinkFailure: (error) => {
               const message = error instanceof Error ? error.message : String(error);
