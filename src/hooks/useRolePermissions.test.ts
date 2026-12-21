@@ -17,7 +17,7 @@ describe("role permission catalogue", () => {
     expect(defaultCustomRolePermissions.manager).toContain("professionals.bulk_actions");
     expect(defaultCustomRolePermissions.manager).toContain("leads.export");
     expect(defaultCustomRolePermissions.manager).toContain("customers.bulk_actions");
-    expect(defaultCustomRolePermissions.manager).toHaveLength(15);
+    expect(defaultCustomRolePermissions.manager).toHaveLength(17);
   });
 
   it("includes professionals.bulk_actions for fixed administrator roles", () => {
