@@ -336,12 +336,18 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
         ? manualPriority 
         : (followUpPriority === "urgent" ? 1 : followUpPriority === "normal" ? 3 : 5);
 
-      // 1. Loop over EVERY professional-designated contact (primary + additional) FIRST
+      // 1. Resolve professional IDs first, but stage every junction row until the lead save succeeds.
       const primaryPhoneNorm = normalizePhone(primaryContact.phone);
       let primaryProfessionalId: string | null = primaryContact.professional_id || null;
       const createdPhones = new Set<string>();
       const linkedProfessionalIds = new Set<string>();
       const failedPhones = new Set<string>();
+      const pendingGroup1Links = new Map<string, {
+        lead_id: string;
+        professional_id: string;
+        is_primary_contact: boolean;
+        contact_designation: string;
+      }>();
 
       for (const c of contacts) {
         if (!isProfessionalDesignation(c.designation) && !c.professional_id) continue;
@@ -364,7 +370,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
 
             if (professionalLookupError) {
               toast({
-                title: "Lead will be saved; professional lookup needs attention",
+                title: "Professional link needs attention — continuing lead save",
                 description: `Could not look up the professional: ${professionalLookupError.message}. The lead edit will continue.`,
                 variant: "destructive",
               });
@@ -375,7 +381,6 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
             if (existing && existing.length > 0) {
               professionalId = existing[0].id;
             } else {
-              // Create new professional
               const { data: insertedProfessional, error: insertError } = await supabase
                 .from("professionals")
                 .insert([{
@@ -399,7 +404,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
               if (insertError) {
                 const duplicatePhone = insertError.code === "23505";
                 toast({
-                  title: duplicatePhone ? "Professional phone already exists" : "Professional could not be created",
+                  title: "Professional link needs attention — continuing lead save",
                   description: duplicatePhone
                     ? "The lead edit will continue. Link the existing professional from the lead profile."
                     : `The lead edit will continue, but the professional link needs attention: ${insertError.message}`,
@@ -418,25 +423,15 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
             c.professional_id = professionalId;
             if (isPrimaryContact) primaryProfessionalId = professionalId;
             linkedProfessionalIds.add(professionalId);
-            const { error: group1LinkError } = await supabase
-              .from("lead_professionals")
-              .upsert(
-                {
-                  lead_id: lead.id,
-                  professional_id: professionalId,
-                  is_primary_contact: isPrimaryContact,
-                  contact_designation: c.designation,
-                },
-                { onConflict: "lead_id,professional_id" }
-              );
-            if (group1LinkError) {
-              failedPhones.add(phone);
-              toast({
-                title: "Lead edit saved with a professional-link warning",
-                description: `The professional association could not be saved: ${group1LinkError.message}. Retry it from the lead profile.`,
-                variant: "destructive",
-              });
-            }
+            const previous = pendingGroup1Links.get(professionalId);
+            pendingGroup1Links.set(professionalId, {
+              lead_id: lead.id,
+              professional_id: professionalId,
+              is_primary_contact: isPrimaryContact || previous?.is_primary_contact === true,
+              contact_designation: isPrimaryContact || !previous
+                ? c.designation
+                : previous.contact_designation,
+            });
           }
         } catch (err: any) {
           console.error("Failed to link professional contact:", err);
@@ -444,31 +439,13 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
         }
       }
 
-      // Group 3 is inserted only after all Group 1 upserts. ignoreDuplicates maps
-      // to ON CONFLICT DO NOTHING, so it never downgrades a Group 1 contact.
+      // Group 3 link details are staged here; no junction write occurs before onSave.
       const referralLink = buildReferralLinkInsert(lead.id, referredBy);
       const referralPhone = normalizePhone(referredBy?.phone);
       const referralWasNotPartOfGroup1 =
         !!referralLink && !linkedProfessionalIds.has(referralLink.professional_id);
       const referralPhoneDidNotFailGroup1 =
         !referralPhone || !failedPhones.has(referralPhone);
-
-      if (referralLink && referralWasNotPartOfGroup1 && referralPhoneDidNotFailGroup1) {
-        // A removed Group 1 contact may already have a junction row. Upsert
-        // without ignoreDuplicates so it is demoted to the Group 3 referrer role.
-        const { error: referralLinkError } = await supabase
-          .from("lead_professionals")
-          .upsert([referralLink], {
-            onConflict: "lead_id,professional_id",
-          });
-        if (referralLinkError) {
-          toast({
-            title: "Lead edit saved; referral link needs attention",
-            description: `The referral association could not be saved: ${referralLinkError.message}. Retry it from the lead profile.`,
-            variant: "destructive",
-          });
-        }
-      }
 
       // 2. Construct updatedData AFTER professional IDs are resolved on contacts
       const updatedData: Partial<Lead> = {
@@ -506,55 +483,85 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
         })),
       };
 
-      // Cleanup stale links
-      let failedProfessionalIds: string[] = [];
-      if (failedPhones.size > 0) {
-        const failedPhonesArray = Array.from(failedPhones);
-        const orConditions = failedPhonesArray.map(p => `phone.eq.${p},alternate_phone.eq.${p}`).join(",");
-        const { data: failedProfs } = await supabase
-          .from("professionals")
-          .select("id")
-          .or(orConditions);
-        if (failedProfs && failedProfs.length > 0) {
-          failedProfessionalIds = failedProfs.map(p => p.id);
-        }
-      }
+      // Persist the lead before any junction-table or task mutation.
+      await onSave(lead.id, updatedData);
 
-      const preservedProfessionalIds = getPreservedProfessionalIds(
-        linkedProfessionalIds,
-        referredBy?.id ?? null,
-      );
-      const { data: existingLinks, error: existingLinksError } = await supabase
-        .from("lead_professionals")
-        .select("professional_id")
-        .eq("lead_id", lead.id);
-      if (existingLinksError) {
-        toast({
-          title: "Lead edit saved; professional links could not be refreshed",
-          description: `Existing links could not be read, so stale-link cleanup was skipped: ${existingLinksError.message}`,
-          variant: "destructive",
-        });
-      }
-
-      const staleProfessionalIds = (existingLinks || [])
-        .map((r) => r.professional_id)
-        .filter((id) => !preservedProfessionalIds.has(id) && !failedProfessionalIds.includes(id));
-      if (staleProfessionalIds.length > 0) {
-        const { error: staleCleanupError } = await supabase
+      let linkMutationFailed = false;
+      if (pendingGroup1Links.size > 0) {
+        const { error: group1LinkError } = await supabase
           .from("lead_professionals")
-          .delete()
-          .eq("lead_id", lead.id)
-          .in("professional_id", staleProfessionalIds);
-        if (staleCleanupError) {
+          .upsert(Array.from(pendingGroup1Links.values()), {
+            onConflict: "lead_id,professional_id",
+          });
+        if (group1LinkError) {
+          linkMutationFailed = true;
           toast({
-            title: "Lead edit saved; stale professional links remain",
-            description: `Some removed professional associations could not be cleaned up: ${staleCleanupError.message}`,
+            title: "Lead saved; professional link needs attention",
+            description: `One or more professional associations could not be saved: ${group1LinkError.message}. Retry from the lead profile.`,
             variant: "destructive",
           });
         }
       }
 
-      // Link pending task
+      if (referralLink && referralWasNotPartOfGroup1 && referralPhoneDidNotFailGroup1) {
+        const { error: referralLinkError } = await supabase
+          .from("lead_professionals")
+          .upsert([referralLink], {
+            onConflict: "lead_id,professional_id",
+          });
+        if (referralLinkError) {
+          linkMutationFailed = true;
+          toast({
+            title: "Lead saved; referral link needs attention",
+            description: `The referral association could not be saved: ${referralLinkError.message}. Retry from the lead profile.`,
+            variant: "destructive",
+          });
+        }
+      }
+
+      if (failedPhones.size > 0 || linkMutationFailed) {
+        toast({
+          title: "Lead saved; existing professional links were preserved",
+          description: "A professional lookup, creation, or link operation failed. Stale-link cleanup was skipped so existing associations remain intact. Retry from the lead profile.",
+          variant: "destructive",
+        });
+      } else {
+        const preservedProfessionalIds = getPreservedProfessionalIds(
+          linkedProfessionalIds,
+          referredBy?.id ?? null,
+        );
+        const { data: existingLinks, error: existingLinksError } = await supabase
+          .from("lead_professionals")
+          .select("professional_id")
+          .eq("lead_id", lead.id);
+        if (existingLinksError) {
+          toast({
+            title: "Lead saved; professional links could not be refreshed",
+            description: `Existing links could not be read, so stale-link cleanup was skipped: ${existingLinksError.message}`,
+            variant: "destructive",
+          });
+        } else {
+          const staleProfessionalIds = (existingLinks || [])
+            .map((row) => row.professional_id)
+            .filter((id) => !preservedProfessionalIds.has(id));
+          if (staleProfessionalIds.length > 0) {
+            const { error: staleCleanupError } = await supabase
+              .from("lead_professionals")
+              .delete()
+              .eq("lead_id", lead.id)
+              .in("professional_id", staleProfessionalIds);
+            if (staleCleanupError) {
+              toast({
+                title: "Lead edit saved; stale professional links remain",
+                description: `Some removed professional associations could not be cleaned up: ${staleCleanupError.message}`,
+                variant: "destructive",
+              });
+            }
+          }
+        }
+      }
+
+      // Link the pending task only after the lead save has completed.
       if (primaryProfessionalId) {
         await supabase
           .from("tasks")
@@ -562,8 +569,6 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
           .eq("lead_id", lead.id)
           .is("related_entity_type", null);
       }
-
-      await onSave(lead.id, updatedData);
 
       toast({
         title: "Lead Updated",

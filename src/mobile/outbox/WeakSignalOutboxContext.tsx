@@ -140,11 +140,17 @@ async function findRecentLeadForReplay(phone: string, createdBy: string): Promis
   const windowStart = new Date(Date.now() - OUTBOX_LEAD_REPLAY_WINDOW_MS).toISOString();
   const { data, error } = await supabase
     .from('leads')
-    .select('id, phone, created_by, created_at')
+    .select('id, phone, created_by, created_at, status, deleted_at')
     .gte('created_at', windowStart)
+    .is('deleted_at', null)
+    .neq('status', 'deleted')
     .limit(100);
   if (error) throw error;
-  const existing = (data ?? []).find((lead) => isDuplicateLeadForReplay(lead, phone, createdBy));
+  const existing = (data ?? []).find((lead) =>
+    lead.deleted_at == null &&
+    String(lead.status ?? '').toLowerCase() !== 'deleted' &&
+    isDuplicateLeadForReplay(lead, phone, createdBy)
+  );
   return existing ? { id: existing.id } : null;
 }
 
@@ -344,12 +350,25 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
           if (!creatorValue) {
             throw new Error(OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE);
           }
-          const replayLeadPayload = {
+          const replayLeadPayload: Record<string, unknown> & {
+            created_by: string;
+            designation?: unknown;
+            additional_contacts?: unknown;
+            referred_by?: unknown;
+          } = {
             ...leadPayload,
             created_by: creatorValue,
           };
           const linkRegistrationDeps = {
-            registerProfessionalLink: async (createdLead: { id: string }, newLeadPayload: typeof replayLeadPayload) => {
+            registerProfessionalLink: async (
+              createdLead: { id: string },
+              newLeadPayload: Record<string, unknown> & {
+                created_by: string;
+                designation?: unknown;
+                additional_contacts?: unknown;
+                referred_by?: unknown;
+              },
+            ) => {
               const candidates = getOutboxProfessionalContacts(
                 newLeadPayload as Record<string, unknown>,
               );
@@ -391,9 +410,10 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
                   if (!professionalId) {
                     if (!phone10) continue;
                     const alternatePhone = normalizePhone10(candidate.alternatePhone);
-                    const assignedTo = typeof newLeadPayload.assigned_to === 'string' && newLeadPayload.assigned_to.trim()
-                      ? newLeadPayload.assigned_to.trim()
-                      : creatorValue;
+                    const rawAssignedTo = typeof newLeadPayload.assigned_to === 'string'
+                      ? newLeadPayload.assigned_to
+                      : null;
+                    const assignedTo = requireSafeStaffName(rawAssignedTo, creatorValue) || creatorValue;
                     const insert = await supabase
                       .from('professionals')
                       .insert({

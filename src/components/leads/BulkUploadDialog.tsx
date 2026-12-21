@@ -948,6 +948,8 @@ export function BulkUploadDialog({
      * duplicates — they are unverified, and they are reported separately.
      */
     let verificationFailedCount = 0;
+    let professionalDuplicateWarnings = 0;
+    let professionalLinkWarnings = 0;
 
     for (let i = 0; i < validLeads.length; i++) {
       const lead = validLeads[i];
@@ -1060,13 +1062,8 @@ export function BulkUploadDialog({
 
               if (insertError) {
                 console.error("BulkUpload: Failed to insert professional:", insertError);
-                toast({
-                  title: insertError.code === "23505" ? "Lead imported; professional phone already exists" : "Lead imported; professional link needs attention",
-                  description: insertError.code === "23505"
-                    ? "The lead was imported, but an existing professional uses this phone. Link the existing professional from the lead profile."
-                    : `The lead was imported, but its professional could not be created: ${insertError.message}`,
-                  variant: "destructive",
-                });
+                if (insertError.code === "23505") professionalDuplicateWarnings++;
+                else professionalLinkWarnings++;
               }
               if (insertedProfessional) {
                 primaryProfessionalId = insertedProfessional.id;
@@ -1090,11 +1087,7 @@ export function BulkUploadDialog({
 
               if (upsertError) {
                 console.error("BulkUpload: Failed to upsert lead_professionals relation:", upsertError);
-                toast({
-                  title: "Lead imported; professional link needs attention",
-                  description: `The professional exists, but the lead association could not be saved: ${upsertError.message}. Retry from the lead profile.`,
-                  variant: "destructive",
-                });
+                professionalLinkWarnings++;
               }
             }
           }
@@ -1142,6 +1135,14 @@ export function BulkUploadDialog({
       }
 
       setImportProgress(Math.round(((i + 1) / validLeads.length) * 100));
+    }
+
+    if (professionalDuplicateWarnings + professionalLinkWarnings > 0) {
+      toast({
+        title: "Professional links need attention",
+        description: `Professional duplicate warnings: ${professionalDuplicateWarnings}. Professional link/creation warnings: ${professionalLinkWarnings}.`,
+        variant: "destructive",
+      });
     }
 
     if (duplicateRowsSkipped > 0) {
