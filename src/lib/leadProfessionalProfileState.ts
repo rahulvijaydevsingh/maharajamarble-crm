@@ -6,9 +6,7 @@ export function shouldRefreshLeadProfessionalLinks(
   newRow?: { lead_id?: string } | null,
   oldRow?: { lead_id?: string } | null,
 ): boolean {
-  // With the default REPLICA IDENTITY, DELETE payloads may omit lead_id.
-  // Refetching on any DELETE avoids leaving stale links in the open profile.
-  if (eventType === "DELETE") return true;
+  if (eventType === "DELETE") return oldRow?.lead_id === leadId;
   return newRow?.lead_id === leadId || oldRow?.lead_id === leadId;
 }
 

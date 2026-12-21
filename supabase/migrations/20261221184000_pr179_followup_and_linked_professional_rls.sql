@@ -126,6 +126,10 @@ USING (
   OR public.has_accessible_linked_lead_for_professional(id)
 );
 
+-- Full replica identity lets filtered DELETE events carry lead_id so open
+-- lead profiles can refresh without forcing every profile to refetch.
+ALTER TABLE public.lead_professionals REPLICA IDENTITY FULL;
+
 -- Idempotently publish the junction table for Realtime subscribers.
 DO $publication$
 BEGIN

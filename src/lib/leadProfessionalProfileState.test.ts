@@ -11,8 +11,10 @@ describe("lead professional profile refresh", () => {
     expect(shouldRefreshLeadProfessionalLinks("lead-1", "INSERT", { lead_id: "lead-2" }, null)).toBe(false);
   });
 
-  it("refreshes on DELETE even when the replica payload has no lead_id", () => {
-    expect(shouldRefreshLeadProfessionalLinks("lead-1", "DELETE", null, {})).toBe(true);
+  it("refreshes only for a matching DELETE when the full old row is published", () => {
+    expect(shouldRefreshLeadProfessionalLinks("lead-1", "DELETE", null, { lead_id: "lead-1" })).toBe(true);
+    expect(shouldRefreshLeadProfessionalLinks("lead-1", "DELETE", null, { lead_id: "lead-2" })).toBe(false);
+    expect(shouldRefreshLeadProfessionalLinks("lead-1", "DELETE", null, {})).toBe(false);
   });
 
   it("returns only unique linked professional ids missing from the shared context", () => {

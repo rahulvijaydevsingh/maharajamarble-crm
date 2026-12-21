@@ -178,7 +178,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
       .channel(`lead-professionals-${lead.id}`)
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'lead_professionals' },
+        { event: '*', schema: 'public', table: 'lead_professionals', filter: `lead_id=eq.${lead.id}` },
         (payload) => {
           const row = payload.new as { lead_id?: string } | null;
           const oldRow = payload.old as { lead_id?: string } | null;
