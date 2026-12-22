@@ -179,7 +179,7 @@ function calculateNextDueDate(
   daysOfWeek?: string[] | null
 ): string {
   const baseDate = new Date(baseDateStr);
-  
+
   switch (frequency) {
     case "daily":
       return addDays(baseDate, interval).toISOString().split("T")[0];
@@ -195,7 +195,7 @@ function calculateNextDueDate(
 }
 
 /**
- * Customer-side equivalent of syncLeadFollowUpDates. Customers track tasks via
+ * Customer-side equivalent of task-derived follow-up sync. Customers track tasks via
  * related_entity_type='customer' AND related_entity_id=<customer_id>.
  * The DB trigger is the source of truth; this gives immediate optimistic UI.
  */
@@ -297,17 +297,7 @@ function useTasksStore() {
   const { toast } = useToast();
   const { logActivity } = useLogActivity();
   const { user, profile, loading: authLoading } = useAuth();
-  const { refetch: refetchLeads } = useLeads();
-
-  /** Lead follow-up fields are database-owned; refresh the shared store only. */
-  const syncLeadFollowUpDates = async (leadId: string) => {
-    if (!leadId) return;
-    try {
-      await refetchLeads();
-    } catch (error) {
-      console.error(`[syncLeadFollowUpDates] Failed to refresh lead ${leadId}:`, error);
-    }
-  };
+  const { refreshLeadsByIds } = useLeads();
 
   const getActivityContext = (task: Partial<TaskInsert> & { lead_id?: string | null; related_entity_type?: string | null; related_entity_id?: string | null }) => {
     const leadId = task.lead_id || null;
@@ -337,13 +327,13 @@ function useTasksStore() {
       });
 
       if (error) throw error;
-      
+
       // Add calculated status to each task
       const tasksWithCalculatedStatus = (data || []).map(task => ({
         ...task,
         calculatedStatus: calculateTaskStatus(task),
       }));
-      
+
       setTasks(tasksWithCalculatedStatus);
     } catch (error: any) {
       toast({
@@ -592,9 +582,9 @@ function useTasksStore() {
       }
 
       // Sync follow-up dates for linked lead
-      if (data.lead_id) void syncLeadFollowUpDates(data.lead_id);
+      if (data.lead_id) void refreshLeadsByIds([data.lead_id]);
       if (data.related_entity_type === 'lead' && data.related_entity_id && data.related_entity_id !== data.lead_id) {
-        void syncLeadFollowUpDates(data.related_entity_id);
+        void refreshLeadsByIds([data.related_entity_id]);
       }
       // Sync follow-up dates for linked customer
       if (data.related_entity_type === 'customer' && data.related_entity_id) {
@@ -671,9 +661,15 @@ function useTasksStore() {
         updates = { ...updates, assigned_to: safeAssignee };
       }
 
-      // If marking as completed, set completed_at
+      // Keep completion metadata consistent across Desktop and Mobile reopen paths.
       if (updates.status === "Completed") {
         updates = { ...updates, completed_at: new Date().toISOString() };
+      } else if (
+        updates.status &&
+        ["Pending", "In Progress", "Overdue"].includes(updates.status) &&
+        updates.completed_at === undefined
+      ) {
+        updates = { ...updates, completed_at: null };
       }
 
       const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null);
@@ -766,9 +762,9 @@ function useTasksStore() {
       }
 
       // Sync follow-up dates for linked lead
-      if (data.lead_id) void syncLeadFollowUpDates(data.lead_id);
+      if (data.lead_id) void refreshLeadsByIds([data.lead_id]);
       if (data.related_entity_type === 'lead' && data.related_entity_id && data.related_entity_id !== data.lead_id) {
-        void syncLeadFollowUpDates(data.related_entity_id);
+        void refreshLeadsByIds([data.related_entity_id]);
       }
       // Sync follow-up dates for linked customer
       if (data.related_entity_type === 'customer' && data.related_entity_id) {
@@ -1044,11 +1040,14 @@ function useTasksStore() {
       for (const { task } of changedEntries) {
         if (failedIdSet.has(task.id)) continue;
         if (task.lead_id) affectedLeadIds.add(task.lead_id);
+        if (isEntityTypeMatch(task.related_entity_type, "lead") && task.related_entity_id) {
+          affectedLeadIds.add(task.related_entity_id);
+        }
         if (isEntityTypeMatch(task.related_entity_type, "customer") && task.related_entity_id) {
           affectedCustomerIds.add(task.related_entity_id);
         }
       }
-      for (const leadId of affectedLeadIds) void syncLeadFollowUpDates(leadId);
+      void refreshLeadsByIds(Array.from(affectedLeadIds));
       for (const customerId of affectedCustomerIds) void syncCustomerFollowUpDates(customerId);
 
       // Realtime events from this batch are suppressed until this single
@@ -1281,9 +1280,9 @@ function useTasksStore() {
         console.warn("[useTasks] Staff snooze audit mirror failed.", staffLogError);
       }
 
-      if (task.lead_id) void syncLeadFollowUpDates(task.lead_id);
+      if (task.lead_id) void refreshLeadsByIds([task.lead_id]);
       if (task.related_entity_type === "lead" && task.related_entity_id && task.related_entity_id !== task.lead_id) {
-        void syncLeadFollowUpDates(task.related_entity_id);
+        void refreshLeadsByIds([task.related_entity_id]);
       }
       if (task.related_entity_type === "customer" && task.related_entity_id) {
         void syncCustomerFollowUpDates(task.related_entity_id);
@@ -1362,9 +1361,9 @@ function useTasksStore() {
       }
 
       // Sync follow-up dates for linked lead
-      if (taskToDelete?.lead_id) void syncLeadFollowUpDates(taskToDelete.lead_id);
+      if (taskToDelete?.lead_id) void refreshLeadsByIds([taskToDelete.lead_id]);
       if (taskToDelete?.related_entity_type === 'lead' && taskToDelete?.related_entity_id && taskToDelete?.related_entity_id !== taskToDelete?.lead_id) {
-        void syncLeadFollowUpDates(taskToDelete.related_entity_id);
+        void refreshLeadsByIds([taskToDelete.related_entity_id]);
       }
       // Sync follow-up dates for linked customer
       if (taskToDelete?.related_entity_type === 'customer' && taskToDelete?.related_entity_id) {

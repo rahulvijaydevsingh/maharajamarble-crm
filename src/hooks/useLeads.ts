@@ -98,6 +98,7 @@ interface LeadsStore {
   updateLead: (id: string, updates: Partial<LeadInsert>, options?: LeadMutationOptions) => Promise<Lead>;
   deleteLead: (id: string) => Promise<void>;
   refetch: () => Promise<void>;
+  refreshLeadsByIds: (leadIds: string[]) => Promise<void>;
 }
 
 const LeadsContext = createContext<LeadsStore | undefined>(undefined);
@@ -128,6 +129,36 @@ function useLeadsStore(): LeadsStore {
       });
     } finally {
       setLoading(false);
+    }
+  };
+
+  const refreshLeadsByIds = async (leadIds: string[]): Promise<void> => {
+    const uniqueIds = Array.from(
+      new Set(
+        leadIds
+          .filter((id) => typeof id === "string")
+          .map((id) => id.trim())
+          .filter(Boolean),
+      ),
+    );
+    if (uniqueIds.length === 0) return;
+
+    try {
+      const { data, error } = await supabase
+        .from("leads")
+        .select("*")
+        .in("id", uniqueIds)
+        .is("deleted_at", null)
+        .neq("status", "deleted");
+
+      if (error) throw error;
+      if (data?.length) {
+        setLeads((prev) =>
+          data.reduce((current, lead) => upsertLeadById(current, lead), prev),
+        );
+      }
+    } catch (error) {
+      console.error("[refreshLeadsByIds] Failed to refresh leads:", error);
     }
   };
 
@@ -234,8 +265,8 @@ function useLeadsStore(): LeadsStore {
             }
             return String(val1 ?? '') !== String(val2 ?? '');
           });
-          const actionType = updates.status && prevLead?.status !== updates.status 
-            ? "update_lead_status" 
+          const actionType = updates.status && prevLead?.status !== updates.status
+            ? "update_lead_status"
             : updates.assigned_to && prevLead?.assigned_to !== updates.assigned_to
             ? "lead_assigned"
             : "update_lead";
@@ -333,6 +364,7 @@ function useLeadsStore(): LeadsStore {
     updateLead,
     deleteLead,
     refetch: fetchLeads,
+    refreshLeadsByIds,
   };
 }
 

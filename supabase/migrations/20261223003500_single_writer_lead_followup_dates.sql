@@ -5,19 +5,25 @@ ALTER TABLE public.leads
 
 DO $constraint$
 BEGIN
-  IF NOT EXISTS (
+  IF EXISTS (
     SELECT 1
     FROM pg_constraint
     WHERE conname = 'leads_last_follow_up_type_check'
       AND conrelid = 'public.leads'::regclass
   ) THEN
     ALTER TABLE public.leads
-      ADD CONSTRAINT leads_last_follow_up_type_check
-      CHECK (
-        last_follow_up_type IS NULL
-        OR last_follow_up_type IN ('activity', 'outcome', 'completed', 'rescheduled', 'snoozed')
-      );
+      DROP CONSTRAINT leads_last_follow_up_type_check;
   END IF;
+
+  ALTER TABLE public.leads
+    ADD CONSTRAINT leads_last_follow_up_type_check
+    CHECK (
+      last_follow_up_type IS NULL
+      OR (
+        last_follow_up IS NOT NULL
+        AND last_follow_up_type IN ('activity', 'outcome', 'completed', 'rescheduled', 'snoozed')
+      )
+    );
 END;
 $constraint$;
 
@@ -38,10 +44,16 @@ LANGUAGE plpgsql
 SET search_path = ''
 AS $function$
 BEGIN
-  IF current_setting('app.recalculating_lead_follow_up', true) IS DISTINCT FROM 'on'
-     AND current_user IN ('authenticated', 'anon') THEN
-    NEW.last_follow_up := OLD.last_follow_up;
-    NEW.last_follow_up_type := OLD.last_follow_up_type;
+  IF current_user IN ('authenticated', 'anon') THEN
+    IF TG_OP = 'INSERT' THEN
+      IF NEW.last_follow_up IS NULL THEN
+        NEW.last_follow_up_type := NULL;
+      END IF;
+    ELSIF TG_OP = 'UPDATE'
+       AND current_setting('app.recalculating_lead_follow_up', true) IS DISTINCT FROM 'on' THEN
+      NEW.last_follow_up := OLD.last_follow_up;
+      NEW.last_follow_up_type := OLD.last_follow_up_type;
+    END IF;
   END IF;
   RETURN NEW;
 END;
@@ -49,7 +61,7 @@ $function$;
 
 DROP TRIGGER IF EXISTS trg_guard_lead_follow_up_direct_writes ON public.leads;
 CREATE TRIGGER trg_guard_lead_follow_up_direct_writes
-BEFORE UPDATE ON public.leads
+BEFORE INSERT OR UPDATE ON public.leads
 FOR EACH ROW
 EXECUTE FUNCTION public.guard_lead_follow_up_direct_writes();
 
@@ -104,10 +116,22 @@ BEGIN
       3 AS priority
     FROM public.activity_log AS al
     WHERE al.lead_id = lead_uuid
-      AND al.is_manual IS TRUE
-      AND lower(al.activity_type) IN (
-        'phone_call', 'meeting', 'site_visit', 'showroom_visit',
-        'email_sent', 'whatsapp', 'message'
+      AND (
+        (
+          al.is_manual IS TRUE
+          AND lower(al.activity_type) IN (
+            'phone_call', 'meeting', 'site_visit', 'showroom_visit',
+            'email_sent', 'whatsapp', 'message',
+            'call', 'whatsapp_sent', 'follow_up_completed'
+          )
+        )
+        OR (
+          lower(al.activity_type) IN ('phone_call', 'call')
+          AND (
+            (al.metadata ? 'outcome' AND NULLIF(btrim(COALESCE(al.metadata->>'outcome', '')), '') IS NOT NULL)
+            OR (al.metadata ? 'client_mutation_id' AND NULLIF(btrim(COALESCE(al.metadata->>'client_mutation_id', '')), '') IS NOT NULL)
+          )
+        )
       )
 
     UNION ALL
@@ -225,13 +249,26 @@ BEGIN
   END IF;
 
   UPDATE public.leads AS l
-     SET last_follow_up = v_latest_ts,
-         last_follow_up_type = v_latest_type,
+     SET last_follow_up = CASE
+           WHEN v_latest_ts IS NULL AND l.last_follow_up_type IS NULL THEN l.last_follow_up
+           ELSE v_latest_ts
+         END,
+         last_follow_up_type = CASE
+           WHEN v_latest_ts IS NULL AND l.last_follow_up_type IS NULL THEN NULL
+           ELSE v_latest_type
+         END,
          next_follow_up = CASE WHEN p_sync_next IS TRUE THEN v_next_ts ELSE l.next_follow_up END
    WHERE l.id = lead_uuid
      AND (
-       l.last_follow_up IS DISTINCT FROM v_latest_ts
-       OR l.last_follow_up_type IS DISTINCT FROM v_latest_type
+       (CASE
+          WHEN v_latest_ts IS NULL AND l.last_follow_up_type IS NULL THEN l.last_follow_up
+          ELSE v_latest_ts
+        END) IS DISTINCT FROM l.last_follow_up
+       OR
+       (CASE
+          WHEN v_latest_ts IS NULL AND l.last_follow_up_type IS NULL THEN NULL
+          ELSE v_latest_type
+        END) IS DISTINCT FROM l.last_follow_up_type
        OR (p_sync_next IS TRUE AND l.next_follow_up IS DISTINCT FROM v_next_ts)
      );
 
@@ -274,12 +311,24 @@ BEGIN
     IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.lead_id IS NOT NULL THEN
       v_lead_ids := array_append(v_lead_ids, OLD.lead_id);
     END IF;
-    IF TG_OP IN ('INSERT', 'UPDATE') AND NEW.lead_id IS NOT NULL
-       AND NOT (NEW.lead_id = ANY(v_lead_ids)) THEN
+    IF TG_OP IN ('INSERT', 'UPDATE') AND NEW.lead_id IS NOT NULL THEN
       v_lead_ids := array_append(v_lead_ids, NEW.lead_id);
     END IF;
+    IF TG_OP IN ('UPDATE', 'DELETE')
+       AND lower(COALESCE(OLD.related_entity_type, '')) IN ('lead', 'leads')
+       AND OLD.related_entity_id IS NOT NULL THEN
+      v_lead_ids := array_append(v_lead_ids, OLD.related_entity_id);
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE')
+       AND lower(COALESCE(NEW.related_entity_type, '')) IN ('lead', 'leads')
+       AND NEW.related_entity_id IS NOT NULL THEN
+      v_lead_ids := array_append(v_lead_ids, NEW.related_entity_id);
+    END IF;
 
-    FOREACH v_lead_id IN ARRAY v_lead_ids
+    FOR v_lead_id IN
+      SELECT DISTINCT candidate.lead_id
+      FROM unnest(v_lead_ids) AS candidate(lead_id)
+      WHERE candidate.lead_id IS NOT NULL
     LOOP
       PERFORM public.recalculate_lead_follow_up(v_lead_id, false);
     END LOOP;

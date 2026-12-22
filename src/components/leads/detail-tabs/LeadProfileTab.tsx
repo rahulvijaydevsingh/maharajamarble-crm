@@ -12,16 +12,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { 
-  Edit, 
-  Loader2, 
-  Phone, 
-  Mail, 
-  MapPin, 
-  Building2, 
-  User, 
-  Calendar, 
-  Target, 
+import {
+  Edit,
+  Loader2,
+  Phone,
+  Mail,
+  MapPin,
+  Building2,
+  User,
+  Calendar,
+  Target,
   Package,
   Clock,
   Star,
@@ -48,7 +48,11 @@ import {
   resolveLinkedProfessionalsForLead,
 } from '@/lib/professionalLeadAssociations';
 import { formatLeadAssigneeDisplay } from '@/lib/leadAssigneeGuard';
-import { formatLeadFollowUpDateIst, isSnoozedFollowUp } from '@/lib/leadFollowUpDisplay';
+import {
+  formatLeadFollowUpDateIst,
+  isLeadFollowUpOverdueIst,
+  isSnoozedFollowUp,
+} from '@/lib/leadFollowUpDisplay';
 import { getMissingProfessionalIds, shouldRefreshLeadProfessionalLinks } from '@/lib/leadProfessionalProfileState';
 
 type LeadProfessionalLinkRow = ProfessionalLeadLink & { id?: string };
@@ -368,10 +372,10 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
       setLatestActivity(null);
     }
   };
-  
+
   const statusConfig = LEAD_STATUSES[lead.status] || { label: lead.status, className: 'bg-gray-100 text-gray-700' };
   const priorityConfig = PRIORITY_LEVELS[lead.priority] || { label: 'Medium', color: 'text-yellow-700', bgColor: 'bg-yellow-50' };
-  
+
   const handleStatusChange = async (newStatus: string) => {
     if (!canManageLeadFields) return;
     if (newStatus === 'lost' || newStatus === 'pending_lost') {
@@ -457,8 +461,8 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
         <Card className="border-0 shadow-sm bg-muted/30">
           <CardContent className="p-4">
             <div className="text-xs text-muted-foreground uppercase tracking-wider mb-2">Status</div>
-            <Select 
-              value={lead.status} 
+            <Select
+              value={lead.status}
               onValueChange={handleStatusChange}
               disabled={updatingStatus || !canManageLeadFields}
             >
@@ -766,7 +770,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
 
             {/* Follow-up Dates */}
             <Separator />
-            
+
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <div className="text-xs text-muted-foreground flex items-center gap-1 mb-1">
@@ -775,7 +779,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                 </div>
                 <div className="font-medium text-sm flex flex-wrap items-center gap-2">
                   <span>{formatLeadFollowUpDateIst(lead.last_follow_up)}</span>
-                  {isSnoozedFollowUp(lead.last_follow_up_type) && (
+                  {Boolean(lead.last_follow_up) && isSnoozedFollowUp(lead.last_follow_up_type) && (
                     <Badge variant="secondary" className="text-xs font-medium">Snoozed</Badge>
                   )}
                 </div>
@@ -787,13 +791,10 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                 </div>
                 {(() => {
                   if (!lead.next_follow_up) return <div className="font-medium text-sm">-</div>;
-                  const due = new Date(lead.next_follow_up);
-                  const today = new Date();
-                  today.setHours(0, 0, 0, 0);
-                  const isOverdue = due < today;
+                  const isOverdue = isLeadFollowUpOverdueIst(lead.next_follow_up);
                   return (
                     <div className={`font-medium text-sm ${isOverdue ? 'text-red-600 font-semibold' : ''}`}>
-                      {formatDate(lead.next_follow_up)}
+                      {formatLeadFollowUpDateIst(lead.next_follow_up)}
                       {isOverdue && <span className="ml-1 text-xs">(Overdue)</span>}
                     </div>
                   );
@@ -929,9 +930,9 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
           })()}
 
           {onViewActivityLog && (
-            <Button 
-              variant="link" 
-              className="px-0 text-sm mt-4" 
+            <Button
+              variant="link"
+              className="px-0 text-sm mt-4"
               onClick={onViewActivityLog}
             >
               View Full Activity Log →
