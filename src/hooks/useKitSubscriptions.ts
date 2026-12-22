@@ -2,6 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/contexts/AuthContext';
+import { resolveSafeStaffName } from '@/lib/staffAttribution';
 import { addDays, format, getDay } from 'date-fns';
 import type {
   KitSubscription,
@@ -32,7 +33,7 @@ function adjustForWeekend(date: Date, skipWeekends: boolean): Date {
 
 export function useKitSubscriptions(entityType?: KitEntityType, entityId?: string) {
   const { toast } = useToast();
-  const { user, profile } = useAuth();
+  const { profile } = useAuth();
   const queryClient = useQueryClient();
 
   // Fetch subscription for a specific entity
@@ -104,6 +105,12 @@ export function useKitSubscriptions(entityType?: KitEntityType, entityId?: strin
         throw new Error('Touch sequence cannot be empty');
       }
 
+      // Resolve canonical human attribution before creating the subscription.
+      const createdBy = resolveSafeStaffName(null, profile?.full_name ?? null);
+      if (!createdBy) {
+        throw new Error('A valid staff profile full name is required to activate KIT.');
+      }
+
       // Create subscription
       const { data: subscription, error: subError } = await supabase
         .from('kit_subscriptions')
@@ -115,7 +122,7 @@ export function useKitSubscriptions(entityType?: KitEntityType, entityId?: strin
           assigned_to: assignedTo,
           max_cycles: maxCycles || null,
           skip_weekends: skipWeekends,
-          created_by: profile?.full_name || user?.email || 'system',
+          created_by: createdBy,
           custom_touch_sequence: customSequence && !presetId ? customSequence as any : null,
         })
         .select()

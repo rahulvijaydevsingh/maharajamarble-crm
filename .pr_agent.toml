@@ -77,7 +77,7 @@ Tier 1 — Permanent invariants:
 Tier 2 — Change-controlled assets (explicit PR approval required):
 - src/integrations/supabase/types.ts is regenerated only in schema-parity PRs from schema-parity Preview/Production; never pull unmerged experimental columns. Lovable (lovable-dev[bot]) remains active and may push post-merge types.ts sync commits, so branch from latest main.
 - package.json, package-lock.json, bun.lock, index.html, tsconfig.app.json, vite.config.ts, and src/main.tsx are tooling/infra-only protected assets. Preserve bun.lock and index.html's <script src="/gptengineer.js"> while Lovable is active.
-- supabase/config.toml: webhook-lead-capture must stay deployed with verify_jwt = false (authenticated via WEBHOOK_LEAD_SECRET; currently set at deploy time and pending explicit [functions.webhook-lead-capture] declaration in supabase/config.toml — never set it to true).
+- supabase/config.toml: webhook-lead-capture must stay deployed with verify_jwt = false (authenticated via WEBHOOK_LEAD_SECRET; the explicit [functions.webhook-lead-capture] declaration is now present in supabase/config.toml — never set it to true).
 
 Tier 3 — Temporary gates:
 - GATE-PRE-M0 forbids selecting whatsapp_opt_out and calling public.normalize_phone_10() until WhatsApp WA-AKG M0 is deployed to Production. Retire only with a dated changelog entry after that cutover.

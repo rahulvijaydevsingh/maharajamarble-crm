@@ -24,13 +24,12 @@ Deno.serve(async (req) => {
     }
 
     const body = await readJson<{
-      user_id: string;
-      user_email: string;
-      user_agent: string;
+      user_agent?: string;
     }>(req);
 
-    const userId = body.user_id || user.id;
-    const userEmail = body.user_email || user.email;
+    // Never accept an identity override from the caller-controlled request body.
+    const userId = user.id;
+    const userEmail = user.email ?? "";
 
     // Use service role to bypass RLS
     const adminClient = createClient(supabaseUrl, serviceRoleKey, {

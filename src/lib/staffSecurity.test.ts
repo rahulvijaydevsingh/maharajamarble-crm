@@ -1,0 +1,43 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  isStaffRole,
+  resolveCanonicalStaffName,
+} from "../../supabase/functions/_shared/staffSecurity";
+
+describe("Edge-function staff authorization", () => {
+  it("accepts only the defined authenticated staff roles", () => {
+    for (const role of [
+      "super_admin",
+      "admin",
+      "manager",
+      "sales_user",
+      "sales_viewer",
+      "field_agent",
+    ]) {
+      expect(isStaffRole(role)).toBe(true);
+    }
+    expect(isStaffRole("customer")).toBe(false);
+    expect(isStaffRole("unknown")).toBe(false);
+    expect(isStaffRole(null)).toBe(false);
+    expect(isStaffRole(undefined)).toBe(false);
+  });
+});
+
+describe("canonical Edge-function staff attribution", () => {
+  it("trims and accepts a real profiles.full_name", () => {
+    expect(resolveCanonicalStaffName("  Nipun Tantia  ")).toBe("Nipun Tantia");
+  });
+
+  it("fails closed for missing, blank, or unsafe profile names", () => {
+    expect(resolveCanonicalStaffName(null)).toBeNull();
+    expect(resolveCanonicalStaffName(undefined)).toBeNull();
+    expect(resolveCanonicalStaffName("  ")).toBeNull();
+    expect(resolveCanonicalStaffName("staff@example.com")).toBeNull();
+    expect(resolveCanonicalStaffName("3f2504e0-4f89-11d3-9a0c-0305e82c3301")).toBeNull();
+    expect(resolveCanonicalStaffName("System")).toBeNull();
+    expect(resolveCanonicalStaffName("Staff")).toBeNull();
+    expect(resolveCanonicalStaffName("__unassigned__")).toBeNull();
+    expect(resolveCanonicalStaffName("automation")).toBeNull();
+  });
+});

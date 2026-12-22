@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { corsHeaders, jsonResponse, readJson } from "../_shared/http.ts";
 import { createAdminClient, requireAdmin } from "../_shared/authz.ts";
+import { resolveCanonicalStaffName } from "../_shared/staffSecurity.ts";
 
 async function deletePrefixStorageFiles(admin: any, prefix: string): Promise<string[]> {
   const deletedFiles: string[] = [];
@@ -84,13 +85,20 @@ serve(async (req) => {
     }
 
     // Resolve admin identity
-    const { data: profile } = await admin
+    const { data: profile, error: profileError } = await admin
       .from("profiles")
       .select("full_name")
       .eq("id", adminAuth.userId)
       .maybeSingle();
 
-    const deletedBy = profile?.full_name || adminAuth.userEmail || adminAuth.userId;
+    if (profileError) {
+      console.error("Backup deletion attribution lookup failed:", profileError);
+      return jsonResponse({ error: "Could not resolve canonical staff attribution" }, { status: 500 });
+    }
+    const deletedBy = resolveCanonicalStaffName(profile?.full_name);
+    if (!deletedBy) {
+      return jsonResponse({ error: "A valid profiles.full_name is required to delete a backup" }, { status: 403 });
+    }
 
     // Delete storage files
     const prefix = job.storage_prefix || `backups/${job.id}/`;

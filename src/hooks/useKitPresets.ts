@@ -2,12 +2,13 @@
  import { supabase } from '@/integrations/supabase/client';
  import { useToast } from '@/hooks/use-toast';
  import { useAuth } from '@/contexts/AuthContext';
+ import { resolveSafeStaffName } from '@/lib/staffAttribution';
 import type { Database, Json } from '@/integrations/supabase/types';
  import type { KitPreset, KitTouchSequenceItem, KitCycleBehavior } from '@/constants/kitConstants';
  
  export function useKitPresets() {
    const { toast } = useToast();
-   const { user, profile } = useAuth();
+   const { profile } = useAuth();
    const queryClient = useQueryClient();
  
    const presetsQuery = useQuery({
@@ -35,6 +36,11 @@ import type { Database, Json } from '@/integrations/supabase/types';
        touch_sequence: KitTouchSequenceItem[];
        default_cycle_behavior: KitCycleBehavior;
      }) => {
+       const createdBy = resolveSafeStaffName(null, profile?.full_name ?? null);
+       if (!createdBy) {
+         throw new Error('A valid staff profile full name is required to create a KIT preset.');
+       }
+
        const { data, error } = await supabase
          .from('kit_presets')
          .insert([{
@@ -42,7 +48,7 @@ import type { Database, Json } from '@/integrations/supabase/types';
            description: preset.description || null,
            touch_sequence: preset.touch_sequence as unknown as Json,
            default_cycle_behavior: preset.default_cycle_behavior,
-           created_by: profile?.full_name || user?.email || 'system',
+           created_by: createdBy,
          }])
          .select()
          .single();

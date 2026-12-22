@@ -1,5 +1,8 @@
 project_id = "jmohlloabmddaiyjvahp"
 
+[functions.webhook-lead-capture]
+verify_jwt = false
+
 [functions.customer-attachments]
 verify_jwt = true
 
@@ -16,9 +19,6 @@ verify_jwt = true
 verify_jwt = true
 
 
-
-
-
 [functions.whatsapp-enqueue]
 verify_jwt = true
 
@@ -28,11 +28,6 @@ verify_jwt = true
 [functions.whatsapp-worker]
 verify_jwt = false
 
-[functions.whatsapp-inbound]
-verify_jwt = false
-
-[functions.whatsapp-watchdog]
-verify_jwt = false
 
 [functions.run-automations]
 verify_jwt = false
