@@ -46,7 +46,7 @@ interface KitActivationDialogProps {
     createTask?: boolean,
     taskTitle?: string,
     createReminder?: boolean
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   isLoading?: boolean;
 }
 
@@ -63,7 +63,7 @@ export function KitActivationDialog({
   const { presets, loading: presetsLoading } = useKitPresets();
   const { staffMembers } = useActiveStaff();
   const staffGroups = buildStaffGroups(staffMembers);
-  
+
   const [mode, setMode] = useState<'preset' | 'custom'>('preset');
   const [selectedPresetId, setSelectedPresetId] = useState<string>('');
   const [assignedTo, setAssignedTo] = useState<string>(defaultAssignee);
@@ -72,21 +72,21 @@ export function KitActivationDialog({
   const [createTask, setCreateTask] = useState(false);
   const [taskTitle, setTaskTitle] = useState('');
   const [createReminder, setCreateReminder] = useState(false);
-  
+
   // Custom sequence state
   const [customSequence, setCustomSequence] = useState<KitTouchSequenceItem[]>([
     { method: 'call', interval_days: 7, assigned_to_type: 'entity_owner' }
   ]);
-  
+
   const selectedPreset = presets.find(p => p.id === selectedPresetId);
   const touchSequence = selectedPreset?.touch_sequence || [];
-  
+
   const handleActivate = async () => {
     if (mode === 'preset' && !selectedPresetId) return;
     if (mode === 'custom' && customSequence.length === 0) return;
     if (!assignedTo) return;
-    
-    await onActivate(
+
+    const ok = await onActivate(
       mode === 'preset' ? selectedPresetId : null,
       assignedTo,
       maxCycles ? parseInt(maxCycles) : undefined,
@@ -96,17 +96,18 @@ export function KitActivationDialog({
       createTask ? (taskTitle || `Follow up with ${entityName}`) : undefined,
       createTask && createReminder
     );
+    if (ok === false) return;
     onOpenChange(false);
   };
-  
+
   const getTotalDays = (sequence: KitTouchSequenceItem[]) => {
     return sequence.reduce((sum, item) => sum + item.interval_days, 0);
   };
 
-  const canActivate = 
+  const canActivate =
     (mode === 'preset' && selectedPresetId && assignedTo) ||
     (mode === 'custom' && customSequence.length > 0 && assignedTo);
-  
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto z-[100]" hideOverlay>
@@ -116,13 +117,13 @@ export function KitActivationDialog({
             Start a touch sequence for {entityName}
           </DialogDescription>
         </DialogHeader>
-        
+
         <Tabs value={mode} onValueChange={(v) => setMode(v as 'preset' | 'custom')}>
           <TabsList className="grid w-full grid-cols-2">
             <TabsTrigger value="preset">Use Preset</TabsTrigger>
             <TabsTrigger value="custom">Create Custom</TabsTrigger>
           </TabsList>
-          
+
           <TabsContent value="preset" className="space-y-4 mt-4">
             <div className="space-y-2">
               <Label htmlFor="preset">Select Preset</Label>
@@ -146,14 +147,14 @@ export function KitActivationDialog({
                 </Select>
               )}
             </div>
-            
+
             {selectedPreset && (
               <Card className="bg-muted/50">
                 <CardContent className="p-4 space-y-3">
                   {selectedPreset.description && (
                     <p className="text-sm text-muted-foreground">{selectedPreset.description}</p>
                   )}
-                  
+
                   <div className="space-y-2">
                     <Label className="text-xs uppercase text-muted-foreground">Touch Sequence</Label>
                     <div className="flex flex-wrap gap-2">
@@ -172,7 +173,7 @@ export function KitActivationDialog({
                       {touchSequence.length} touches over {getTotalDays(touchSequence)} days
                     </p>
                   </div>
-                  
+
                   <div className="text-xs">
                     <span className="text-muted-foreground">On completion: </span>
                     <span className="font-medium">
@@ -183,7 +184,7 @@ export function KitActivationDialog({
               </Card>
             )}
           </TabsContent>
-          
+
           <TabsContent value="custom" className="space-y-4 mt-4">
             <div className="space-y-2">
               <Label>Custom Touch Sequence</Label>
@@ -202,7 +203,7 @@ export function KitActivationDialog({
             )}
           </TabsContent>
         </Tabs>
-        
+
         <div className="space-y-4 pt-4 border-t">
           <div className="space-y-2">
             <Label htmlFor="assignee">Assigned To</Label>
@@ -223,7 +224,7 @@ export function KitActivationDialog({
               </SelectContent>
             </Select>
           </div>
-          
+
           <div className="space-y-2">
             <Label htmlFor="maxCycles">
               Max Cycles <span className="text-muted-foreground font-normal">(optional)</span>
@@ -237,7 +238,7 @@ export function KitActivationDialog({
               placeholder="Leave empty for unlimited"
             />
           </div>
-          
+
           <div className="flex items-center justify-between">
             <div className="space-y-0.5">
               <Label htmlFor="skipWeekends">Skip Sundays</Label>
@@ -273,7 +274,7 @@ export function KitActivationDialog({
                   value={taskTitle}
                   onChange={(e) => setTaskTitle(e.target.value)}
                 />
-                
+
                 <div className="flex items-center space-x-2">
                   <Checkbox
                     id="activateCreateReminder"
@@ -288,7 +289,7 @@ export function KitActivationDialog({
             )}
           </div>
         </div>
-        
+
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isLoading}>
             Cancel

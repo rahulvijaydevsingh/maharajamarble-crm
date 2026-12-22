@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
@@ -12,6 +12,11 @@ import type { Json } from '@/integrations/supabase/types';
 import { logToStaffActivity } from '@/lib/staffActivityLogger';
 import { resolveCanonicalActivityActorName, sortLeadActivityNotes } from '@/lib/activityAttribution';
 import { formatDistanceToNow } from 'date-fns';
+import {
+  clearLeadNoteDraft,
+  restoreLeadNoteDraft,
+  saveLeadNoteDraft,
+} from '@/lib/leadNoteDraft';
 
 interface LeadNotesTabProps {
   lead: Lead;
@@ -46,17 +51,44 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
   const [isSaving, setIsSaving] = useState(false);
   const [loading, setLoading] = useState(true);
   const [newNote, setNewNote] = useState('');
+  const [hasRestoredDraft, setHasRestoredDraft] = useState(false);
+  const loadedLeadIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    loadedLeadIdRef.current = lead.id;
+    setIsSaving(false);
+    const draft = restoreLeadNoteDraft(lead.id);
+    setNewNote(draft);
+    setHasRestoredDraft(Boolean(draft.trim()));
+    setIsAdding(Boolean(draft.trim()));
+  }, [lead.id]);
+
+  const handleDraftChange = (value: string) => {
+    if (loadedLeadIdRef.current !== lead.id) return;
+    setNewNote(value);
+    setHasRestoredDraft(false);
+    saveLeadNoteDraft(lead.id, value);
+  };
+
+  const handleDiscardDraft = () => {
+    clearLeadNoteDraft(lead.id);
+    setNewNote('');
+    setHasRestoredDraft(false);
+    setIsAdding(false);
+  };
 
   const loadNotes = useCallback(async () => {
+    const targetLeadId = lead.id;
     setLoading(true);
     try {
       const { data, error } = await supabase
         .from('activity_log')
         .select('id, description, user_name, activity_timestamp, metadata')
-        .eq('lead_id', lead.id)
+        .eq('lead_id', targetLeadId)
         .eq('activity_type', 'custom_note')
         .order('activity_timestamp', { ascending: false });
       if (error) throw error;
+      if (loadedLeadIdRef.current !== targetLeadId) return;
       const savedNotes: Note[] = (data || []).map((row) => ({
         id: row.id,
         content: row.description || '',
@@ -66,6 +98,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
       }));
       setNotes(savedNotes);
     } catch (error) {
+      if (loadedLeadIdRef.current !== targetLeadId) return;
       console.error('[lead notes] Failed to load persisted notes.', error);
       toast({
         title: 'Unable to load notes',
@@ -73,7 +106,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         variant: 'destructive',
       });
     } finally {
-      setLoading(false);
+      if (loadedLeadIdRef.current === targetLeadId) setLoading(false);
     }
   }, [lead.id, toast]);
 
@@ -84,6 +117,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
   const handleAddNote = async () => {
     const content = newNote.trim();
     if (!content || isSaving) return;
+    const targetLeadId = lead.id;
     setIsSaving(true);
     try {
       const userName = await resolveCanonicalActivityActorName({
@@ -94,7 +128,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
       const { data, error } = await supabase
         .from('activity_log')
         .insert({
-          lead_id: lead.id,
+          lead_id: targetLeadId,
           activity_type: 'custom_note',
           activity_category: 'note',
           title: 'Note Added',
@@ -115,13 +149,17 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         createdAt: data.activity_timestamp || new Date().toISOString(),
         metadata: toNoteMetadata(data.metadata, { pinned: false }),
       };
-      setNotes((previous) => sortLeadActivityNotes([saved, ...previous]));
-      setNewNote('');
-      setIsAdding(false);
+      clearLeadNoteDraft(targetLeadId);
+      if (loadedLeadIdRef.current === targetLeadId) {
+        setNotes((previous) => sortLeadActivityNotes([saved, ...previous]));
+        setNewNote('');
+        setHasRestoredDraft(false);
+        setIsAdding(false);
+      }
 
       try {
         if (user) {
-          await logToStaffActivity('add_note', user.email || '', user.id, 'Added a lead note', 'lead', lead.id, {
+          await logToStaffActivity('add_note', user.email || '', user.id, 'Added a lead note', 'lead', targetLeadId, {
             activity_id: saved.id,
           });
         }
@@ -129,6 +167,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         console.warn('[lead notes] Staff audit mirror failed.', staffLogError);
       }
     } catch (error) {
+      if (loadedLeadIdRef.current !== targetLeadId) return;
       console.error('[lead notes] Failed to save note.', error);
       toast({
         title: 'Unable to save note',
@@ -136,7 +175,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         variant: 'destructive',
       });
     } finally {
-      setIsSaving(false);
+      if (loadedLeadIdRef.current === targetLeadId) setIsSaving(false);
     }
   };
 
@@ -237,16 +276,28 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
 
       {isAdding && (
         <div className="border rounded-lg p-4 space-y-3">
+          {hasRestoredDraft && (
+            <div className="flex items-center justify-between gap-3 text-sm text-muted-foreground" role="status">
+              <span>Unsaved draft restored</span>
+              <Button type="button" size="sm" variant="ghost" disabled={isSaving} onClick={handleDiscardDraft}>
+                Discard
+              </Button>
+            </div>
+          )}
           <Textarea
             placeholder="Write a note..."
             value={newNote}
-            onChange={(e) => setNewNote(e.target.value)}
+            onChange={(e) => handleDraftChange(e.target.value)}
             rows={4}
           />
           <div className="flex justify-end gap-2">
+            {newNote.length > 0 && !hasRestoredDraft && (
+              <Button type="button" variant="ghost" disabled={isSaving} onClick={handleDiscardDraft}>
+                Discard
+              </Button>
+            )}
             <Button variant="outline" disabled={isSaving} onClick={() => {
               setIsAdding(false);
-              setNewNote('');
             }}>
               Cancel
             </Button>

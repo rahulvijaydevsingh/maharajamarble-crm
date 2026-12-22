@@ -93,3 +93,13 @@ describe('the manual reminder attribution', () => {
     expect(attribution.assigned_to).toBe('Mandeep Singh');
   });
 });
+
+describe('reserved non-human staff names', () => {
+  it('rejects all reserved sentinels as human profile names', () => {
+    expect(isSafeStaffName('System')).toBe(false);
+    expect(isSafeStaffName('Staff')).toBe(false);
+    expect(isSafeStaffName('__unassigned__')).toBe(false);
+    expect(isSafeStaffName('automation')).toBe(false);
+    expect(resolveSafeStaffName(null, 'System')).toBeNull();
+  });
+});

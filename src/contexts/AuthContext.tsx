@@ -19,6 +19,7 @@ interface AuthContextType {
   session: Session | null;
   profile: Profile | null;
   role: AppRole | null;
+  roleResolved: boolean;
   loading: boolean;
   signIn: (email: string, password: string) => Promise<{ error: Error | null }>;
   signUp: (email: string, password: string, fullName?: string) => Promise<{ error: Error | null }>;
@@ -34,6 +35,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [role, setRole] = useState<AppRole | null>(null);
+  const [roleResolved, setRoleResolved] = useState(false);
   const [loading, setLoading] = useState(true);
   /** Mirrors the resolved `user` state so auth events can compare references without touching React internals. */
   const userRef = useRef<User | null>(null);
@@ -76,6 +78,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (error) {
       console.error("Error fetching user data:", error);
+    } finally {
+      setRoleResolved(true);
     }
   };
 
@@ -129,6 +133,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // the profile and role cannot have changed either.
           const identityUnchanged = event === "USER_UPDATED" && resolvedUser === previousUser;
           if (!identityUnchanged) {
+            setRoleResolved(false);
             setTimeout(() => {
               fetchUserData(session.user.id);
             }, 0);
@@ -140,6 +145,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } else {
           setProfile(null);
           setRole(null);
+          setRoleResolved(true);
         }
 
         if (event === "SIGNED_OUT") {
@@ -148,6 +154,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           clearUserLocalNotificationKeys(previousUser?.id ?? null);
           setProfile(null);
           setRole(null);
+          setRoleResolved(true);
         }
       }
     );
@@ -158,13 +165,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const resolvedUser = keepSameUser(userRef.current, session?.user ?? null);
       userRef.current = resolvedUser;
       setUser(resolvedUser);
-      
+
       if (session?.user) {
+        setRoleResolved(false);
         fetchUserData(session.user.id);
         // Also trigger daily login for persisted sessions
         setTimeout(() => logDailyLogin(session), 100);
+      } else {
+        setRoleResolved(true);
       }
-      
+
       setLoading(false);
     });
 
@@ -183,7 +193,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signUp = async (email: string, password: string, fullName?: string) => {
     const redirectUrl = `${window.location.origin}/`;
-    
+
     const { error } = await supabase.auth.signUp({
       email,
       password,
@@ -206,7 +216,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const hasRole = (checkRole: AppRole): boolean => {
     if (!role) return false;
-    
+
     const roleHierarchy: AppRole[] = [
       "super_admin",
       "admin",
@@ -215,10 +225,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       "field_agent",
       "sales_viewer",
     ];
-    
+
     const userRoleIndex = roleHierarchy.indexOf(role);
     const checkRoleIndex = roleHierarchy.indexOf(checkRole);
-    
+
     return userRoleIndex <= checkRoleIndex;
   };
 
@@ -233,6 +243,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         session,
         profile,
         role,
+        roleResolved,
         loading,
         signIn,
         signUp,

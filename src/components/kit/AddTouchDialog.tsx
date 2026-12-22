@@ -34,7 +34,7 @@ interface AddTouchDialogProps {
     createTask?: boolean;
     taskTitle?: string;
     createReminder?: boolean;
-  }) => Promise<void>;
+  }) => Promise<boolean | void>;
   isLoading?: boolean;
 }
 
@@ -60,8 +60,8 @@ export function AddTouchDialog({
 
   const handleSubmit = async () => {
     if (!scheduledDate) return;
-    
-    await onAdd({
+
+    const ok = await onAdd({
       method,
       scheduledDate: format(scheduledDate, 'yyyy-MM-dd'),
       scheduledTime: scheduledTime || undefined,
@@ -70,7 +70,8 @@ export function AddTouchDialog({
       taskTitle: createTask ? (taskTitle || `Follow up with ${entityName}`) : undefined,
       createReminder: createTask && createReminder,
     });
-    
+    if (ok === false) return;
+
     // Reset form
     setMethod('call');
     setScheduledDate(addDays(new Date(), 1));
@@ -181,7 +182,7 @@ export function AddTouchDialog({
                   value={taskTitle}
                   onChange={(e) => setTaskTitle(e.target.value)}
                 />
-                
+
                 <div className="flex items-center space-x-2">
                   <Checkbox
                     id="createReminder"

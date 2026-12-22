@@ -65,14 +65,29 @@ glob = [
 # Review large diffs in bounded chunks so changed files are not silently omitted.
 enable_large_pr_chunking = true
 extra_instructions = """
-Review this repository against these domain invariants:
+Review this repository against the Invariants v2 governance model. Report concrete violations with path and behavior; do not flag compliant implementation choices merely because they differ stylistically.
 
-- Staff attribution: assigned_to, created_by, and updated_by use the staff full_name convention consistently. Preserve the established human-readable staff identity in writes, filters, audit trails, and displays; do not silently substitute UUIDs or email addresses.
-- PostgREST aliased joins: when a relationship is selected with an alias (for example, staff:employees(...)), embedded filters and ordering must reference the alias name (staff.column), not the underlying table name. Preserve required !inner semantics.
-- Lead soft deletion: leads.deleted_at is the soft-delete field. Active-lead queries must account for deleted_at being NULL, and deletion flows must preserve soft-delete semantics rather than hard-delete lead rows.
-- India time handling: business dates and day boundaries use IST (Asia/Kolkata, UTC+05:30). Use explicit +05:30 offsets or the Asia/Kolkata time zone for date comparisons, ranges, and display; do not rely on the host machine's local zone or truncate UTC dates in a way that shifts the Indian business date.
+Tier 1 — Permanent invariants:
+- INV-01 (complete source and gates): every changed file must be complete compilable UTF-8. No placeholders, TODO-only bodies, omitted sections, or ellipses standing in for code. Keep the compiler's strictNullChecks:false setting and still narrow nullable values explicitly. Before a PR is ready, require npx tsc --noEmit -p tsconfig.app.json, TZ=Asia/Kolkata npx vitest run, TZ=UTC npx vitest run, and npm run build. Keep Vitest unit tests in the default node environment; do not add jsdom pragmas or assume browser globals without stubbing.
+- INV-02 (brand/design): preserve the central Gold (#C9A84C) and Navy (#1A1A2E) tokens. New UI must use semantic tokens/shared components and must not add ad-hoc raw hex colors.
+- INV-03 (human attribution): human attribution resolves only to canonical profiles.full_name. Fail closed for missing/blank/unsafe identity; never write emails, UUIDs, System, Staff, or __unassigned__ as human names. The only non-human sentinel allowlist is automation for the run-automations loop guard and system for explicitly automated background jobs. Every new table includes user_id uuid as its authoritative FK/RLS ownership key.
+- INV-04 (database/rollout): Production remains read-only without exact per-action approval; deployed migrations are immutable and forward-only; separate DDL from data backfills; set SET LOCAL lock_timeout = '5s'; before lock-taking statements; prove Preview migrations inside BEGIN ... ROLLBACK before Production cutover; SECURITY DEFINER requires explicit safe search_path and intentional REVOKE/GRANT.
+- INV-05 (runtime/mobile): global Data/Realtime Context Providers stay at the App.tsx root. src/mobile forbids window.confirm() and raw supabase.co signed-URL opens (download to Blob and preview locally); interactive targets require min-h-[44px].
 
-Report concrete invariant violations with the affected path and behavior. Do not flag compliant code merely for using a different implementation style.
+Tier 2 — Change-controlled assets (explicit PR approval required):
+- src/integrations/supabase/types.ts is regenerated only in schema-parity PRs from schema-parity Preview/Production; never pull unmerged experimental columns. Lovable (lovable-dev[bot]) remains active and may push post-merge types.ts sync commits, so branch from latest main.
+- package.json, package-lock.json, bun.lock, index.html, tsconfig.app.json, vite.config.ts, and src/main.tsx are tooling/infra-only protected assets. Preserve bun.lock and index.html's <script src="/gptengineer.js"> while Lovable is active.
+- supabase/config.toml: webhook-lead-capture must stay deployed with verify_jwt = false (authenticated via WEBHOOK_LEAD_SECRET; currently set at deploy time and pending explicit [functions.webhook-lead-capture] declaration in supabase/config.toml — never set it to true).
+
+Tier 3 — Temporary gates:
+- GATE-PRE-M0 forbids selecting whatsapp_opt_out and calling public.normalize_phone_10() until WhatsApp WA-AKG M0 is deployed to Production. Retire only with a dated changelog entry after that cutover.
+
+Hygiene: TypeScript baseline is zero errors. Do not repeat stale pre-PR #173 duplicate-trigger warnings as current findings. Do not weaken or remove any existing [ignore].glob entries.
+
+Domain rules:
+- PostgREST aliased joins: when a relationship is selected with an alias (for example, `subscription:kit_subscriptions!inner(...)`), embedded filters and ordering must use the alias (`subscription.status`), never the raw table name, and preserve the required `!inner` semantics.
+- Lead soft deletion: `leads.deleted_at` is the soft-delete field. Active-lead queries must filter `deleted_at IS NULL` and `status <> 'deleted'`; deletion flows must preserve soft-delete semantics and never hard-delete lead rows.
+- India time handling: business dates and day boundaries use `Asia/Kolkata` (`UTC+05:30`). Use explicit `+05:30` offsets or `Asia/Kolkata` helpers for comparisons, ranges, and display; do not rely on host-local timezone assumptions or UTC truncation.
 """
 
 [pr_description]
