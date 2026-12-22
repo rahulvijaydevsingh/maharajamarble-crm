@@ -3,7 +3,6 @@ const STAFF_ROLES = new Set([
   "admin",
   "manager",
   "sales_user",
-  "sales_viewer",
   "field_agent",
 ]);
 

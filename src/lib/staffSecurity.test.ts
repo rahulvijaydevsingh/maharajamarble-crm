@@ -12,13 +12,13 @@ describe("Edge-function staff authorization", () => {
       "admin",
       "manager",
       "sales_user",
-      "sales_viewer",
       "field_agent",
     ]) {
       expect(isStaffRole(role)).toBe(true);
     }
     expect(isStaffRole("customer")).toBe(false);
     expect(isStaffRole("unknown")).toBe(false);
+    expect(isStaffRole("sales_viewer")).toBe(false);
     expect(isStaffRole(null)).toBe(false);
     expect(isStaffRole(undefined)).toBe(false);
   });
