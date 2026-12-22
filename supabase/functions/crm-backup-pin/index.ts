@@ -12,7 +12,13 @@ serve(async (req) => {
   }
 
   const admin = createAdminClient();
-  const body = await readJson<{ backup_id?: string; pin?: boolean }>(req);
+  let body: { backup_id?: string; pin?: boolean };
+  try {
+    body = await readJson<{ backup_id?: string; pin?: boolean }>(req);
+  } catch (error) {
+    console.error("Invalid backup pin request JSON:", error);
+    return jsonResponse({ error: "Invalid JSON body" }, { status: 400 });
+  }
   const { backup_id: backupId, pin } = body;
 
   if (!backupId || typeof pin !== "boolean") {
@@ -52,7 +58,7 @@ serve(async (req) => {
     }
 
     const nowIso = new Date().toISOString();
-    await admin
+    const { error: updateError } = await admin
       .from("backup_jobs")
       .update({
         is_pinned: pin,
@@ -61,6 +67,11 @@ serve(async (req) => {
         updated_at: nowIso,
       })
       .eq("id", backupId);
+
+    if (updateError) {
+      console.error("Backup pin status update failed:", updateError);
+      return jsonResponse({ error: "Failed to update backup pin status" }, { status: 500 });
+    }
 
     return jsonResponse({
       status: "success",

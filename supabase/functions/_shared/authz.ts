@@ -38,6 +38,21 @@ export async function requireAdmin(req: Request) {
     return { ok: false as const, status: 403, error: "Forbidden" };
   }
 
+  const admin = createAdminClient();
+  const { data: profile, error: profileError } = await admin
+    .from("profiles")
+    .select("is_active")
+    .eq("id", sessionData.user.id)
+    .maybeSingle();
+
+  if (profileError) {
+    console.error("Admin active-profile lookup failed:", profileError);
+    return { ok: false as const, status: 500, error: "Admin profile lookup failed" };
+  }
+  if (profile?.is_active !== true) {
+    return { ok: false as const, status: 403, error: "Inactive admin account" };
+  }
+
   return {
     ok: true as const,
     userId: sessionData.user.id,

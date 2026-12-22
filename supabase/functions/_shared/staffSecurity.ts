@@ -35,3 +35,13 @@ export function resolveCanonicalStaffName(
   if (RESERVED_STAFF_NAMES.has(fullName.toLowerCase())) return null;
   return fullName;
 }
+
+/**
+ * Normalize a phone number before using it in parameterized database lookups.
+ * Only visual separators are removed; every other non-phone character is rejected.
+ */
+export function normalizeSafePhone(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const normalized = raw.replace(/[\s\-()]/g, "");
+  return /^\+?\d{7,15}$/.test(normalized) ? normalized : null;
+}

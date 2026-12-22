@@ -44,7 +44,13 @@ serve(async (req) => {
   }
 
   const admin = createAdminClient();
-  const body = await readJson<{ backup_id?: string }>(req);
+  let body: { backup_id?: string };
+  try {
+    body = await readJson<{ backup_id?: string }>(req);
+  } catch (error) {
+    console.error("Invalid backup deletion request JSON:", error);
+    return jsonResponse({ error: "Invalid JSON body" }, { status: 400 });
+  }
   const backupId = body.backup_id;
 
   if (!backupId) {
@@ -107,7 +113,7 @@ serve(async (req) => {
     const nowIso = new Date().toISOString();
 
     // Update backup_jobs status
-    await admin
+    const { error: updateError } = await admin
       .from("backup_jobs")
       .update({
         status: "manually_deleted",
@@ -118,8 +124,13 @@ serve(async (req) => {
       })
       .eq("id", job.id);
 
+    if (updateError) {
+      console.error("Backup job deletion status update failed:", updateError);
+      return jsonResponse({ error: "Failed to update backup job" }, { status: 500 });
+    }
+
     // Record in backup_deletion_log
-    await admin.from("backup_deletion_log").insert({
+    const { error: deletionLogError } = await admin.from("backup_deletion_log").insert({
       backup_job_id: job.id,
       backup_tier: job.backup_tier,
       backup_created_at: job.created_at,
@@ -127,6 +138,10 @@ serve(async (req) => {
       deletion_reason: "manual",
       files_deleted: deletedFiles,
     });
+    if (deletionLogError) {
+      console.error("Backup deletion audit log insert failed:", deletionLogError);
+      return jsonResponse({ error: "Failed to record backup deletion" }, { status: 500 });
+    }
 
     return jsonResponse({
       status: "success",

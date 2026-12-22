@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
-import { isStaffRole, resolveCanonicalStaffName } from "../_shared/staffSecurity.ts";
+import { isStaffRole, normalizeSafePhone, resolveCanonicalStaffName } from "../_shared/staffSecurity.ts";
+import { readJson } from "../_shared/http.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -73,7 +74,7 @@ Deno.serve(async (req) => {
       console.error("Profile lookup error:", profileError);
       return jsonResponse({ error: "Staff profile lookup failed" }, 500);
     }
-    if (profile?.is_active === false) {
+    if (profile?.is_active !== true) {
       return jsonResponse({ error: "Inactive staff cannot check professionals" }, 403);
     }
 
@@ -83,21 +84,23 @@ Deno.serve(async (req) => {
     }
     const staffEmail = profile?.email || user.email || "";
 
-    const body = await req.json() as {
+    let body: {
       phone?: unknown;
       name?: string;
       lead_id?: string;
       firm_name?: string;
       professional_type?: string;
     };
-    if (typeof body.phone !== "string" || !body.phone.trim()) {
-      return jsonResponse({ error: "Phone number is required" }, 400);
+    try {
+      body = await readJson<typeof body>(req);
+    } catch (error) {
+      console.error("Invalid check-professional request JSON:", error);
+      return jsonResponse({ error: "Invalid JSON body" }, 400);
     }
 
-    // Normalize phone: strip spaces, dashes, and common visual separators.
-    const normalizedPhone = body.phone.replace(/[\s\-()]/g, "");
+    const normalizedPhone = normalizeSafePhone(body.phone);
     if (!normalizedPhone) {
-      return jsonResponse({ error: "Phone number is required" }, 400);
+      return jsonResponse({ error: "Valid phone number is required" }, 400);
     }
 
     // The privileged client is created only after auth, staff-role, and
@@ -107,20 +110,50 @@ Deno.serve(async (req) => {
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    const { data: existing, error: lookupError } = await adminClient
+    const professionalSelect = "id, name, phone, firm_name, professional_type, email, verified, assigned_to";
+    const { data: phoneMatch, error: phoneLookupError } = await adminClient
       .from("professionals")
-      .select("id, name, phone, firm_name, professional_type, email, verified, assigned_to")
-      .or(`phone.eq.${normalizedPhone},alternate_phone.eq.${normalizedPhone}`)
+      .select("id")
+      .eq("phone", normalizedPhone)
       .limit(1)
       .maybeSingle();
 
-    if (lookupError) {
-      console.error("Lookup error:", lookupError);
+    if (phoneLookupError) {
+      console.error("Primary professional lookup error:", phoneLookupError);
       return jsonResponse({ error: "Database lookup failed" }, 500);
     }
 
-    if (existing) {
-      return jsonResponse({ status: "existing", professional: existing });
+    let existingProfessionalId = phoneMatch?.id ?? null;
+    if (!existingProfessionalId) {
+      const { data: alternateMatch, error: alternateLookupError } = await adminClient
+        .from("professionals")
+        .select("id")
+        .eq("alternate_phone", normalizedPhone)
+        .limit(1)
+        .maybeSingle();
+
+      if (alternateLookupError) {
+        console.error("Alternate professional lookup error:", alternateLookupError);
+        return jsonResponse({ error: "Database lookup failed" }, 500);
+      }
+      existingProfessionalId = alternateMatch?.id ?? null;
+    }
+
+    if (existingProfessionalId) {
+      const { data: visibleExisting, error: visibilityError } = await userClient
+        .from("professionals")
+        .select(professionalSelect)
+        .eq("id", existingProfessionalId)
+        .maybeSingle();
+
+      if (visibilityError) {
+        console.error("Existing professional visibility lookup error:", visibilityError);
+        return jsonResponse({ error: "Database lookup failed" }, 500);
+      }
+      if (visibleExisting) {
+        return jsonResponse({ status: "existing", professional: visibleExisting });
+      }
+      return jsonResponse({ status: "existing", professional: null, accessible: false });
     }
 
     const newProfessional = {
@@ -166,26 +199,34 @@ Deno.serve(async (req) => {
             user_id: adminProfile.email,
             title: "New Professional Needs Verification",
             message: `${staffName} added "${inserted.name}" (${normalizedPhone}) as a professional. Please verify.`,
-            type: "professional_verification",
+            type: "info",
             is_read: false,
             is_dismissed: false,
           }));
 
         if (notifications.length > 0) {
-          await adminClient.from("notifications").insert(notifications);
+          const { error: notificationError } = await adminClient
+            .from("notifications")
+            .insert(notifications);
+          if (notificationError) {
+            console.error("Professional verification notification insert error:", { error: notificationError });
+          }
         }
       }
     }
 
-    await adminClient.from("staff_activity_log").insert({
+    const { error: activityLogError } = await adminClient.from("staff_activity_log").insert({
       user_email: staffEmail,
       user_id: user.id,
       action_type: "create_professional",
-      description: `Auto-added professional: ${inserted.name} (${normalizedPhone})`,
+      action_description: `Auto-added professional: ${inserted.name} (${normalizedPhone})`,
       entity_type: "professional",
       entity_id: inserted.id,
       metadata: { auto_added: true, lead_id: body.lead_id || null },
     });
+    if (activityLogError) {
+      console.error("Professional activity log insert error:", { error: activityLogError });
+    }
 
     return jsonResponse({ status: "new_added", professional: inserted });
   } catch (err) {

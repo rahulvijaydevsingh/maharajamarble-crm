@@ -26,6 +26,9 @@ Deno.serve(async (req) => {
     const body = await readJson<{
       user_agent?: string;
     }>(req);
+    const safeUserAgent = typeof body?.user_agent === "string"
+      ? body.user_agent.trim().slice(0, 512) || "unknown"
+      : "unknown";
 
     // Never accept an identity override from the caller-controlled request body.
     const userId = user.id;
@@ -35,6 +38,20 @@ Deno.serve(async (req) => {
     const adminClient = createClient(supabaseUrl, serviceRoleKey, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
+
+    const { data: profile, error: profileError } = await adminClient
+      .from("profiles")
+      .select("is_active")
+      .eq("id", userId)
+      .maybeSingle();
+
+    if (profileError) {
+      console.error("log-login active-profile lookup error:", profileError);
+      return jsonResponse({ error: "Failed to record login event" }, { status: 500 });
+    }
+    if (profile?.is_active !== true) {
+      return jsonResponse({ error: "Inactive staff account" }, { status: 403 });
+    }
 
     // Check if this is first login today
     const todayStart = new Date();
@@ -59,13 +76,13 @@ Deno.serve(async (req) => {
         action_type: "login",
         action_description: `User logged in: ${userEmail}`,
         entity_type: "auth",
-        metadata: { user_agent: body.user_agent || "unknown" },
-        user_agent: body.user_agent || "unknown",
+        metadata: { user_agent: safeUserAgent },
+        user_agent: safeUserAgent,
       }]);
 
     if (insertError) {
       console.error("Insert error:", insertError);
-      return jsonResponse({ error: insertError.message }, { status: 500 });
+      return jsonResponse({ error: "Failed to record login event" }, { status: 500 });
     }
 
     // Check if user should be prompted to clock in
@@ -101,8 +118,8 @@ Deno.serve(async (req) => {
       first_login_today: firstLoginToday,
       should_prompt_clock_in: shouldPromptClockIn,
     });
-  } catch (e) {
-    console.error("log-login error:", e);
-    return jsonResponse({ error: (e as Error).message }, { status: 500 });
+  } catch (error) {
+    console.error("log-login error:", error);
+    return jsonResponse({ error: "Failed to record login event" }, { status: 500 });
   }
 });
