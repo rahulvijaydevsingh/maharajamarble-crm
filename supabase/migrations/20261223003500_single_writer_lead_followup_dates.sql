@@ -62,6 +62,9 @@ DECLARE
   v_guard text := E'BEGIN\n  IF TG_TABLE_NAME = ''leads''\n     AND TG_OP = ''UPDATE''\n     AND (\n       (to_jsonb(OLD) - ARRAY[''last_follow_up'', ''last_follow_up_type'', ''next_follow_up'', ''updated_at''])\n       IS NOT DISTINCT FROM\n       (to_jsonb(NEW) - ARRAY[''last_follow_up'', ''last_follow_up_type'', ''next_follow_up'', ''updated_at''])\n     ) THEN\n    RETURN NEW;\n  END IF;\n\n  payload := jsonb_build_object(';
 BEGIN
   v_definition := pg_get_functiondef('public.notify_automation_engine()'::regprocedure);
+  IF position('IF TG_TABLE_NAME = ''leads''' IN v_definition) > 0 THEN
+    RETURN;
+  END IF;
   IF position(v_marker IN v_definition) = 0 THEN
     RAISE EXCEPTION 'notify_automation_engine definition did not match the inspected baseline';
   END IF;
@@ -379,6 +382,13 @@ BEGIN
   v_definition := pg_get_functiondef(
     'public.snooze_task(uuid,timestamptz,date,text,numeric,uuid,text,uuid,text,uuid,text)'::regprocedure
   );
+
+  IF position('v_effective_lead_id uuid' IN v_definition) > 0 THEN
+    IF position('IF v_effective_lead_id IS NOT NULL THEN' IN v_definition) = 0 THEN
+      RAISE EXCEPTION 'snooze_task already contains a partial effective-lead patch';
+    END IF;
+    RETURN;
+  END IF;
 
   IF position(v_declare_marker IN v_definition) = 0
      OR position(v_assignment_marker IN v_definition) = 0
