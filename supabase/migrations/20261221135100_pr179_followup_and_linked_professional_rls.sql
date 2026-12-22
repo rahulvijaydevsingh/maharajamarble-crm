@@ -77,7 +77,8 @@ GRANT EXECUTE ON FUNCTION public.log_cross_owner_lead_activity(
   uuid,text,text,text,jsonb,jsonb,boolean,text,text,timestamp with time zone
 ) TO authenticated;
 
--- Track 1: extend SELECT only; all link write policies remain unchanged.
+-- Track 1: keep each junction policy distinct and preserve the existing lead
+-- owner/creator/admin checks while requiring professional visibility on writes.
 DROP POLICY IF EXISTS "Users can view lead_professionals for accessible leads" ON public.lead_professionals;
 CREATE POLICY "Users can view lead_professionals for accessible leads"
 ON public.lead_professionals
@@ -92,6 +93,65 @@ USING (
       AND (public.is_assigned_to_me(l.assigned_to) OR public.is_assigned_to_me(l.created_by))
   )
   OR public.has_lead_task_or_collab_access(lead_id)
+);
+
+DROP POLICY IF EXISTS "Users can insert lead_professionals for accessible leads" ON public.lead_professionals;
+CREATE POLICY "Users can insert lead_professionals for accessible leads"
+ON public.lead_professionals
+FOR INSERT
+TO public
+WITH CHECK (
+  (
+    public.is_admin()
+    OR EXISTS (
+      SELECT 1
+      FROM public.leads l
+      WHERE l.id = lead_professionals.lead_id
+        AND (public.is_assigned_to_me(l.assigned_to) OR public.is_assigned_to_me(l.created_by))
+    )
+  )
+  AND (
+    public.is_admin()
+    OR EXISTS (
+      SELECT 1
+      FROM public.professionals p
+      WHERE p.id = lead_professionals.professional_id
+    )
+  )
+);
+
+DROP POLICY IF EXISTS "Users can update lead_professionals for accessible leads" ON public.lead_professionals;
+CREATE POLICY "Users can update lead_professionals for accessible leads"
+ON public.lead_professionals
+FOR UPDATE
+TO public
+USING (
+  public.is_admin()
+  OR EXISTS (
+    SELECT 1
+    FROM public.leads l
+    WHERE l.id = lead_professionals.lead_id
+      AND (public.is_assigned_to_me(l.assigned_to) OR public.is_assigned_to_me(l.created_by))
+  )
+)
+WITH CHECK (
+  (
+    public.is_admin()
+    OR EXISTS (
+      SELECT 1
+      FROM public.leads l
+      WHERE l.id = lead_professionals.lead_id
+        AND (public.is_assigned_to_me(l.assigned_to) OR public.is_assigned_to_me(l.created_by))
+    )
+  )
+  AND (
+    public.is_admin()
+    OR EXISTS (
+      SELECT 1
+      FROM public.professionals p
+      WHERE p.id = lead_professionals.professional_id
+    )
+  )
 );
 
 -- The SECURITY DEFINER helper reads the junction table as its owner,
@@ -112,6 +172,8 @@ BEGIN
     FROM public.lead_professionals lp
     JOIN public.leads l ON l.id = lp.lead_id
     WHERE lp.professional_id = p_professional_id
+      AND l.deleted_at IS NULL
+      AND lower(COALESCE(l.status, '')) <> 'deleted'
       AND (
         public.is_assigned_to_me(l.assigned_to)
         OR public.is_assigned_to_me(l.created_by)
@@ -136,8 +198,9 @@ USING (
   OR public.can_view_linked_professional(id)
 );
 
--- Full replica identity lets filtered DELETE events carry lead_id so open
--- lead profiles can refresh without forcing every profile to refetch.
+-- RLS-protected Realtime DELETE events expose only the primary key id.
+-- Subscribers therefore listen without a lead_id filter and match deleted
+-- links against ids loaded by each open lead profile.
 ALTER TABLE public.lead_professionals REPLICA IDENTITY FULL;
 
 -- Idempotently publish the junction table for Realtime subscribers.

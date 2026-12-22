@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, useId } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -49,6 +49,8 @@ import {
 } from '@/lib/professionalLeadAssociations';
 import { formatLeadAssigneeDisplay } from '@/lib/leadAssigneeGuard';
 import { getMissingProfessionalIds, shouldRefreshLeadProfessionalLinks } from '@/lib/leadProfessionalProfileState';
+
+type LeadProfessionalLinkRow = ProfessionalLeadLink & { id?: string };
 
 interface LeadProfileTabProps {
   lead: Lead;
@@ -135,13 +137,15 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
     user_name: string;
     created_at: string;
   } | null>(null);
-  const [professionalLinks, setProfessionalLinks] = useState<ProfessionalLeadLink[]>([]);
+  const [professionalLinks, setProfessionalLinks] = useState<LeadProfessionalLinkRow[]>([]);
   const [professionalLinksLoading, setProfessionalLinksLoading] = useState(true);
   const [professionalLinksError, setProfessionalLinksError] = useState<string | null>(null);
   const [hydrationWarning, setHydrationWarning] = useState<string | null>(null);
   const [hydratedProfessionals, setHydratedProfessionals] = useState<Professional[]>([]);
+  const realtimeChannelId = useId();
   const linksRequestIdRef = useRef(0);
   const loadedLeadIdRef = useRef<string | null>(null);
+  const loadedLinkIdsRef = useRef<Set<string>>(new Set());
   const unresolvedIdsRef = useRef<Set<string>>(new Set());
 
   const refreshProfessionalLinks = useCallback(async (
@@ -163,7 +167,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
     try {
       const { data, error } = await supabase
         .from('lead_professionals')
-        .select('lead_id, professional_id, is_primary_contact, contact_designation')
+        .select('id, lead_id, professional_id, is_primary_contact, contact_designation')
         .eq('lead_id', requestedLeadId);
 
       if (requestId !== linksRequestIdRef.current) return;
@@ -172,7 +176,11 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
         if (!silent) setProfessionalLinks([]);
         setProfessionalLinksError(error.message || 'The linked professionals could not be loaded.');
       } else {
-        setProfessionalLinks((data || []) as ProfessionalLeadLink[]);
+        const rows = (data || []) as LeadProfessionalLinkRow[];
+        setProfessionalLinks(rows);
+        loadedLinkIdsRef.current = new Set(
+          rows.map((row) => row.id).filter((id): id is string => Boolean(id)),
+        );
         setProfessionalLinksError(null);
         loadedLeadIdRef.current = requestedLeadId;
       }
@@ -182,7 +190,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
       if (!silent) setProfessionalLinks([]);
       setProfessionalLinksError(message);
     } finally {
-      if (requestId === linksRequestIdRef.current && !silent) {
+      if (requestId === linksRequestIdRef.current) {
         setProfessionalLinksLoading(false);
       }
     }
@@ -192,6 +200,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
   useEffect(() => {
     linksRequestIdRef.current += 1;
     loadedLeadIdRef.current = null;
+    loadedLinkIdsRef.current = new Set();
     unresolvedIdsRef.current = new Set();
     setProfessionalLinks([]);
     setHydratedProfessionals([]);
@@ -206,14 +215,36 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
 
   useEffect(() => {
     const channel = supabase
-      .channel(`lead-professionals-${lead.id}`)
+      .channel(`lead-professionals-${lead.id}-${realtimeChannelId}`)
       .on(
         'postgres_changes',
-        { event: '*', schema: 'public', table: 'lead_professionals', filter: `lead_id=eq.${lead.id}` },
+        { event: 'INSERT', schema: 'public', table: 'lead_professionals', filter: `lead_id=eq.${lead.id}` },
         (payload) => {
           const row = payload.new as { lead_id?: string } | null;
-          const oldRow = payload.old as { lead_id?: string } | null;
-          if (shouldRefreshLeadProfessionalLinks(lead.id, payload.eventType, row, oldRow)) {
+          if (shouldRefreshLeadProfessionalLinks(lead.id, 'INSERT', row, null)) {
+            void refreshProfessionalLinks({ silent: true, resetUnresolved: true });
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'lead_professionals', filter: `lead_id=eq.${lead.id}` },
+        (payload) => {
+          const row = payload.new as { lead_id?: string } | null;
+          const oldRow = payload.old as { id?: string; lead_id?: string } | null;
+          if (shouldRefreshLeadProfessionalLinks(lead.id, 'UPDATE', row, oldRow)) {
+            void refreshProfessionalLinks({ silent: true, resetUnresolved: true });
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'lead_professionals' },
+        (payload) => {
+          const oldRow = payload.old as { id?: string; lead_id?: string } | null;
+          if (shouldRefreshLeadProfessionalLinks(
+            lead.id, 'DELETE', null, oldRow, loadedLinkIdsRef.current,
+          )) {
             void refreshProfessionalLinks({ silent: true, resetUnresolved: true });
           }
         },
@@ -223,7 +254,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
     return () => {
       void supabase.removeChannel(channel);
     };
-  }, [lead.id, refreshProfessionalLinks]);
+  }, [lead.id, realtimeChannelId, refreshProfessionalLinks]);
 
   // The shared professionals context can briefly lag behind a successful
   // junction-table upsert. Fetch referenced ids once, remembering unresolved ids
@@ -274,7 +305,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
 
   const professionalDirectory = useMemo(() => {
     const byId = new Map<string, Professional>();
-    [...professionals, ...hydratedProfessionals].forEach((professional) => byId.set(professional.id, professional));
+    [...hydratedProfessionals, ...professionals].forEach((professional) => byId.set(professional.id, professional));
     return Array.from(byId.values());
   }, [professionals, hydratedProfessionals]);
 

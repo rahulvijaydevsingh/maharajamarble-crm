@@ -1666,7 +1666,7 @@ export const MobileLeadForm: React.FC<{
         toast({
           title: error.code === '23505' ? 'Lead saved; professional phone already exists' : 'Lead saved; professional link needs attention',
           description: error.code === '23505'
-            ? 'A professional with this phone already exists. Link it from the lead profile.'
+            ? 'A professional with this phone already exists. Ask an admin to link them to this lead.'
             : `The lead was saved, but the professional could not be created: ${error.message}`,
           variant: 'destructive',
         });

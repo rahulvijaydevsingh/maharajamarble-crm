@@ -406,7 +406,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
                 toast({
                   title: "Professional link needs attention — continuing lead save",
                   description: duplicatePhone
-                    ? "The lead edit will continue. Link the existing professional from the lead profile."
+                    ? "A professional with this phone already exists. Ask an admin to link them to this lead."
                     : `The lead edit will continue, but the professional link needs attention: ${insertError.message}`,
                   variant: "destructive",
                 });

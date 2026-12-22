@@ -1140,7 +1140,7 @@ export function BulkUploadDialog({
     if (professionalDuplicateWarnings + professionalLinkWarnings > 0) {
       toast({
         title: "Professional links need attention",
-        description: `Professional duplicate warnings: ${professionalDuplicateWarnings}. Professional link/creation warnings: ${professionalLinkWarnings}.`,
+        description: `Professional duplicate warnings: ${professionalDuplicateWarnings}. Professional link/creation warnings: ${professionalLinkWarnings}.${professionalDuplicateWarnings > 0 ? " A professional with this phone already exists. Ask an admin to link them to this lead." : ""}`,
         variant: "destructive",
       });
     }

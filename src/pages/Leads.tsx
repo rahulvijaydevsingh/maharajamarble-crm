@@ -249,7 +249,7 @@ const Leads = () => {
                 toast({
                   title: duplicatePhone ? "Lead created; professional phone already exists" : "Lead created; professional link needs attention",
                   description: duplicatePhone
-                    ? "A professional with this phone number already exists. The lead was saved; link the existing professional from the lead profile."
+                    ? "A professional with this phone already exists. Ask an admin to link them to this lead."
                     : `Professional creation failed: ${professionalInsertError.message}. The lead was saved.`,
                   variant: "destructive",
                 });
