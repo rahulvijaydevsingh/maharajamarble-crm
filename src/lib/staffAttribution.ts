@@ -22,6 +22,13 @@ const UUID_PATTERN =
 const UUID_LIKE_PATTERN =
   /^[0-9a-f]{8,}-[0-9a-f]{4,}-[0-9a-f]{4,}-[0-9a-f]{4,}-[0-9a-f]{8,}$/i;
 
+const RESERVED_STAFF_LABELS = new Set([
+  "automation",
+  "system",
+  "staff",
+  "__unassigned__",
+]);
+
 /** True when the value looks like an email address rather than a display name. */
 export function isEmailLike(value?: string | null): boolean {
   if (typeof value !== 'string') return false;
@@ -44,6 +51,7 @@ export function isSafeStaffName(value?: string | null): boolean {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   if (!trimmed) return false;
+  if (RESERVED_STAFF_LABELS.has(trimmed.toLowerCase())) return false;
   if (isEmailLike(trimmed)) return false;
   if (isUuidLike(trimmed)) return false;
   return true;

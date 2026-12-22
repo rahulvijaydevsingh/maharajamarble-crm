@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { EnhancedLeadTable } from "@/components/leads/EnhancedLeadTable";
 import { SmartLeadForm } from "@/components/leads/SmartLeadForm";
@@ -14,6 +14,13 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Plus, Upload, Trash2, Archive } from "lucide-react";
 import { useLeads, LeadInsert } from "@/hooks/useLeads";
 import { useTasks } from "@/hooks/useTasks";
@@ -28,6 +35,11 @@ import { useStaffActivityLog } from "@/hooks/useStaffActivityLog";
 import { isProfessionalDesignation, mapDesignationToProfessionalType, normalizePhone } from "@/lib/professionalResolver";
 import { buildReferralLinkInsert } from "@/lib/professionalLeadAssociations";
 import { isDuplicateLeadDbError } from "@/lib/leadDuplicateCheck";
+import { useSearchParams } from "react-router-dom";
+import {
+  cleanLostLeadDeepLinkSearch,
+  resolveLostLeadDeepLinkState,
+} from "@/lib/lostLeadDeepLink";
 
 const isStaffFullName = (value: string): boolean => {
   const candidate = value.trim();
@@ -50,6 +62,97 @@ const Leads = () => {
   const { role, isAdmin, user, profile } = useAuth();
   const canSeeRecycleBin = isAdmin() || role === "manager";
   const canSeeArchive = isAdmin() || role === "manager";
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [activeTab, setActiveTab] = useState<"active" | "archive" | "recycle-bin">("active");
+  const [readOnlyLostLead, setReadOnlyLostLead] = useState<any | null>(null);
+  const [readOnlyLostLeadActivity, setReadOnlyLostLeadActivity] = useState<any[]>([]);
+  const [readOnlyLostLeadLoading, setReadOnlyLostLeadLoading] = useState(false);
+  const lostLeadRequestIdRef = useRef(0);
+  const currentSearch = searchParams.toString();
+
+  useEffect(() => {
+    const deepLink = resolveLostLeadDeepLinkState(currentSearch, canSeeArchive);
+    setActiveTab(deepLink.effectiveTab);
+
+    if (!deepLink.shouldLookupReadOnlyLostLead || !deepLink.leadId) {
+      if (canSeeArchive || !deepLink.archiveRequested) {
+        setReadOnlyLostLead(null);
+        setReadOnlyLostLeadActivity([]);
+        setReadOnlyLostLeadLoading(false);
+      }
+      return;
+    }
+
+    const requestId = lostLeadRequestIdRef.current + 1;
+    lostLeadRequestIdRef.current = requestId;
+    let cancelled = false;
+    setReadOnlyLostLead(null);
+    setReadOnlyLostLeadActivity([]);
+    setReadOnlyLostLeadLoading(true);
+
+    const clearInvalidDeepLink = () => {
+      const cleaned = cleanLostLeadDeepLinkSearch(currentSearch, "manual-tab-switch");
+      setSearchParams(new URLSearchParams(cleaned), { replace: true });
+    };
+
+    void (async () => {
+      const { data, error } = await supabase
+        .from("leads")
+        .select("*")
+        .eq("id", deepLink.leadId)
+        .eq("status", "lost")
+        .is("deleted_at", null)
+        .maybeSingle();
+
+      if (cancelled || lostLeadRequestIdRef.current !== requestId) return;
+      if (error || !data) {
+        setReadOnlyLostLeadLoading(false);
+        clearInvalidDeepLink();
+        toast({
+          title: "Lead not found or you do not have access.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      const { data: activityRows, error: activityError } = await supabase
+        .from("activity_log")
+        .select("id, title, description, user_name, activity_timestamp")
+        .eq("lead_id", deepLink.leadId)
+        .order("activity_timestamp", { ascending: false });
+
+      if (cancelled || lostLeadRequestIdRef.current !== requestId) return;
+      if (activityError) {
+        console.warn("[leads] Read-only lost-lead activity lookup failed.", activityError);
+      }
+      setReadOnlyLostLeadActivity(activityRows || []);
+      setReadOnlyLostLead(data);
+      setReadOnlyLostLeadLoading(false);
+    })();
+
+    return () => {
+      cancelled = true;
+      if (lostLeadRequestIdRef.current === requestId) {
+        lostLeadRequestIdRef.current += 1;
+      }
+    };
+  }, [currentSearch, canSeeArchive, setSearchParams, toast]);
+
+  const handleLeadsTabChange = (value: string) => {
+    setActiveTab(value as "active" | "archive" | "recycle-bin");
+    const cleaned = cleanLostLeadDeepLinkSearch(currentSearch, "manual-tab-switch");
+    if (cleaned !== currentSearch) {
+      setSearchParams(new URLSearchParams(cleaned), { replace: true });
+    }
+  };
+
+  const closeReadOnlyLostLead = () => {
+    setReadOnlyLostLead(null);
+    setReadOnlyLostLeadActivity([]);
+    setReadOnlyLostLeadLoading(false);
+    const cleaned = cleanLostLeadDeepLinkSearch(currentSearch, "manual-tab-switch");
+    setSearchParams(new URLSearchParams(cleaned), { replace: true });
+  };
 
   const handleAddLead = async (formData: any, generatedTask: any) => {
     try {
@@ -467,7 +570,7 @@ const Leads = () => {
           )}
         </div>
 
-        <Tabs defaultValue="active">
+        <Tabs value={activeTab} onValueChange={handleLeadsTabChange}>
           <TabsList className="w-full justify-start overflow-x-auto">
             <TabsTrigger value="active">Active Leads</TabsTrigger>
             {canSeeArchive && (
@@ -542,6 +645,103 @@ const Leads = () => {
           onOpenChange={setBulkUploadDialogOpen}
           onLeadsCreated={handleBulkUploadComplete}
         />
+
+        <Dialog
+          open={readOnlyLostLeadLoading || Boolean(readOnlyLostLead)}
+          onOpenChange={(open) => {
+            if (!open) closeReadOnlyLostLead();
+          }}
+        >
+          <DialogContent className="max-w-3xl">
+            <DialogHeader>
+              <DialogTitle>Archived Lead Details — Read Only</DialogTitle>
+            </DialogHeader>
+            {readOnlyLostLeadLoading ? (
+              <div className="py-10 text-center text-sm text-muted-foreground">
+                Loading archived lead details…
+              </div>
+            ) : readOnlyLostLead ? (
+              <div className="max-h-[70vh] space-y-5 overflow-y-auto">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <p className="text-xs font-medium uppercase text-muted-foreground">Lead Name</p>
+                    <p className="text-sm font-medium">{readOnlyLostLead.name || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium uppercase text-muted-foreground">Phone</p>
+                    <p className="text-sm">{readOnlyLostLead.phone || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium uppercase text-muted-foreground">Email</p>
+                    <p className="text-sm">{readOnlyLostLead.email || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium uppercase text-muted-foreground">Firm</p>
+                    <p className="text-sm">{readOnlyLostLead.firm_name || "—"}</p>
+                  </div>
+                  <div className="sm:col-span-2">
+                    <p className="text-xs font-medium uppercase text-muted-foreground">Address / Site</p>
+                    <p className="text-sm">{readOnlyLostLead.address || readOnlyLostLead.site_location || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium uppercase text-muted-foreground">Lost Reason</p>
+                    <p className="text-sm">{readOnlyLostLead.lost_reason || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium uppercase text-muted-foreground">Lost Date</p>
+                    <p className="text-sm">
+                      {readOnlyLostLead.lost_at
+                        ? new Date(readOnlyLostLead.lost_at).toLocaleString("en-IN", {
+                            timeZone: "Asia/Kolkata",
+                          })
+                        : "—"}
+                    </p>
+                  </div>
+                  {readOnlyLostLead.lost_reason_notes ? (
+                    <div className="sm:col-span-2">
+                      <p className="text-xs font-medium uppercase text-muted-foreground">Lost Notes</p>
+                      <p className="mt-1 whitespace-pre-wrap text-sm">{readOnlyLostLead.lost_reason_notes}</p>
+                    </div>
+                  ) : null}
+                </div>
+                <section className="space-y-2 border-t pt-4">
+                  <h3 className="text-sm font-semibold">Lead Notes</h3>
+                  <p className="whitespace-pre-wrap text-sm text-muted-foreground">
+                    {readOnlyLostLead.notes || "No lead notes recorded."}
+                  </p>
+                </section>
+                <section className="space-y-2 border-t pt-4">
+                  <h3 className="text-sm font-semibold">Activity History</h3>
+                  {readOnlyLostLeadActivity.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">No activity recorded for this lead.</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {readOnlyLostLeadActivity.map((entry) => (
+                        <div key={entry.id} className="rounded-md border p-3">
+                          <p className="text-sm font-medium">{entry.title || "Activity"}</p>
+                          {entry.description ? (
+                            <p className="mt-1 whitespace-pre-wrap text-sm text-muted-foreground">{entry.description}</p>
+                          ) : null}
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            {entry.user_name || "—"}
+                            {entry.activity_timestamp
+                              ? " · " + new Date(entry.activity_timestamp).toLocaleString("en-IN", {
+                                  timeZone: "Asia/Kolkata",
+                                })
+                              : ""}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+            ) : null}
+            <DialogFooter>
+              <Button variant="outline" onClick={closeReadOnlyLostLead}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </div>
     </DashboardLayout>
   );

@@ -22,6 +22,8 @@ import { useKitActivityLog } from '@/hooks/useKitActivityLog';
 import { useTasks } from '@/hooks/useTasks';
 import { useReminders } from '@/hooks/useReminders';
 import { useAuth } from '@/contexts/AuthContext';
+import { useToast } from '@/hooks/use-toast';
+import { resolveSafeStaffName } from '@/lib/staffAttribution';
 import { KitActivationDialog } from './KitActivationDialog';
 import { KitTouchCard } from './KitTouchCard';
 import { KitTouchCompleteDialog } from './KitTouchCompleteDialog';
@@ -65,7 +67,8 @@ export function KitProfileTab({
   const [addTouchOpen, setAddTouchOpen] = useState(false);
   const [editingTouch, setEditingTouch] = useState<KitTouch | null>(null);
   
-  const { user, profile } = useAuth();
+  const { profile } = useAuth();
+  const { toast } = useToast();
   const { staffMembers } = useActiveStaff();
   const { addTask } = useTasks();
   const { addReminder } = useReminders();
@@ -160,6 +163,18 @@ export function KitProfileTab({
     taskTitle?: string,
     createReminder?: boolean
   ) => {
+    const reminderActorName =
+      createTask && createReminder
+        ? resolveSafeStaffName(null, profile?.full_name ?? null)
+        : null;
+    if (createTask && createReminder && !reminderActorName) {
+      toast({
+        title: "Unable to verify your staff profile name. Please refresh and try again.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     const result = await activateKit({ entityType, entityId, presetId: presetId || null, assignedTo, maxCycles, customSequence, skipWeekends });
     await logKitActivated({
       entityType,
@@ -211,7 +226,7 @@ export function KitProfileTab({
                   entity_type: entityType,
                   entity_id: entityId,
                   assigned_to: touch.assigned_to || assignedTo,
-                    created_by: profile?.full_name || user?.email || 'System',
+                    created_by: reminderActorName as string,
                 });
                 createdReminderId = reminder?.id || null;
               }
@@ -387,6 +402,17 @@ export function KitProfileTab({
     taskTitle?: string;
     createReminder?: boolean;
   }) => {
+    const reminderActorName =
+      data.createTask && Boolean(data.taskTitle) && data.createReminder
+        ? resolveSafeStaffName(null, profile?.full_name ?? null)
+        : null;
+    if (data.createTask && Boolean(data.taskTitle) && data.createReminder && !reminderActorName) {
+      toast({
+        title: "Unable to verify your staff profile name. Please refresh and try again.",
+        variant: "destructive",
+      });
+      return;
+    }
     if (!subscription) return;
     
     const createdTouch = await addTouch({
@@ -435,7 +461,7 @@ export function KitProfileTab({
             entity_type: entityType,
             entity_id: entityId,
             assigned_to: data.assignedTo,
-            created_by: profile?.full_name || user?.email || 'System',
+            created_by: reminderActorName as string,
           });
           createdReminderId = reminder?.id || null;
         }

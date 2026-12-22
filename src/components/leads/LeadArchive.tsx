@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -32,10 +32,14 @@ import { Loader2, Search, Eye, RefreshCw, CalendarIcon, Archive, Clock } from "l
 import { format, formatDistanceToNow } from "date-fns";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useSearchParams } from "react-router-dom";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { fetchAllPages } from "@/lib/supabasePagination";
 import { buildDynamicFilterOptions, matchesDynamicOptionFilter } from "@/lib/filterOptions";
+import {
+  cleanLostLeadDeepLinkSearch,
+  resolveLostLeadDeepLinkState,
+} from "@/lib/lostLeadDeepLink";
 
 interface ArchivedLead {
   id: string;
@@ -88,8 +92,8 @@ const formatIstDateTime = (value: string | null | undefined): string =>
 
 export function LeadArchive() {
   const { toast } = useToast();
-  const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const deepLinkRequestIdRef = useRef(0);
   const [leads, setLeads] = useState<ArchivedLead[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
@@ -102,6 +106,12 @@ export function LeadArchive() {
   const [isReengaging, setIsReengaging] = useState(false);
   const [selectedLead, setSelectedLead] = useState<ArchivedLead | null>(null);
   const [newReengageDate, setNewReengageDate] = useState<Date | undefined>();
+
+  const closeViewingLead = () => {
+    setViewingLead(null);
+    const cleaned = cleanLostLeadDeepLinkSearch(searchParams.toString(), "dialog-close");
+    setSearchParams(new URLSearchParams(cleaned), { replace: true });
+  };
 
   const fetchArchivedLeads = async () => {
     setLoading(true);
@@ -132,17 +142,58 @@ export function LeadArchive() {
   }, []);
 
   useEffect(() => {
-    const targetLeadId = searchParams.get("leadId");
-    const isArchiveView = searchParams.get("archive") === "true";
-    if (!targetLeadId || !isArchiveView || leads.length === 0) return;
-    const target = leads.find((l) => l.id === targetLeadId);
-    if (target) {
-      setViewingLead(target);
-      const newParams = new URLSearchParams(searchParams);
-      newParams.delete("leadId");
-      navigate({ search: newParams.toString() }, { replace: true });
+    const deepLink = resolveLostLeadDeepLinkState(searchParams.toString(), true);
+    if (!deepLink.archiveRequested || !deepLink.leadId) return;
+
+    const requestId = deepLinkRequestIdRef.current + 1;
+    deepLinkRequestIdRef.current = requestId;
+    let cancelled = false;
+
+    const clearLeadIdFromUrl = () => {
+      const cleaned = cleanLostLeadDeepLinkSearch(searchParams.toString(), "dialog-close");
+      setSearchParams(new URLSearchParams(cleaned), { replace: true });
+    };
+    const localLead = leads.find((lead) => lead.id === deepLink.leadId);
+    if (localLead) {
+      setViewingLead(localLead);
+      clearLeadIdFromUrl();
+      return () => {
+        cancelled = true;
+        if (deepLinkRequestIdRef.current === requestId) {
+          deepLinkRequestIdRef.current += 1;
+        }
+      };
     }
-  }, [searchParams, leads, navigate]);
+
+    // Resolve the one requested row immediately; never wait for fetchAllPages().
+    void supabase
+      .from("leads")
+      .select("*")
+      .eq("id", deepLink.leadId)
+      .eq("status", "lost")
+      .is("deleted_at", null)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (cancelled || deepLinkRequestIdRef.current !== requestId) return;
+        if (error || !data) {
+          toast({
+            title: "Lead not found or you do not have access.",
+            variant: "destructive",
+          });
+          clearLeadIdFromUrl();
+          return;
+        }
+        setViewingLead(data as unknown as ArchivedLead);
+        clearLeadIdFromUrl();
+      });
+
+    return () => {
+      cancelled = true;
+      if (deepLinkRequestIdRef.current === requestId) {
+        deepLinkRequestIdRef.current += 1;
+      }
+    };
+  }, [searchParams, leads, setSearchParams, toast]);
 
   useEffect(() => {
     if (!viewingLead) {
@@ -250,14 +301,6 @@ export function LeadArchive() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-12">
-        <Loader2 className="h-6 w-6 animate-spin" />
-      </div>
-    );
-  }
-
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-3">
@@ -283,7 +326,11 @@ export function LeadArchive() {
         </Select>
       </div>
 
-      {filteredLeads.length === 0 ? (
+      {loading ? (
+        <div className="flex items-center justify-center py-12">
+          <Loader2 className="h-6 w-6 animate-spin" />
+        </div>
+      ) : filteredLeads.length === 0 ? (
         <div className="text-center py-12 text-muted-foreground">
           <Archive className="h-12 w-12 mx-auto mb-4 opacity-50" />
           <p>No archived leads found.</p>
@@ -402,7 +449,7 @@ export function LeadArchive() {
       )}
 
       {/* View Lead Details Dialog */}
-      <Dialog open={!!viewingLead} onOpenChange={(open) => !open && setViewingLead(null)}>
+      <Dialog open={!!viewingLead} onOpenChange={(open) => !open && closeViewingLead()}>
         <DialogContent className="max-w-3xl">
           <DialogHeader>
             <DialogTitle>Archived Lead Details</DialogTitle>
@@ -504,7 +551,7 @@ export function LeadArchive() {
             </Tabs>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setViewingLead(null)}>
+            <Button variant="outline" onClick={closeViewingLead}>
               Close
             </Button>
           </DialogFooter>
