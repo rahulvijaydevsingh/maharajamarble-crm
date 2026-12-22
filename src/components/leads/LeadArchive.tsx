@@ -122,6 +122,7 @@ export function LeadArchive() {
           .from("leads")
           .select("*")
           .eq("status", "lost")
+          .is("deleted_at", null)
           .order("lost_at", { ascending: false })
           .order("id", { ascending: false })
           .range(from, to);

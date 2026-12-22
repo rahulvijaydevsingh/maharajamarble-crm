@@ -59,7 +59,7 @@ const Leads = () => {
   const { canCreate } = usePermissions();
   const { staffMembers } = useActiveStaff();
   const { logStaffAction } = useStaffActivityLog();
-  const { role, isAdmin, user, profile } = useAuth();
+  const { role, roleResolved, isAdmin, user, profile } = useAuth();
   const canSeeRecycleBin = isAdmin() || role === "manager";
   const canSeeArchive = isAdmin() || role === "manager";
   const [searchParams, setSearchParams] = useSearchParams();
@@ -71,6 +71,7 @@ const Leads = () => {
   const currentSearch = searchParams.toString();
 
   useEffect(() => {
+    if (!roleResolved) return;
     const deepLink = resolveLostLeadDeepLinkState(currentSearch, canSeeArchive);
     if (deepLink.archiveRequested && canSeeArchive) {
       setActiveTab("archive");
@@ -102,38 +103,45 @@ const Leads = () => {
     };
 
     void (async () => {
-      const { data, error } = await supabase
-        .from("leads")
-        .select("*")
-        .eq("id", deepLink.leadId)
-        .eq("status", "lost")
-        .is("deleted_at", null)
-        .maybeSingle();
+      try {
+        const { data, error } = await supabase
+          .from("leads")
+          .select("*")
+          .eq("id", deepLink.leadId)
+          .eq("status", "lost")
+          .is("deleted_at", null)
+          .maybeSingle();
 
-      if (cancelled || lostLeadRequestIdRef.current !== requestId) return;
-      if (error || !data) {
+        if (cancelled || lostLeadRequestIdRef.current !== requestId) return;
+        if (error || !data) {
+          setReadOnlyLostLeadLoading(false);
+          clearInvalidDeepLink();
+          toast({
+            title: "Lead not found or you do not have access.",
+            variant: "destructive",
+          });
+          return;
+        }
+
+        const { data: activityRows, error: activityError } = await supabase
+          .from("activity_log")
+          .select("id, title, description, user_name, activity_timestamp")
+          .eq("lead_id", deepLink.leadId)
+          .order("activity_timestamp", { ascending: false });
+
+        if (cancelled || lostLeadRequestIdRef.current !== requestId) return;
+        if (activityError) {
+          console.warn("[leads] Read-only lost-lead activity lookup failed.", activityError);
+        }
+        setReadOnlyLostLeadActivity(activityRows || []);
+        setReadOnlyLostLead(data);
+        setReadOnlyLostLeadLoading(false);
+      } catch {
+        if (cancelled || lostLeadRequestIdRef.current !== requestId) return;
         setReadOnlyLostLeadLoading(false);
         clearInvalidDeepLink();
-        toast({
-          title: "Lead not found or you do not have access.",
-          variant: "destructive",
-        });
-        return;
+        toast({ title: "Lead not found or you do not have access.", variant: "destructive" });
       }
-
-      const { data: activityRows, error: activityError } = await supabase
-        .from("activity_log")
-        .select("id, title, description, user_name, activity_timestamp")
-        .eq("lead_id", deepLink.leadId)
-        .order("activity_timestamp", { ascending: false });
-
-      if (cancelled || lostLeadRequestIdRef.current !== requestId) return;
-      if (activityError) {
-        console.warn("[leads] Read-only lost-lead activity lookup failed.", activityError);
-      }
-      setReadOnlyLostLeadActivity(activityRows || []);
-      setReadOnlyLostLead(data);
-      setReadOnlyLostLeadLoading(false);
     })();
 
     return () => {
@@ -142,7 +150,7 @@ const Leads = () => {
         lostLeadRequestIdRef.current += 1;
       }
     };
-  }, [currentSearch, canSeeArchive, setSearchParams, toast]);
+  }, [currentSearch, canSeeArchive, roleResolved, setSearchParams, toast]);
 
   const handleLeadsTabChange = (value: string) => {
     setActiveTab(value as "active" | "archive" | "recycle-bin");

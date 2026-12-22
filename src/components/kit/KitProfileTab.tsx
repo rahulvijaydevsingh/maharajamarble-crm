@@ -66,13 +66,13 @@ export function KitProfileTab({
   const [cycleCompleteOpen, setCycleCompleteOpen] = useState(false);
   const [addTouchOpen, setAddTouchOpen] = useState(false);
   const [editingTouch, setEditingTouch] = useState<KitTouch | null>(null);
-  
+
   const { profile } = useAuth();
   const { toast } = useToast();
   const { staffMembers } = useActiveStaff();
   const { addTask } = useTasks();
   const { addReminder } = useReminders();
-  
+
   const {
     subscription,
     loading: subLoading,
@@ -89,7 +89,7 @@ export function KitProfileTab({
     isCreatingCycle,
     isCompleting,
   } = useKitSubscriptions(entityType, entityId);
-  
+
   const {
     touches,
     nextTouch,
@@ -128,7 +128,7 @@ export function KitProfileTab({
     logTaskCreatedFromKit,
     logReminderCreatedFromKit,
   } = useKitActivityLog();
-  
+
   // Map touch method to KIT task type
   const getKitTaskType = (method: string): string => {
     const map: Record<string, string> = {
@@ -162,7 +162,7 @@ export function KitProfileTab({
     createTask?: boolean,
     taskTitle?: string,
     createReminder?: boolean
-  ) => {
+  ): Promise<boolean> => {
     const reminderActorName =
       createTask && createReminder
         ? resolveSafeStaffName(null, profile?.full_name ?? null)
@@ -172,7 +172,7 @@ export function KitProfileTab({
         title: "Unable to verify your staff profile name. Please refresh and try again.",
         variant: "destructive",
       });
-      return;
+      return false;
     }
 
     const result = await activateKit({ entityType, entityId, presetId: presetId || null, assignedTo, maxCycles, customSequence, skipWeekends });
@@ -190,7 +190,7 @@ export function KitProfileTab({
         // Query newly created touches for this subscription
         const subId = typeof result === 'string' ? result : (result as any)?.id;
         if (!subId) throw new Error('No subscription ID returned');
-        
+
         const { data: newTouches } = await supabase
           .from('kit_touches')
           .select('*')
@@ -268,27 +268,28 @@ export function KitProfileTab({
         console.error('Failed to create per-touch tasks:', err);
       }
     }
+    return true;
   };
-  
+
   const handlePause = async (pauseUntil?: string, pauseReason?: string) => {
     if (!subscription) return;
     await pauseSubscription({ subscriptionId: subscription.id, pauseUntil, pauseReason });
     await logKitPaused({ entityType, entityId, entityName, pauseReason, pauseUntil });
   };
-  
+
   const handleResume = async () => {
     if (!subscription) return;
     await resumeSubscription(subscription.id);
     await logKitResumed({ entityType, entityId, entityName });
   };
-  
+
   const handleCancel = async () => {
     if (!subscription) return;
     await cancelSubscription(subscription.id);
     await logKitCancelled({ entityType, entityId, entityName });
     setCancelConfirmOpen(false);
   };
-  
+
   const handleCompleteTouch = async (
     outcome: string,
     notes?: string,
@@ -311,13 +312,13 @@ export function KitProfileTab({
       linkedTaskId: completeDialogTouch.linked_task_id || undefined,
     });
     setCompleteDialogTouch(null);
-    
+
     // Check if cycle is complete with user_defined behavior
     if (result.cycleComplete && result.behavior === 'user_defined') {
       setCycleCompleteOpen(true);
     }
   };
-  
+
   const handleSnoozeTouch = async (snoozeUntil: string) => {
     if (!completeDialogTouch) return;
     await snoozeTouch({ touchId: completeDialogTouch.id, snoozeUntil });
@@ -341,7 +342,7 @@ export function KitProfileTab({
       snoozeUntil,
     });
   };
-  
+
   const handleRescheduleTouch = async (newDate: string) => {
     if (!completeDialogTouch) return;
     await rescheduleTouch({ touchId: completeDialogTouch.id, newDate });
@@ -374,7 +375,7 @@ export function KitProfileTab({
       entityName,
       method: touch.method,
     });
-    
+
     // Check if cycle is complete with user_defined behavior
     if (result.cycleComplete && result.behavior === 'user_defined') {
       setCycleCompleteOpen(true);
@@ -401,7 +402,7 @@ export function KitProfileTab({
     createTask?: boolean;
     taskTitle?: string;
     createReminder?: boolean;
-  }) => {
+  }): Promise<boolean> => {
     const reminderActorName =
       data.createTask && Boolean(data.taskTitle) && data.createReminder
         ? resolveSafeStaffName(null, profile?.full_name ?? null)
@@ -411,10 +412,10 @@ export function KitProfileTab({
         title: "Unable to verify your staff profile name. Please refresh and try again.",
         variant: "destructive",
       });
-      return;
+      return false;
     }
-    if (!subscription) return;
-    
+    if (!subscription) return false;
+
     const createdTouch = await addTouch({
       subscriptionId: subscription.id,
       method: data.method,
@@ -422,7 +423,7 @@ export function KitProfileTab({
       scheduledTime: data.scheduledTime,
       assignedTo: data.assignedTo,
     });
-    
+
     // Log the touch addition
     await logTouchAdded({
       entityType,
@@ -431,7 +432,7 @@ export function KitProfileTab({
       method: data.method as KitTouchMethod,
       scheduledDate: data.scheduledDate,
     });
-    
+
     // Create task if requested
     if (data.createTask && data.taskTitle) {
       try {
@@ -449,9 +450,9 @@ export function KitProfileTab({
           related_entity_type: entityType,
           related_entity_id: entityId,
         });
-        
+
         let createdReminderId: string | null = null;
-        
+
         // Create reminder if requested
         if (data.createReminder) {
           const reminder = await addReminder({
@@ -465,7 +466,7 @@ export function KitProfileTab({
           });
           createdReminderId = reminder?.id || null;
         }
-        
+
         // Link task and reminder back to the touch
         const touchId = createdTouch?.id;
         if (touchId) {
@@ -475,7 +476,7 @@ export function KitProfileTab({
           } = {};
           if (createdTask?.id) touchUpdates.linked_task_id = createdTask.id;
           if (createdReminderId) touchUpdates.linked_reminder_id = createdReminderId;
-          
+
           if (Object.keys(touchUpdates).length > 0) {
             await supabase
               .from('kit_touches')
@@ -483,7 +484,7 @@ export function KitProfileTab({
               .eq('id', touchId);
           }
         }
-        
+
         // Log task creation
         await logTaskCreatedFromKit({
           entityType,
@@ -492,7 +493,7 @@ export function KitProfileTab({
           taskTitle: data.taskTitle,
           taskId: createdTask?.id,
         });
-        
+
         if (data.createReminder) {
           await logReminderCreatedFromKit({
             entityType,
@@ -506,8 +507,9 @@ export function KitProfileTab({
         console.error('Failed to create task/reminder for added touch:', err);
       }
     }
-    
+
     setAddTouchOpen(false);
+    return true;
   };
 
   // Handler for editing a touch
@@ -518,7 +520,7 @@ export function KitProfileTab({
     assignedTo: string;
   }) => {
     if (!editingTouch) return;
-    
+
     // Track changes for logging
     const changes: string[] = [];
     if (editingTouch.method !== data.method) {
@@ -533,7 +535,7 @@ export function KitProfileTab({
     if (editingTouch.assigned_to !== data.assignedTo) {
       changes.push(`Assigned to: ${editingTouch.assigned_to} → ${data.assignedTo}`);
     }
-    
+
     await updateTouch({
       touchId: editingTouch.id,
       updates: {
@@ -574,7 +576,7 @@ export function KitProfileTab({
         console.error('Failed to sync linked reminder:', e);
       }
     }
-    
+
     // Log the edit if there were changes
     if (changes.length > 0) {
       await logTouchEdited({
@@ -586,7 +588,7 @@ export function KitProfileTab({
         linkedTaskId: editingTouch.linked_task_id || undefined,
       });
     }
-    
+
     setEditingTouch(null);
   };
 
@@ -618,7 +620,7 @@ export function KitProfileTab({
     });
     setCycleCompleteOpen(false);
   };
-  
+
   if (subLoading) {
     return (
       <div className="flex items-center justify-center h-48">
@@ -626,7 +628,7 @@ export function KitProfileTab({
       </div>
     );
   }
-  
+
   // Inactive state - no subscription
   if (!subscription) {
     return (
@@ -644,7 +646,7 @@ export function KitProfileTab({
           <HeartHandshake className="h-4 w-4 mr-2" />
           Enable Keep in Touch
         </Button>
-        
+
         <KitActivationDialog
           open={activationOpen}
           onOpenChange={setActivationOpen}
@@ -658,12 +660,12 @@ export function KitProfileTab({
       </div>
     );
   }
-  
+
   const preset = subscription.preset;
   const totalSteps = preset?.touch_sequence?.length || touches.length;
   const statusColor = KIT_SUBSCRIPTION_STATUS_COLORS[subscription.status];
   const statusLabel = KIT_SUBSCRIPTION_STATUS_LABELS[subscription.status];
-  
+
   return (
     <div className="space-y-6">
       {/* Header Card */}
@@ -725,7 +727,7 @@ export function KitProfileTab({
         </CardHeader>
         <CardContent className="space-y-4">
           <KitProgressIndicator subscription={subscription} totalSteps={totalSteps} />
-          
+
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm">
             <div>
               <p className="text-muted-foreground">Started</p>
@@ -757,7 +759,7 @@ export function KitProfileTab({
           </div>
         </CardContent>
       </Card>
-      
+
       {/* Upcoming Touch */}
       {nextTouch && subscription.status === 'active' && (
         <div className="space-y-3">
@@ -783,7 +785,7 @@ export function KitProfileTab({
           />
         </div>
       )}
-      
+
       {/* Touch History */}
       {completedTouches.length > 0 && (
         <div className="space-y-3">
@@ -800,7 +802,7 @@ export function KitProfileTab({
           </div>
         </div>
       )}
-      
+
       {/* Add Touch Button - always visible when subscription is active */}
       {subscription.status === 'active' && (
         <div className="flex justify-end">
@@ -850,7 +852,7 @@ export function KitProfileTab({
           </div>
         </div>
       )}
-      
+
       {/* Add Touch Dialog */}
       <AddTouchDialog
         open={addTouchOpen}
@@ -870,7 +872,7 @@ export function KitProfileTab({
         onSave={handleEditTouch}
         isLoading={isUpdating}
       />
-      
+
       {/* Dialogs */}
       <KitTouchCompleteDialog
         open={!!completeDialogTouch}
@@ -883,7 +885,7 @@ export function KitProfileTab({
         onReschedule={handleRescheduleTouch}
         isLoading={isTouchCompleting || isSnoozing || isRescheduling}
       />
-      
+
       <KitPauseDialog
         open={pauseOpen}
         onOpenChange={setPauseOpen}
@@ -901,7 +903,7 @@ export function KitProfileTab({
         onStop={handleStopSubscription}
         isLoading={isCreatingCycle || isCompleting}
       />
-      
+
       <AlertDialog open={cancelConfirmOpen} onOpenChange={setCancelConfirmOpen}>
         <AlertDialogContent className="z-[100]">
           <AlertDialogHeader>

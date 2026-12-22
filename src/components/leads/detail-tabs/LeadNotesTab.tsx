@@ -56,6 +56,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
 
   useEffect(() => {
     loadedLeadIdRef.current = lead.id;
+    setIsSaving(false);
     const draft = restoreLeadNoteDraft(lead.id);
     setNewNote(draft);
     setHasRestoredDraft(Boolean(draft.trim()));
@@ -77,15 +78,17 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
   };
 
   const loadNotes = useCallback(async () => {
+    const targetLeadId = lead.id;
     setLoading(true);
     try {
       const { data, error } = await supabase
         .from('activity_log')
         .select('id, description, user_name, activity_timestamp, metadata')
-        .eq('lead_id', lead.id)
+        .eq('lead_id', targetLeadId)
         .eq('activity_type', 'custom_note')
         .order('activity_timestamp', { ascending: false });
       if (error) throw error;
+      if (loadedLeadIdRef.current !== targetLeadId) return;
       const savedNotes: Note[] = (data || []).map((row) => ({
         id: row.id,
         content: row.description || '',
@@ -95,6 +98,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
       }));
       setNotes(savedNotes);
     } catch (error) {
+      if (loadedLeadIdRef.current !== targetLeadId) return;
       console.error('[lead notes] Failed to load persisted notes.', error);
       toast({
         title: 'Unable to load notes',
@@ -102,7 +106,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         variant: 'destructive',
       });
     } finally {
-      setLoading(false);
+      if (loadedLeadIdRef.current === targetLeadId) setLoading(false);
     }
   }, [lead.id, toast]);
 
@@ -113,6 +117,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
   const handleAddNote = async () => {
     const content = newNote.trim();
     if (!content || isSaving) return;
+    const targetLeadId = lead.id;
     setIsSaving(true);
     try {
       const userName = await resolveCanonicalActivityActorName({
@@ -123,7 +128,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
       const { data, error } = await supabase
         .from('activity_log')
         .insert({
-          lead_id: lead.id,
+          lead_id: targetLeadId,
           activity_type: 'custom_note',
           activity_category: 'note',
           title: 'Note Added',
@@ -144,15 +149,17 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         createdAt: data.activity_timestamp || new Date().toISOString(),
         metadata: toNoteMetadata(data.metadata, { pinned: false }),
       };
-      setNotes((previous) => sortLeadActivityNotes([saved, ...previous]));
-      clearLeadNoteDraft(lead.id);
-      setNewNote('');
-      setHasRestoredDraft(false);
-      setIsAdding(false);
+      clearLeadNoteDraft(targetLeadId);
+      if (loadedLeadIdRef.current === targetLeadId) {
+        setNotes((previous) => sortLeadActivityNotes([saved, ...previous]));
+        setNewNote('');
+        setHasRestoredDraft(false);
+        setIsAdding(false);
+      }
 
       try {
         if (user) {
-          await logToStaffActivity('add_note', user.email || '', user.id, 'Added a lead note', 'lead', lead.id, {
+          await logToStaffActivity('add_note', user.email || '', user.id, 'Added a lead note', 'lead', targetLeadId, {
             activity_id: saved.id,
           });
         }
@@ -160,6 +167,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         console.warn('[lead notes] Staff audit mirror failed.', staffLogError);
       }
     } catch (error) {
+      if (loadedLeadIdRef.current !== targetLeadId) return;
       console.error('[lead notes] Failed to save note.', error);
       toast({
         title: 'Unable to save note',
@@ -167,7 +175,7 @@ export function LeadNotesTab({ lead }: LeadNotesTabProps) {
         variant: 'destructive',
       });
     } finally {
-      setIsSaving(false);
+      if (loadedLeadIdRef.current === targetLeadId) setIsSaving(false);
     }
   };
 

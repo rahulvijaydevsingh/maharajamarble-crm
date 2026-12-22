@@ -56,7 +56,7 @@ export function AddQuotationDialog({open,onOpenChange,editQuotation,prefillData,
     notes:formData.notes,
     terms_and_conditions:formData.terms_and_conditions,
     status:formData.status,
-    assigned_to:staffFullName
+    assigned_to:(editQuotation ? resolveSafeStaffName(editQuotation.assigned_to, null) : null) ?? staffFullName
    };
    const data=items.map(({id,...x})=>x);
    let saved:Quotation|null=null;
@@ -79,7 +79,7 @@ export function AddQuotationDialog({open,onOpenChange,editQuotation,prefillData,
     ?{title:'Quotation saved with attachment warning',description:'The quotation was saved, but some attachment changes could not be completed.',variant:'destructive'}
     :{title:'Quotation saved',description:'Quotation and attachments were saved successfully.'});
   }catch(err){
-   const message=err instanceof Error?err.message:'Please try again.';
+   const message = err instanceof Error ? err.message : (typeof (err as { message?: unknown })?.message === 'string' && (err as { message: string }).message) ? (err as { message: string }).message : 'Please try again.';
    toast({title:'Could not save quotation',description:message,variant:'destructive'});
   }finally{
    setIsSubmitting(false);
