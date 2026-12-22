@@ -18,6 +18,13 @@ import { useToast } from '@/hooks/use-toast';
 import { normalizePhone10 } from '@/lib/phone';
 import { supabase } from '@/integrations/supabase/client';
 import { requireSafeStaffName } from '@/mobile/lib/staffAttribution';
+import { mapDesignationToProfessionalType } from '@/lib/professionalResolver';
+import { buildReferralLinkInsert } from '@/lib/professionalLeadAssociations';
+import {
+  createLeadAndRegisterProfessionalLink,
+  getOutboxProfessionalContacts,
+  registerProfessionalLinksForLead,
+} from '@/mobile/lib/outboxProfessionalRegistration';
 import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment } from '@/lib/leadCollaboration';
 import { runWithRecoveryLock } from '@/mobile/outbox/recoveryLock';
 
@@ -129,15 +136,22 @@ async function activityMutationExists(clientMutationId: string | undefined): Pro
  * True when a lead with the same phone and the same owner was created inside
  * the replay window — the first attempt landed and only the response was lost.
  */
-async function recentLeadExists(phone: string, createdBy: string): Promise<boolean> {
+async function findRecentLeadForReplay(phone: string, createdBy: string): Promise<{ id: string } | null> {
   const windowStart = new Date(Date.now() - OUTBOX_LEAD_REPLAY_WINDOW_MS).toISOString();
   const { data, error } = await supabase
     .from('leads')
-    .select('id, phone, created_by, created_at')
+    .select('id, phone, created_by, created_at, status, deleted_at')
     .gte('created_at', windowStart)
+    .is('deleted_at', null)
+    .neq('status', 'deleted')
     .limit(100);
   if (error) throw error;
-  return (data ?? []).some((lead) => isDuplicateLeadForReplay(lead, phone, createdBy));
+  const existing = (data ?? []).find((lead) =>
+    lead.deleted_at == null &&
+    String(lead.status ?? '').toLowerCase() !== 'deleted' &&
+    isDuplicateLeadForReplay(lead, phone, createdBy)
+  );
+  return existing ? { id: existing.id } : null;
 }
 
 /** True when an identical reminder already exists. */
@@ -326,9 +340,9 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
           // Idempotent replay: the first attempt may have landed without the
           // response ever reaching the device.
           const phone10 = normalizePhone10(readMutationPhone(payload));
-          if (phone10) {
-            if (await recentLeadExists(phone10, creatorValue)) return { ok: true };
-          }
+          const recoveredLead = phone10
+            ? await findRecentLeadForReplay(phone10, creatorValue)
+            : null;
 
           const { forceSave, ...leadPayload } = toRecord(payload.lead);
           // A queued lead can never be attributed without a staff full name.
@@ -336,14 +350,169 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
           if (!creatorValue) {
             throw new Error(OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE);
           }
-          await addLead(
-            {
-              ...leadPayload,
-              created_by: creatorValue,
-            } as unknown as Parameters<typeof addLead>[0],
-            // The outbox reports the failure once, through the drawer.
-            { suppressToast: true },
-          );
+          const replayLeadPayload: Record<string, unknown> & {
+            created_by: string;
+            designation?: unknown;
+            additional_contacts?: unknown;
+            referred_by?: unknown;
+          } = {
+            ...leadPayload,
+            created_by: creatorValue,
+          };
+          const linkRegistrationDeps = {
+            registerProfessionalLink: async (
+              createdLead: { id: string },
+              newLeadPayload: Record<string, unknown> & {
+                created_by: string;
+                designation?: unknown;
+                additional_contacts?: unknown;
+                referred_by?: unknown;
+              },
+            ) => {
+              const candidates = getOutboxProfessionalContacts(
+                newLeadPayload as Record<string, unknown>,
+              );
+              const errors: string[] = [];
+              const linkedRows = new Map<string, {
+                lead_id: string;
+                professional_id: string;
+                is_primary_contact: boolean;
+                contact_designation: string;
+              }>();
+              const phoneToProfessionalId = new Map<string, string>();
+
+              const findActiveProfessional = async (phone10: string): Promise<string | null> => {
+                if (phoneToProfessionalId.has(phone10)) return phoneToProfessionalId.get(phone10) ?? null;
+                const lookup = await supabase
+                  .from('professionals')
+                  .select('id')
+                  .eq('status', 'active')
+                  .or(`phone.eq.${phone10},alternate_phone.eq.${phone10}`)
+                  .limit(2);
+                if (lookup.error) throw lookup.error;
+                if ((lookup.data || []).length > 1) {
+                  throw new Error('More than one active professional matches this phone. The link needs manual review.');
+                }
+                const professionalId = lookup.data?.[0]?.id ?? null;
+                if (professionalId) phoneToProfessionalId.set(phone10, professionalId);
+                return professionalId;
+              };
+
+              for (const candidate of candidates) {
+                try {
+                  const phone10 = normalizePhone10(candidate.phone);
+                  let professionalId = candidate.professionalId;
+                  if (!professionalId) {
+                    if (!phone10) continue;
+                    professionalId = await findActiveProfessional(phone10);
+                  }
+
+                  if (!professionalId) {
+                    if (!phone10) continue;
+                    const alternatePhone = normalizePhone10(candidate.alternatePhone);
+                    const rawAssignedTo = typeof newLeadPayload.assigned_to === 'string'
+                      ? newLeadPayload.assigned_to
+                      : null;
+                    const assignedTo = requireSafeStaffName(rawAssignedTo, creatorValue) || creatorValue;
+                    const insert = await supabase
+                      .from('professionals')
+                      .insert({
+                        name: candidate.name || 'Professional',
+                        phone: phone10,
+                        alternate_phone: alternatePhone || null,
+                        email: candidate.email,
+                        firm_name: candidate.firmName,
+                        address: typeof newLeadPayload.address === 'string'
+                          ? newLeadPayload.address
+                          : (typeof newLeadPayload.site_location === 'string' ? newLeadPayload.site_location : null),
+                        professional_type: mapDesignationToProfessionalType(candidate.designation),
+                        status: 'active',
+                        priority: 3,
+                        assigned_to: assignedTo,
+                        created_by: creatorValue,
+                        site_plus_code: typeof newLeadPayload.site_plus_code === 'string' ? newLeadPayload.site_plus_code : null,
+                        added_via_lead_id: createdLead.id,
+                      })
+                      .select('id')
+                      .single();
+
+                    if (insert.error?.code === '23505') {
+                      professionalId = await findActiveProfessional(phone10);
+                      if (!professionalId) {
+                        throw new Error('A duplicate professional phone was detected, but a unique active professional could not be resolved.');
+                      }
+                    } else if (insert.error) {
+                      throw insert.error;
+                    } else {
+                      professionalId = insert.data?.id ?? null;
+                      if (professionalId) phoneToProfessionalId.set(phone10, professionalId);
+                    }
+                  }
+
+                  if (!professionalId) {
+                    throw new Error('The professional record was not returned after registration.');
+                  }
+
+                  const previous = linkedRows.get(professionalId);
+                  if (!previous || (candidate.isPrimaryContact && !previous.is_primary_contact)) {
+                    linkedRows.set(professionalId, {
+                      lead_id: createdLead.id,
+                      professional_id: professionalId,
+                      is_primary_contact: candidate.isPrimaryContact,
+                      contact_designation: candidate.designation,
+                    });
+                  }
+                } catch (error) {
+                  errors.push(error instanceof Error ? error.message : String(error));
+                }
+              }
+
+              if (linkedRows.size > 0) {
+                const { error: linkError } = await supabase
+                  .from('lead_professionals')
+                  .upsert(Array.from(linkedRows.values()), { onConflict: 'lead_id,professional_id' });
+                if (linkError) errors.push(`Group 1 link upsert failed: ${linkError.message}`);
+              }
+
+              const referralLink = buildReferralLinkInsert(createdLead.id, newLeadPayload.referred_by);
+              if (referralLink) {
+                const { error: referralError } = await supabase
+                  .from('lead_professionals')
+                  .upsert([referralLink], {
+                    onConflict: 'lead_id,professional_id',
+                    ignoreDuplicates: true,
+                  });
+                if (referralError) errors.push(`Group 3 referral link failed: ${referralError.message}`);
+              }
+
+              if (errors.length > 0) {
+                throw new Error(errors.join('; '));
+              }
+            },
+            onLinkFailure: (error: unknown) => {
+              const message = error instanceof Error ? error.message : String(error);
+              toast({
+                title: 'Lead saved; professional link needs attention',
+                description: `The queued lead was created once, but its professional association failed: ${message}. Retry the link from the lead profile; the lead will not be created again.`,
+                variant: 'destructive',
+              });
+            },
+          };
+
+          if (recoveredLead) {
+            // The lead insert landed on the previous attempt, but the app may
+            // have stopped before junction linking. Repair it without reinsert.
+            await registerProfessionalLinksForLead(recoveredLead, replayLeadPayload, linkRegistrationDeps);
+          } else {
+            await createLeadAndRegisterProfessionalLink(replayLeadPayload, {
+              addLead: async (newLeadPayload) => addLead(
+                newLeadPayload as unknown as Parameters<typeof addLead>[0],
+                // The outbox reports the failure once, through the drawer.
+                { suppressToast: true },
+              ),
+              ...linkRegistrationDeps,
+            });
+          }
           return { ok: true };
         }
         case 'update_lead': {

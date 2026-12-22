@@ -123,7 +123,7 @@ import {
   useCallIntentWatcher,
   type CallIntentTarget,
 } from '@/mobile/hooks/useCallIntentWatcher';
-import { resolveSafeStaffName, staffNameFromOptionLabel } from '@/mobile/lib/staffAttribution';
+import { requireSafeStaffName, resolveSafeStaffName, staffNameFromOptionLabel } from '@/mobile/lib/staffAttribution';
 import {
   parseAdditionalContacts,
   parseReferredBy,
@@ -1609,7 +1609,9 @@ export const MobileLeadForm: React.FC<{
    * The professional ids that are now linked are returned, so the Group 3
    * referral link knows which rows it must not demote.
    */
-  const syncGroup1Professionals = async (savedLeadId: string): Promise<string[]> => {
+  const syncGroup1Professionals = async (
+    savedLeadId: string,
+  ): Promise<{ group1Ids: string[]; hadError: boolean; upsertFailed: boolean }> => {
     type Group1Candidate = {
       name: string;
       phone: string;
@@ -1618,12 +1620,16 @@ export const MobileLeadForm: React.FC<{
       designation?: string | null;
     };
 
-    /** Reuses an existing active professional, or creates one (desktop parity). */
+    /** Reuses an active professional, or creates one with safe attribution. */
     const resolveProfessional = async (
       candidate: Group1Candidate,
-    ): Promise<string | null> => {
+    ): Promise<{ id: string | null; failed: boolean }> => {
+      if (!isProfessionalDesignation(candidate.designation)) {
+        return { id: null, failed: false };
+      }
+
       const phone10 = normalizePhone10(candidate.phone);
-      if (!phone10) return null;
+      if (!phone10) return { id: null, failed: false };
 
       const existing = professionals.find((professional) => {
         if ((professional.status ?? 'active').toLowerCase() !== 'active') return false;
@@ -1632,8 +1638,9 @@ export const MobileLeadForm: React.FC<{
           normalizePhone10(professional.alternate_phone) === phone10
         );
       });
-      if (existing) return existing.id;
+      if (existing) return { id: existing.id, failed: false };
 
+      const assignedTo = requireSafeStaffName(attributionName, actorName) || actorName;
       const { data, error } = await supabase
         .from('professionals')
         .insert({
@@ -1646,7 +1653,7 @@ export const MobileLeadForm: React.FC<{
           professional_type: mapDesignationToProfessionalType(candidate.designation),
           status: 'active',
           priority: 3,
-          assigned_to: attributionName,
+          assigned_to: assignedTo,
           created_by: actorName,
           site_plus_code: plusCode.trim() || null,
           added_via_lead_id: savedLeadId,
@@ -1656,9 +1663,26 @@ export const MobileLeadForm: React.FC<{
 
       if (error) {
         console.warn('[mobile lead] Unable to create the professional.', error);
-        return null;
+        toast({
+          title: error.code === '23505' ? 'Lead saved; professional phone already exists' : 'Lead saved; professional link needs attention',
+          description: error.code === '23505'
+            ? 'A professional with this phone already exists. Ask an admin to link them to this lead.'
+            : `The lead was saved, but the professional could not be created: ${error.message}`,
+          variant: 'destructive',
+        });
+        return { id: null, failed: true };
       }
-      return data?.id ?? null;
+
+      const resolvedId = data?.id ?? null;
+      if (!resolvedId) {
+        toast({
+          title: 'Lead saved; professional link needs attention',
+          description: 'The lead was saved, but the professional record could not be resolved. Retry from the lead profile.',
+          variant: 'destructive',
+        });
+        return { id: null, failed: true };
+      }
+      return { id: resolvedId, failed: false };
     };
 
     /** One entry per professional — the primary contact wins a duplicate id. */
@@ -1667,6 +1691,7 @@ export const MobileLeadForm: React.FC<{
       is_primary_contact: boolean;
       contact_designation: string;
     }> = [];
+    let hadError = false;
 
     const register = (
       professionalId: string | null | undefined,
@@ -1681,56 +1706,62 @@ export const MobileLeadForm: React.FC<{
       });
     };
 
-    // A professional that was picked from the existing list always wins over
-    // the phone-based resolution.
-    const primaryProfessionalId =
-      professionalId ??
-      (await resolveProfessional({
+    // A professional selected from the existing list wins over phone resolution.
+    let resolvedPrimaryProfessionalId = professionalId || null;
+    if (!resolvedPrimaryProfessionalId && isProfessionalDesignation(designation)) {
+      const result = await resolveProfessional({
         name: fullName.trim(),
         phone,
         email: email.trim() || null,
         firmName: firmName.trim() || null,
         designation,
-      }));
-    register(primaryProfessionalId, true, designation);
+      });
+      resolvedPrimaryProfessionalId = result.id;
+      if (result.failed) hadError = true;
+    }
+    register(resolvedPrimaryProfessionalId, true, designation);
 
     for (const contact of additionalContacts) {
       const isProfessionalContact =
         contact.is_professional ?? isProfessionalDesignation(contact.designation);
       if (!isProfessionalContact) continue;
-      // A contact that is already linked to a professional keeps that link.
-      const contactProfessionalId =
-        contact.professional_id ??
-        (await resolveProfessional({
+
+      let contactProfessionalId = contact.professional_id || null;
+      if (!contactProfessionalId) {
+        const result = await resolveProfessional({
           name: contact.name,
           phone: contact.phone,
           email: contact.email ?? null,
           firmName: contact.firm_name ?? null,
           designation: contact.designation ?? null,
-        }));
+        });
+        contactProfessionalId = result.id;
+        if (result.failed) hadError = true;
+      }
       register(contactProfessionalId, false, contact.designation ?? '');
     }
 
-    // The duplicates are removed before the upsert — Postgres refuses an
-    // `ON CONFLICT DO UPDATE` that touches the same row twice (`21000`).
+    // De-duplicate before the batch upsert to avoid Postgres 21000 collisions.
     const links = buildLeadProfessionalLinkInserts(savedLeadId, group1Drafts);
     const group1Ids = links.map((link) => link.professional_id);
 
     if (links.length > 0) {
-      // supabase-js does NOT throw on a database error — the `{ error }` has to
-      // be inspected explicitly or a failed upsert looks like a success.
       const { error: group1Error } = await supabase
         .from('lead_professionals')
         .upsert(links, { onConflict: 'lead_id,professional_id' });
       if (group1Error) {
         console.warn('[mobile lead] Unable to link professionals.', group1Error);
-        throw group1Error;
+        toast({
+          title: 'Lead saved; professional link needs attention',
+          description: `The lead was saved, but one or more professional associations could not be saved: ${group1Error.message}. Retry from the lead profile.`,
+          variant: 'destructive',
+        });
+        return { group1Ids: [], hadError: true, upsertFailed: true };
       }
     }
 
-    return group1Ids;
+    return { group1Ids, hadError, upsertFailed: false };
   };
-
   /**
    * Group 3 — the referrer.
    *
@@ -1755,7 +1786,11 @@ export const MobileLeadForm: React.FC<{
       });
     if (referralError) {
       console.warn('[mobile lead] The referral link was not saved.', referralError);
-      throw referralError;
+      toast({
+        title: 'Lead saved; referral link needs attention',
+        description: `The lead was saved, but the referral association could not be saved: ${referralError.message}. Retry from the lead profile.`,
+        variant: 'destructive',
+      });
     }
   };
 
@@ -1801,12 +1836,19 @@ export const MobileLeadForm: React.FC<{
    * Every side effect arrives through this object, so the whole flow can be
    * driven by fakes in a unit test.
    */
-  const buildLeadCreateDeps = (): LeadCreateEffectsDeps => ({
+  const buildLeadCreateDeps = (): LeadCreateEffectsDeps => {
+    let resolvedGroup1Ids: string[] = [];
+    let group1UpsertFailed = false;
+    return {
     syncProfessionals: async (leadId: string) => {
-      await syncGroup1Professionals(leadId);
+      const result = await syncGroup1Professionals(leadId);
+      resolvedGroup1Ids = result.group1Ids;
+      group1UpsertFailed = result.upsertFailed;
+      if (result.hadError) throw new Error('One or more professional links could not be saved.');
     },
     linkReferral: async (leadId: string) => {
-      await syncReferralLink(leadId, []);
+      if (group1UpsertFailed) return;
+      await syncReferralLink(leadId, resolvedGroup1Ids);
     },
     addTask: async (task) => {
       const created = await addTask({
@@ -1873,7 +1915,8 @@ export const MobileLeadForm: React.FC<{
         variant: message.variant,
       });
     },
-  });
+    };
+  };
 
   /** The input of the post-create effects of a new lead. */
   const buildLeadCreateInput = (leadId: string): LeadCreateEffectsInput => {
@@ -2162,9 +2205,9 @@ export const MobileLeadForm: React.FC<{
       } else {
         // Edit — the junction rows are refreshed and the stale ones removed.
         try {
-          const group1Ids = await syncGroup1Professionals(savedLead.id);
-          await syncReferralLink(savedLead.id, group1Ids);
-          await cleanupStaleProfessionalLinks(savedLead.id, group1Ids);
+          const { group1Ids, hadError, upsertFailed } = await syncGroup1Professionals(savedLead.id);
+          if (!upsertFailed) await syncReferralLink(savedLead.id, group1Ids);
+          if (!hadError) await cleanupStaleProfessionalLinks(savedLead.id, group1Ids);
         } catch (linkError) {
           console.warn('[mobile lead] Unable to refresh the professional links.', linkError);
           toast({

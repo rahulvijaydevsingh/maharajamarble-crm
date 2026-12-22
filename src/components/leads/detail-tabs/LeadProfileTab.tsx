@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef, useId } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { Lead, useLeads } from '@/hooks/useLeads';
 import { useProfessionals } from '@/hooks/useProfessionals';
+import type { Professional } from '@/hooks/useProfessionals';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { format, formatDistanceToNow } from 'date-fns';
 import { useToast } from '@/hooks/use-toast';
@@ -47,6 +48,9 @@ import {
   resolveLinkedProfessionalsForLead,
 } from '@/lib/professionalLeadAssociations';
 import { formatLeadAssigneeDisplay } from '@/lib/leadAssigneeGuard';
+import { getMissingProfessionalIds, shouldRefreshLeadProfessionalLinks } from '@/lib/leadProfessionalProfileState';
+
+type LeadProfessionalLinkRow = ProfessionalLeadLink & { id?: string };
 
 interface LeadProfileTabProps {
   lead: Lead;
@@ -133,39 +137,185 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
     user_name: string;
     created_at: string;
   } | null>(null);
-  const [professionalLinks, setProfessionalLinks] = useState<ProfessionalLeadLink[]>([]);
+  const [professionalLinks, setProfessionalLinks] = useState<LeadProfessionalLinkRow[]>([]);
   const [professionalLinksLoading, setProfessionalLinksLoading] = useState(true);
+  const [professionalLinksError, setProfessionalLinksError] = useState<string | null>(null);
+  const [hydrationWarning, setHydrationWarning] = useState<string | null>(null);
+  const [hydratedProfessionals, setHydratedProfessionals] = useState<Professional[]>([]);
+  const realtimeChannelId = useId();
+  const linksRequestIdRef = useRef(0);
+  const loadedLeadIdRef = useRef<string | null>(null);
+  const loadedLinkIdsRef = useRef<Set<string>>(new Set());
+  const unresolvedIdsRef = useRef<Set<string>>(new Set());
+
+  const refreshProfessionalLinks = useCallback(async (
+    options: { silent?: boolean; resetUnresolved?: boolean } = {},
+  ) => {
+    const requestId = ++linksRequestIdRef.current;
+    const requestedLeadId = lead.id;
+    const silent = options.silent === true;
+
+    if (options.resetUnresolved) {
+      unresolvedIdsRef.current = new Set();
+      setHydrationWarning(null);
+    }
+    if (!silent) {
+      setProfessionalLinksLoading(true);
+      setProfessionalLinksError(null);
+    }
+
+    try {
+      const { data, error } = await supabase
+        .from('lead_professionals')
+        .select('id, lead_id, professional_id, is_primary_contact, contact_designation')
+        .eq('lead_id', requestedLeadId);
+
+      if (requestId !== linksRequestIdRef.current) return;
+      if (error) {
+        console.warn('[lead profile] failed to load professional links', error);
+        if (!silent) setProfessionalLinks([]);
+        setProfessionalLinksError(error.message || 'The linked professionals could not be loaded.');
+      } else {
+        const rows = (data || []) as LeadProfessionalLinkRow[];
+        setProfessionalLinks(rows);
+        loadedLinkIdsRef.current = new Set(
+          rows.map((row) => row.id).filter((id): id is string => Boolean(id)),
+        );
+        setProfessionalLinksError(null);
+        loadedLeadIdRef.current = requestedLeadId;
+      }
+    } catch (error) {
+      if (requestId !== linksRequestIdRef.current) return;
+      const message = error instanceof Error ? error.message : 'The linked professionals could not be loaded.';
+      if (!silent) setProfessionalLinks([]);
+      setProfessionalLinksError(message);
+    } finally {
+      if (requestId === linksRequestIdRef.current) {
+        setProfessionalLinksLoading(false);
+      }
+    }
+  }, [lead.id]);
+
+  // Reset per-lead state independently from refreshes so same-lead updates stay silent.
+  useEffect(() => {
+    linksRequestIdRef.current += 1;
+    loadedLeadIdRef.current = null;
+    loadedLinkIdsRef.current = new Set();
+    unresolvedIdsRef.current = new Set();
+    setProfessionalLinks([]);
+    setHydratedProfessionals([]);
+    setProfessionalLinksError(null);
+    setHydrationWarning(null);
+    setProfessionalLinksLoading(true);
+  }, [lead.id]);
 
   useEffect(() => {
-    let cancelled = false;
-    setProfessionalLinksLoading(true);
+    void refreshProfessionalLinks({ silent: loadedLeadIdRef.current === lead.id });
+  }, [refreshProfessionalLinks, lead.id, lead.updated_at]);
 
-    supabase
-      .from('lead_professionals')
-      .select('lead_id, professional_id, is_primary_contact, contact_designation')
-      .eq('lead_id', lead.id)
+  useEffect(() => {
+    const channel = supabase
+      .channel(`lead-professionals-${lead.id}-${realtimeChannelId}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'lead_professionals', filter: `lead_id=eq.${lead.id}` },
+        (payload) => {
+          const row = payload.new as { lead_id?: string } | null;
+          if (shouldRefreshLeadProfessionalLinks(lead.id, 'INSERT', row, null)) {
+            void refreshProfessionalLinks({ silent: true, resetUnresolved: true });
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'lead_professionals', filter: `lead_id=eq.${lead.id}` },
+        (payload) => {
+          const row = payload.new as { lead_id?: string } | null;
+          const oldRow = payload.old as { id?: string; lead_id?: string } | null;
+          if (shouldRefreshLeadProfessionalLinks(lead.id, 'UPDATE', row, oldRow)) {
+            void refreshProfessionalLinks({ silent: true, resetUnresolved: true });
+          }
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'lead_professionals' },
+        (payload) => {
+          const oldRow = payload.old as { id?: string; lead_id?: string } | null;
+          if (shouldRefreshLeadProfessionalLinks(
+            lead.id, 'DELETE', null, oldRow, loadedLinkIdsRef.current,
+          )) {
+            void refreshProfessionalLinks({ silent: true, resetUnresolved: true });
+          }
+        },
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(channel);
+    };
+  }, [lead.id, realtimeChannelId, refreshProfessionalLinks]);
+
+  // The shared professionals context can briefly lag behind a successful
+  // junction-table upsert. Fetch referenced ids once, remembering unresolved ids
+  // until an explicit retry or realtime refresh resets the set.
+  useEffect(() => {
+    const availableIds = [...professionals, ...hydratedProfessionals].map((professional) => professional.id);
+    const missingIds = getMissingProfessionalIds(professionalLinks, availableIds)
+      .filter((id) => !unresolvedIdsRef.current.has(id));
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+    void supabase
+      .from('professionals')
+      .select('*')
+      .in('id', missingIds)
       .then(({ data, error }) => {
         if (cancelled) return;
         if (error) {
-          console.warn('[lead profile] failed to load professional links', error);
-          setProfessionalLinks([]);
-        } else {
-          setProfessionalLinks((data || []) as ProfessionalLeadLink[]);
+          missingIds.forEach((id) => unresolvedIdsRef.current.add(id));
+          setHydrationWarning(`A linked professional could not be loaded: ${error.message}`);
+          return;
         }
-        setProfessionalLinksLoading(false);
+
+        const rows = (data || []) as Professional[];
+        const fetchedIds = new Set(rows.map((professional) => professional.id));
+        const unresolvedIds = missingIds.filter((id) => !fetchedIds.has(id));
+        unresolvedIds.forEach((id) => unresolvedIdsRef.current.add(id));
+        if (unresolvedIdsRef.current.size > 0) {
+          setHydrationWarning('One or more linked professional records are no longer available. Retry to refresh.');
+        } else {
+          setHydrationWarning(null);
+        }
+
+        // Keep this guard: an empty/inaccessible result must not retrigger forever.
+        if (rows.length > 0) {
+          setHydratedProfessionals((previous) => {
+            const byId = new Map(previous.map((professional) => [professional.id, professional]));
+            rows.forEach((professional) => byId.set(professional.id, professional));
+            return Array.from(byId.values());
+          });
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [lead.id]);
+  }, [lead.id, professionalLinks, professionals, hydratedProfessionals]);
+
+  const professionalDirectory = useMemo(() => {
+    const byId = new Map<string, Professional>();
+    [...hydratedProfessionals, ...professionals].forEach((professional) => byId.set(professional.id, professional));
+    return Array.from(byId.values());
+  }, [professionals, hydratedProfessionals]);
 
   const linkedProfessionals = resolveLinkedProfessionalsForLead(
     lead,
     professionalLinks,
-    professionals,
+    professionalDirectory,
     (professionalType) => getOptionLabel('professionals', 'professional_type', professionalType),
   );
+  const professionalLinksWarning = professionalLinksError || hydrationWarning;
 
   useEffect(() => {
     setLatestActivity(null);
@@ -559,35 +709,54 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                 {professionalLinksLoading ? (
                   <div className="text-sm text-muted-foreground">Loading professionals…</div>
                 ) : linkedProfessionals.length === 0 ? (
-                  <div className="text-sm text-muted-foreground">No professionals linked</div>
+                  professionalLinksWarning ? (
+                    <div className="space-y-2 text-sm" role="alert">
+                      <p className="text-destructive">Unable to load linked professionals: {professionalLinksWarning}</p>
+                      <Button type="button" size="sm" variant="outline" onClick={() => void refreshProfessionalLinks({ resetUnresolved: true })}>
+                        Retry
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="text-sm text-muted-foreground">No professionals linked</div>
+                  )
                 ) : (
-                  <div className="space-y-2.5 divide-y">
-                    {linkedProfessionals.map((professional) => (
-                      <div key={professional.id} className="space-y-1 pb-2.5 last:pb-0 text-sm">
-                        <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-                          <a
-                            href={`/professionals?view=${professional.id}`}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-primary hover:underline"
-                          >
-                            <span className="truncate">{professional.name}</span>
-                            <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-                          </a>
-                          {professional.phone ? (
-                            <a href={`tel:${professional.phone}`} className="shrink-0 font-medium text-primary hover:underline">
-                              {professional.phone}
+                  <>
+                    <div className="space-y-2.5 divide-y">
+                      {linkedProfessionals.map((professional) => (
+                        <div key={professional.id} className="space-y-1 pb-2.5 last:pb-0 text-sm">
+                          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                            <a
+                              href={`/professionals?view=${professional.id}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-primary hover:underline"
+                            >
+                              <span className="truncate">{professional.name}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
                             </a>
-                          ) : (
-                            <span className="shrink-0 text-muted-foreground">—</span>
-                          )}
+                            {professional.phone ? (
+                              <a href={`tel:${professional.phone}`} className="shrink-0 font-medium text-primary hover:underline">
+                                {professional.phone}
+                              </a>
+                            ) : (
+                              <span className="shrink-0 text-muted-foreground">—</span>
+                            )}
+                          </div>
+                          <div className="text-xs text-muted-foreground">
+                            {professional.designationDisplay || 'Professional'}
+                          </div>
                         </div>
-                        <div className="text-xs text-muted-foreground">
-                          {professional.designationDisplay || 'Professional'}
-                        </div>
+                      ))}
+                    </div>
+                    {professionalLinksWarning && (
+                      <div className="mt-2 space-y-2 text-sm" role="alert">
+                        <p className="text-destructive">Some linked professionals could not be fully loaded: {professionalLinksWarning}</p>
+                        <Button type="button" size="sm" variant="outline" onClick={() => void refreshProfessionalLinks({ resetUnresolved: true })}>
+                          Retry
+                        </Button>
                       </div>
-                    ))}
-                  </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>

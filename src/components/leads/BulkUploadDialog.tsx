@@ -948,6 +948,8 @@ export function BulkUploadDialog({
      * duplicates — they are unverified, and they are reported separately.
      */
     let verificationFailedCount = 0;
+    let professionalDuplicateWarnings = 0;
+    let professionalLinkWarnings = 0;
 
     for (let i = 0; i < validLeads.length; i++) {
       const lead = validLeads[i];
@@ -1058,7 +1060,11 @@ export function BulkUploadDialog({
                 .select("id")
                 .single();
 
-              if (insertError) console.error("BulkUpload: Failed to insert professional:", insertError);
+              if (insertError) {
+                console.error("BulkUpload: Failed to insert professional:", insertError);
+                if (insertError.code === "23505") professionalDuplicateWarnings++;
+                else professionalLinkWarnings++;
+              }
               if (insertedProfessional) {
                 primaryProfessionalId = insertedProfessional.id;
                 importProfessionalCache.set(newProfessionalKey, insertedProfessional.id);
@@ -1079,7 +1085,10 @@ export function BulkUploadDialog({
                   { onConflict: "lead_id,professional_id" }
                 );
 
-              if (upsertError) console.error("BulkUpload: Failed to upsert lead_professionals relation:", upsertError);
+              if (upsertError) {
+                console.error("BulkUpload: Failed to upsert lead_professionals relation:", upsertError);
+                professionalLinkWarnings++;
+              }
             }
           }
 
@@ -1126,6 +1135,14 @@ export function BulkUploadDialog({
       }
 
       setImportProgress(Math.round(((i + 1) / validLeads.length) * 100));
+    }
+
+    if (professionalDuplicateWarnings + professionalLinkWarnings > 0) {
+      toast({
+        title: "Professional links need attention",
+        description: `Professional duplicate warnings: ${professionalDuplicateWarnings}. Professional link/creation warnings: ${professionalLinkWarnings}.${professionalDuplicateWarnings > 0 ? " A professional with this phone already exists. Ask an admin to link them to this lead." : ""}`,
+        variant: "destructive",
+      });
     }
 
     if (duplicateRowsSkipped > 0) {
