@@ -45,10 +45,9 @@ SET search_path = ''
 AS $function$
 BEGIN
   IF current_user IN ('authenticated', 'anon') THEN
-    IF TG_OP = 'INSERT' THEN
-      IF NEW.last_follow_up IS NULL THEN
-        NEW.last_follow_up_type := NULL;
-      END IF;
+    IF TG_OP = 'INSERT'
+       AND current_setting('app.recalculating_lead_follow_up', true) IS DISTINCT FROM 'on' THEN
+      NEW.last_follow_up_type := NULL;
     ELSIF TG_OP = 'UPDATE'
        AND current_setting('app.recalculating_lead_follow_up', true) IS DISTINCT FROM 'on' THEN
       NEW.last_follow_up := OLD.last_follow_up;
@@ -115,7 +114,13 @@ BEGIN
       'activity'::text AS event_type,
       3 AS priority
     FROM public.activity_log AS al
-    WHERE al.lead_id = lead_uuid
+    WHERE (
+      al.lead_id = lead_uuid
+      OR (
+        lower(COALESCE(al.related_entity_type, '')) IN ('lead', 'leads')
+        AND al.related_entity_id = lead_uuid
+      )
+    )
       AND (
         (
           al.is_manual IS TRUE
@@ -151,21 +156,39 @@ BEGIN
         ELSE 2
       END
     FROM public.activity_log AS al
-    WHERE al.lead_id = lead_uuid
+    WHERE (
+      al.lead_id = lead_uuid
+      OR (
+        lower(COALESCE(al.related_entity_type, '')) IN ('lead', 'leads')
+        AND al.related_entity_id = lead_uuid
+      )
+    )
       AND lower(al.activity_type) = 'task_outcome_recorded'
 
     UNION ALL
 
     SELECT al.activity_timestamp, 'completed'::text, 5
     FROM public.activity_log AS al
-    WHERE al.lead_id = lead_uuid
+    WHERE (
+      al.lead_id = lead_uuid
+      OR (
+        lower(COALESCE(al.related_entity_type, '')) IN ('lead', 'leads')
+        AND al.related_entity_id = lead_uuid
+      )
+    )
       AND lower(al.activity_type) = 'task_completed'
 
     UNION ALL
 
     SELECT al.activity_timestamp, 'rescheduled'::text, 2
     FROM public.activity_log AS al
-    WHERE al.lead_id = lead_uuid
+    WHERE (
+      al.lead_id = lead_uuid
+      OR (
+        lower(COALESCE(al.related_entity_type, '')) IN ('lead', 'leads')
+        AND al.related_entity_id = lead_uuid
+      )
+    )
       AND lower(al.activity_type) = 'task_rescheduled'
 
     UNION ALL

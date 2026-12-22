@@ -4,6 +4,7 @@ import { upsertLeadById, type MergeableLeadRecord } from "./leadListMerge";
 interface TestLead extends MergeableLeadRecord {
   name: string;
   updated_at: string;
+  last_follow_up?: string | null;
   enriched_label?: string;
 }
 
@@ -57,5 +58,36 @@ describe("upsertLeadById", () => {
     const nextLeads = upsertLeadById([currentLead], staleLead);
 
     expect(nextLeads).toEqual([currentLead]);
+  });
+
+
+  it("keeps a newer follow-up when an HTTP refresh has the same updated_at but a stale follow-up", () => {
+    const currentLead = lead({
+      updated_at: "2026-11-23T11:00:00.000Z",
+      last_follow_up: "2026-11-23T10:30:00.000Z",
+      name: "Realtime update",
+    });
+    const staleRefresh = lead({
+      updated_at: "2026-11-23T11:00:00.000Z",
+      last_follow_up: "2026-11-23T10:00:00.000Z",
+      name: "HTTP refresh",
+    });
+
+    expect(upsertLeadById([currentLead], staleRefresh)).toEqual([currentLead]);
+  });
+
+  it("accepts a newer follow-up from an HTTP refresh when updated_at is equal", () => {
+    const currentLead = lead({
+      updated_at: "2026-11-23T11:00:00.000Z",
+      last_follow_up: "2026-11-23T10:00:00.000Z",
+    });
+    const newerRefresh = lead({
+      updated_at: "2026-11-23T11:00:00.000Z",
+      last_follow_up: "2026-11-23T10:30:00.000Z",
+    });
+
+    expect(upsertLeadById([currentLead], newerRefresh)[0].last_follow_up).toBe(
+      "2026-11-23T10:30:00.000Z",
+    );
   });
 });

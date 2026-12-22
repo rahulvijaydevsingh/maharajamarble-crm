@@ -144,17 +144,26 @@ function useLeadsStore(): LeadsStore {
     if (uniqueIds.length === 0) return;
 
     try {
-      const { data, error } = await supabase
-        .from("leads")
-        .select("*")
-        .in("id", uniqueIds)
-        .is("deleted_at", null)
-        .neq("status", "deleted");
+      const refreshedLeads: Lead[] = [];
 
-      if (error) throw error;
-      if (data?.length) {
+      for (let i = 0; i < uniqueIds.length; i += 100) {
+        const batchIds = uniqueIds.slice(i, i + 100);
+        const { data, error } = await supabase
+          .from("leads")
+          .select("*")
+          .in("id", batchIds)
+          .is("deleted_at", null)
+          .neq("status", "deleted")
+          .neq("status", "lost")
+          .eq("is_converted", false);
+
+        if (error) throw error;
+        if (data?.length) refreshedLeads.push(...data);
+      }
+
+      if (refreshedLeads.length) {
         setLeads((prev) =>
-          data.reduce((current, lead) => upsertLeadById(current, lead), prev),
+          refreshedLeads.reduce((current, lead) => upsertLeadById(current, lead), prev),
         );
       }
     } catch (error) {

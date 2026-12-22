@@ -1,6 +1,7 @@
 export interface MergeableLeadRecord {
   id: string;
   updated_at?: string | null;
+  last_follow_up?: string | null;
 }
 
 function hasNewerTimestamp(
@@ -14,7 +15,26 @@ function hasNewerTimestamp(
   const currentTime = Date.parse(current.updated_at);
   const incomingTime = Date.parse(incoming.updated_at);
 
-  return !Number.isNaN(currentTime) && !Number.isNaN(incomingTime) && incomingTime < currentTime;
+  if (Number.isNaN(currentTime) || Number.isNaN(incomingTime)) {
+    return false;
+  }
+
+  if (incomingTime < currentTime) {
+    return true;
+  }
+
+  if (incomingTime === currentTime) {
+    const currentFollowUpTime = Date.parse(current.last_follow_up ?? "");
+    const incomingFollowUpTime = Date.parse(incoming.last_follow_up ?? "");
+
+    return (
+      !Number.isNaN(currentFollowUpTime) &&
+      !Number.isNaN(incomingFollowUpTime) &&
+      incomingFollowUpTime < currentFollowUpTime
+    );
+  }
+
+  return false;
 }
 
 function withoutUndefined<T extends MergeableLeadRecord>(record: T): Partial<T> {
