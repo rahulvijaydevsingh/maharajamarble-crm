@@ -57,3 +57,20 @@ The following assets are protected by default. A PR must identify the exact inte
 - Treat the TypeScript error baseline as zero; do not preserve or reintroduce obsolete `tsc` error baselines.
 - Do not repeat stale pre-PR #173 duplicate-trigger warnings as current issues. Verify actual trigger state only in an explicitly approved database audit; do not infer current database state from old warnings.
 - The three tiers above are the canonical governance source. Update the ADR and PR-Agent instructions in the same governance change when the model changes.
+
+### Domain & Module Rules
+
+#### Domain rules
+
+- **PostgREST aliased joins:** When a relationship is selected with an alias (for example, `subscription:kit_subscriptions!inner(...)`), embedded filters and ordering must reference the alias name (`subscription.status`), never the raw table name. Preserve the required `!inner` semantics.
+- **Lead soft deletion:** `leads.deleted_at` is the soft-delete field. Active-lead queries must filter `deleted_at IS NULL` and `status <> 'deleted'`; deletion flows must preserve soft-delete semantics rather than hard-deleting lead rows.
+- **India time handling:** Business dates and day boundaries use `Asia/Kolkata` (`UTC+05:30`). Use explicit `+05:30` offsets or `Asia/Kolkata` helpers for date comparisons, ranges, and display rather than host-local timezone assumptions or UTC truncation.
+
+#### Module architecture rules
+
+- Keep client-side image resizing in `src/lib/imageCompression.ts` so live attendance camera captures share one bounded, fail-safe compression path.
+- Resolve a lead task's supplemental professional link only for professional-designated leads with a verified single active phone match; preserve `tasks.lead_id` so both contexts remain available.
+- Centralize lead conversion eligibility in `leadConversionEligibility` so every `LeadDetailView` entry point uses the same converted-state and deleted-lead rules.
+- Resolve displayed lead-to-professional associations in `professionalLeadAssociations` so every relationship source is deduplicated consistently.
+- Keep mobile lead file uploads in `MobileLeadAttachmentUploader` and route them through `uploadLeadAttachmentFiles` so the shared `lead/{leadId}/` storage contract and attribution are preserved.
+

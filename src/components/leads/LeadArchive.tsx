@@ -185,6 +185,14 @@ export function LeadArchive() {
         }
         setViewingLead(data as unknown as ArchivedLead);
         clearLeadIdFromUrl();
+      })
+      .catch(() => {
+        if (cancelled || deepLinkRequestIdRef.current !== requestId) return;
+        toast({
+          title: "Lead not found or you do not have access.",
+          variant: "destructive",
+        });
+        clearLeadIdFromUrl();
       });
 
     return () => {

@@ -72,7 +72,9 @@ const Leads = () => {
 
   useEffect(() => {
     const deepLink = resolveLostLeadDeepLinkState(currentSearch, canSeeArchive);
-    setActiveTab(deepLink.effectiveTab);
+    if (deepLink.archiveRequested && canSeeArchive) {
+      setActiveTab("archive");
+    }
 
     if (!deepLink.shouldLookupReadOnlyLostLead || !deepLink.leadId) {
       if (!canSeeArchive && deepLink.archiveRequested && !deepLink.leadId) {

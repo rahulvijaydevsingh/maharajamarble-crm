@@ -83,6 +83,11 @@ Tier 3 — Temporary gates:
 - GATE-PRE-M0 forbids selecting whatsapp_opt_out and calling public.normalize_phone_10() until WhatsApp WA-AKG M0 is deployed to Production. Retire only with a dated changelog entry after that cutover.
 
 Hygiene: TypeScript baseline is zero errors. Do not repeat stale pre-PR #173 duplicate-trigger warnings as current findings. Do not weaken or remove any existing [ignore].glob entries.
+
+Domain rules:
+- PostgREST aliased joins: when a relationship is selected with an alias (for example, `subscription:kit_subscriptions!inner(...)`), embedded filters and ordering must use the alias (`subscription.status`), never the raw table name, and preserve the required `!inner` semantics.
+- Lead soft deletion: `leads.deleted_at` is the soft-delete field. Active-lead queries must filter `deleted_at IS NULL` and `status <> 'deleted'`; deletion flows must preserve soft-delete semantics and never hard-delete lead rows.
+- India time handling: business dates and day boundaries use `Asia/Kolkata` (`UTC+05:30`). Use explicit `+05:30` offsets or `Asia/Kolkata` helpers for comparisons, ranges, and display; do not rely on host-local timezone assumptions or UTC truncation.
 """
 
 [pr_description]
