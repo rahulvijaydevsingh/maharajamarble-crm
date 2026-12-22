@@ -166,14 +166,16 @@ export function LeadArchive() {
     }
 
     // Resolve the one requested row immediately; never wait for fetchAllPages().
-    void supabase
-      .from("leads")
-      .select("*")
-      .eq("id", deepLink.leadId)
-      .eq("status", "lost")
-      .is("deleted_at", null)
-      .maybeSingle()
-      .then(({ data, error }) => {
+    void (async () => {
+      try {
+        const { data, error } = await supabase
+          .from("leads")
+          .select("*")
+          .eq("id", deepLink.leadId)
+          .eq("status", "lost")
+          .is("deleted_at", null)
+          .maybeSingle();
+
         if (cancelled || deepLinkRequestIdRef.current !== requestId) return;
         if (error || !data) {
           toast({
@@ -185,15 +187,15 @@ export function LeadArchive() {
         }
         setViewingLead(data as unknown as ArchivedLead);
         clearLeadIdFromUrl();
-      })
-      .catch(() => {
+      } catch {
         if (cancelled || deepLinkRequestIdRef.current !== requestId) return;
         toast({
           title: "Lead not found or you do not have access.",
           variant: "destructive",
         });
         clearLeadIdFromUrl();
-      });
+      }
+    })();
 
     return () => {
       cancelled = true;
