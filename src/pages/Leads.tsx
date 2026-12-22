@@ -75,6 +75,10 @@ const Leads = () => {
     setActiveTab(deepLink.effectiveTab);
 
     if (!deepLink.shouldLookupReadOnlyLostLead || !deepLink.leadId) {
+      if (!canSeeArchive && deepLink.archiveRequested && !deepLink.leadId) {
+        const cleaned = cleanLostLeadDeepLinkSearch(currentSearch, "manual-tab-switch");
+        setSearchParams(new URLSearchParams(cleaned), { replace: true });
+      }
       if (canSeeArchive || !deepLink.archiveRequested) {
         setReadOnlyLostLead(null);
         setReadOnlyLostLeadActivity([]);
