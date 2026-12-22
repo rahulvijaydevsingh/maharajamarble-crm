@@ -4075,6 +4075,10 @@ export type Database = {
         Args: Record<PropertyKey, never>
         Returns: boolean
       }
+      can_view_linked_professional: {
+        Args: { p_professional_id: string }
+        Returns: boolean
+      }
       check_active_lead_phone_duplicate: {
         Args: {
           p_designation?: string
