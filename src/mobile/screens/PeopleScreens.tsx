@@ -231,7 +231,7 @@ function professionalRoleLabel(professionalType: string | null | undefined, labe
 
 /** A read-only key/value row used across the overview panels. */
 const DetailRow: React.FC<{ label: string; value?: React.ReactNode }> = ({ label, value }) => (
-  <div className="flex min-h-[44px] items-start justify-between gap-3 py-2 border-b last:border-b-0 border-[#F1F5F9]">
+  <div className="flex min-h-[44px] items-start justify-between gap-3 py-2 border-b last:border-b-0 border-border">
     <span className="text-xs font-semibold text-[#47464C] shrink-0">{label}</span>
     <span className="text-sm text-[#1A1A2E] text-right min-w-0 break-words">{value ?? '—'}</span>
   </div>
