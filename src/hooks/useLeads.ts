@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { Json } from "@/integrations/supabase/types";
+import type { LeadFollowUpType } from "@/lib/leadFollowUpDisplay";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import { useAuth } from "@/contexts/AuthContext";
 import { upsertLeadById } from "@/lib/leadListMerge";
@@ -48,6 +49,7 @@ export interface Lead {
   notes: string | null;
   address: string | null;
   last_follow_up: string | null;
+  last_follow_up_type?: LeadFollowUpType | null;
   next_follow_up: string | null;
   updated_by?: string | null;
 }

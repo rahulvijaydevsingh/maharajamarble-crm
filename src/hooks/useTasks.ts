@@ -5,6 +5,7 @@ import { addDays, addWeeks, addMonths, addYears } from "date-fns";
 import { calculateTaskStatus, TaskStatus } from "@/lib/taskStatusService";
 import { useLogActivity } from "@/hooks/useActivityLog";
 import { useAuth } from "@/contexts/AuthContext";
+import { useLeads } from "@/hooks/useLeads";
 import { logToStaffActivity } from "@/lib/staffActivityLogger";
 import { TablesInsert } from "@/integrations/supabase/types";
 import type { Database } from "@/integrations/supabase/types";
@@ -193,85 +194,6 @@ function calculateNextDueDate(
   }
 }
 
-const FOLLOWUP_ACTIVITY_TYPES = [
-  'call',
-  'site_visit',
-  'meeting',
-  'whatsapp_sent',
-  'email_sent',
-  'follow_up_completed',
-  'note_added'
-];
-
-/**
- * Explicitly sync follow-up dates for a lead by checking tasks and activity log.
- * Wrapped in try/catch to never block the main operation.
- */
-const syncLeadFollowUpDates = async (leadId: string) => {
-  if (!leadId) return;
-
-  try {
-    // Tasks may be linked to a lead via lead_id OR related_entity_type='lead'+related_entity_id.
-    const leadTaskFilter = `lead_id.eq.${leadId},and(related_entity_type.eq.lead,related_entity_id.eq.${leadId})`;
-
-    // 1. Get MAX(completed_at) from tasks (both link paths)
-    const { data: taskFollowup } = await supabase
-      .from('tasks')
-      .select('completed_at')
-      .or(leadTaskFilter)
-      .eq('status', 'Completed')
-      .order('completed_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    // 2. Get MAX(created_at) from activity_log
-    const { data: activityFollowup } = await supabase
-      .from('activity_log')
-      .select('created_at')
-      .eq('lead_id', leadId)
-      .in('activity_type', FOLLOWUP_ACTIVITY_TYPES)
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    // 3. Get MIN(due_date) from pending tasks (both link paths)
-    const { data: nextTask } = await supabase
-      .from('tasks')
-      .select('due_date')
-      .or(leadTaskFilter)
-      .in('status', ['Pending', 'In Progress'])
-      .order('due_date', { ascending: true })
-      .limit(1)
-      .maybeSingle();
-
-    const lastTaskDate = taskFollowup?.completed_at ? new Date(taskFollowup.completed_at) : null;
-    const lastActivityDate = activityFollowup?.created_at ? new Date(activityFollowup.created_at) : null;
-
-    let lastFollowUp: string | null = null;
-    if (lastTaskDate && lastActivityDate) {
-      lastFollowUp = lastTaskDate > lastActivityDate ? lastTaskDate.toISOString() : lastActivityDate.toISOString();
-    } else if (lastTaskDate) {
-      lastFollowUp = lastTaskDate.toISOString();
-    } else if (lastActivityDate) {
-      lastFollowUp = lastActivityDate.toISOString();
-    }
-
-    const nextFollowUp = nextTask?.due_date || null;
-
-    // 4. Update leads table
-    await supabase
-      .from('leads')
-      .update({
-        last_follow_up: lastFollowUp,
-        next_follow_up: nextFollowUp,
-      })
-      .eq('id', leadId);
-
-  } catch (error) {
-    console.error(`[syncLeadFollowUpDates] Failed for lead ${leadId}:`, error);
-  }
-};
-
 /**
  * Customer-side equivalent of syncLeadFollowUpDates. Customers track tasks via
  * related_entity_type='customer' AND related_entity_id=<customer_id>.
@@ -375,6 +297,17 @@ function useTasksStore() {
   const { toast } = useToast();
   const { logActivity } = useLogActivity();
   const { user, profile, loading: authLoading } = useAuth();
+  const { refetch: refetchLeads } = useLeads();
+
+  /** Lead follow-up fields are database-owned; refresh the shared store only. */
+  const syncLeadFollowUpDates = async (leadId: string) => {
+    if (!leadId) return;
+    try {
+      await refetchLeads();
+    } catch (error) {
+      console.error(`[syncLeadFollowUpDates] Failed to refresh lead ${leadId}:`, error);
+    }
+  };
 
   const getActivityContext = (task: Partial<TaskInsert> & { lead_id?: string | null; related_entity_type?: string | null; related_entity_id?: string | null }) => {
     const leadId = task.lead_id || null;

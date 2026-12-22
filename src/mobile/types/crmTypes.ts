@@ -6,6 +6,8 @@
  * screen never touches a raw database row directly.
  */
 
+import type { LeadFollowUpType } from '@/lib/leadFollowUpDisplay';
+
 export type EntityKind = 'lead' | 'customer' | 'professional';
 
 /** Exact entity and clicked phone used by the mobile post-call outcome flow. */
@@ -126,6 +128,8 @@ export interface Lead {
   is_converted?: boolean | null;
   converted_to_customer_id?: string | null;
   lost_reason?: string | null;
+  last_follow_up?: string | null;
+  last_follow_up_type?: LeadFollowUpType | null;
   next_action_at: string;
   reminder_enabled: boolean;
   assigned_to: string;

@@ -2053,12 +2053,13 @@ export const TaskDetailSheet: React.FC<{
     if (!liveTask) return;
     setActionError(null);
     setBusy(true);
+    const updates = status === TASK_STATUS_PENDING ? { status, completed_at: null } : { status };
     try {
       if (!isOnline) {
         const queued = enqueue({
           kind: 'task_action',
           label: `Update task · ${task.title}`,
-          payload: { taskId: task.id, updates: { status } },
+          payload: { taskId: task.id, updates },
         });
         // A refused mutation was never stored — the update would be lost.
         if (queued.status === 'full') {
@@ -2086,7 +2087,7 @@ export const TaskDetailSheet: React.FC<{
         );
         if (!result.ok) return;
       } else {
-        await updateTask(task.id, { status });
+        await updateTask(task.id, updates);
       }
       if (status === TASK_STATUS_COMPLETED || status === TASK_STATUS_CANCELLED) {
         if (onTaskClosed) onTaskClosed(task.id);

@@ -111,6 +111,7 @@ import { fetchAndResolveProfessionalForLead, isProfessionalDesignation, resolveP
 import { getGoogleMapsUrlFromPlusCode } from '@/lib/plusCode';
 import { SITE_VISIT_AUDIT_REASON_LABELS } from '@/lib/visitAudit';
 import { hasVerifiedSiteVisitBadge } from '@/lib/manualActivityService';
+import { formatLeadFollowUpDateIst, isSnoozedFollowUp } from '@/lib/leadFollowUpDisplay';
 
 import { EntityBadge, StatusBadge, SubHeader } from '@/mobile/shell/MobileShell';
 import { ConvertToCustomerSheet, MarkLostSheet } from '@/mobile/screens/LeadScreens';
@@ -230,7 +231,7 @@ function professionalRoleLabel(professionalType: string | null | undefined, labe
 
 /** A read-only key/value row used across the overview panels. */
 const DetailRow: React.FC<{ label: string; value?: React.ReactNode }> = ({ label, value }) => (
-  <div className="flex items-start justify-between gap-3 py-2 border-b last:border-b-0 border-[#F1F5F9]">
+  <div className="flex min-h-[44px] items-start justify-between gap-3 py-2 border-b last:border-b-0 border-[#F1F5F9]">
     <span className="text-xs font-semibold text-[#47464C] shrink-0">{label}</span>
     <span className="text-sm text-[#1A1A2E] text-right min-w-0 break-words">{value ?? '—'}</span>
   </div>
@@ -1894,6 +1895,19 @@ export const EntityProfilePage: React.FC<{
                             )
                             .join(', ')
                         : '—'
+                    }
+                  />
+                  <DetailRow
+                    label="Last follow-up"
+                    value={
+                      <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {formatLeadFollowUpDateIst(lead.last_follow_up)}
+                        {isSnoozedFollowUp(lead.last_follow_up_type) ? (
+                          <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                            Snoozed
+                          </span>
+                        ) : null}
+                      </span>
                     }
                   />
                   <DetailRow

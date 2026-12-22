@@ -35,6 +35,7 @@ import { ColumnConfig } from "@/hooks/useTablePreferences";
 import { PhoneLink } from "@/components/shared/PhoneLink";
 import { PlusCodeLink } from "@/components/shared/PlusCodeLink";
 import { FilterableHeader } from "@/components/shared/FilterableHeader";
+import { formatLeadFollowUpDateIst, isSnoozedFollowUp } from "@/lib/leadFollowUpDisplay";
 import { isBlankOrUnassignedAssignee } from "@/lib/leadAssigneeGuard";
 
 interface DateRange {
@@ -392,7 +393,14 @@ export function LeadsTableContainer({
       case "nextFollowUp":
         return lead.next_follow_up ? format(new Date(lead.next_follow_up), "MMM d, yyyy") : "-";
       case "lastFollowUp":
-        return lead.last_follow_up ? format(new Date(lead.last_follow_up), "MMM d, yyyy") : "-";
+        return (
+          <div className="flex items-center gap-2">
+            <span>{formatLeadFollowUpDateIst(lead.last_follow_up)}</span>
+            {isSnoozedFollowUp(lead.last_follow_up_type) && (
+              <Badge variant="secondary" className="text-xs font-medium">Snoozed</Badge>
+            )}
+          </div>
+        );
       case "createdAt":
         return format(new Date(lead.created_at), "MMM d, yyyy");
       case "materials":

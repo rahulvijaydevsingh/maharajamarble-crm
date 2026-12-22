@@ -48,6 +48,7 @@ import {
   resolveLinkedProfessionalsForLead,
 } from '@/lib/professionalLeadAssociations';
 import { formatLeadAssigneeDisplay } from '@/lib/leadAssigneeGuard';
+import { formatLeadFollowUpDateIst, isSnoozedFollowUp } from '@/lib/leadFollowUpDisplay';
 import { getMissingProfessionalIds, shouldRefreshLeadProfessionalLinks } from '@/lib/leadProfessionalProfileState';
 
 type LeadProfessionalLinkRow = ProfessionalLeadLink & { id?: string };
@@ -772,8 +773,11 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                   <Clock className="h-3 w-3" />
                   Last Follow-up
                 </div>
-                <div className="font-medium text-sm">
-                  {lead.last_follow_up ? formatDate(lead.last_follow_up) : '-'}
+                <div className="font-medium text-sm flex flex-wrap items-center gap-2">
+                  <span>{formatLeadFollowUpDateIst(lead.last_follow_up)}</span>
+                  {isSnoozedFollowUp(lead.last_follow_up_type) && (
+                    <Badge variant="secondary" className="text-xs font-medium">Snoozed</Badge>
+                  )}
                 </div>
               </div>
               <div>
