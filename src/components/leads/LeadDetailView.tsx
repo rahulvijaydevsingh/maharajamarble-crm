@@ -157,7 +157,7 @@ export function LeadDetailView({
       setSavingReminder(false);
     }
   };
-  
+
   // Lifted dialog states - rendered as siblings to avoid focus-trap conflicts
   const [addQuotationOpen, setAddQuotationOpen] = useState(false);
   const [addReminderOpen, setAddReminderOpen] = useState(false);
@@ -174,7 +174,7 @@ export function LeadDetailView({
   const canManageLeadFields = canManageOwnerFields || (role === "manager" && hasPermission("leads.manage_shared"));
   const { settings: waSettings } = useWhatsAppSettings();
   const { session: waSession } = useWhatsAppSession();
-  
+
   // Check if current user can delete leads
   const [canDeleteLeads, setCanDeleteLeads] = useState(false);
   useEffect(() => {
@@ -183,7 +183,7 @@ export function LeadDetailView({
     supabase.from("profiles").select("can_delete_leads").eq("id", user.id).single()
       .then(({ data }) => setCanDeleteLeads(data?.can_delete_leads || false));
   }, [user]);
-  
+
   // Get the fresh lead data from the leads array (to ensure we have latest after refetch)
   const currentLead = (leads.find(l => l.id === lead?.id) || lead) as ConversionAwareLead | null;
   const conversionAction = currentLead
@@ -252,7 +252,7 @@ export function LeadDetailView({
         setIsEditing(true);
       }
     };
-    
+
     window.addEventListener('triggerLeadEdit', handleTriggerEdit as EventListener);
     return () => {
       window.removeEventListener('triggerLeadEdit', handleTriggerEdit as EventListener);
@@ -265,7 +265,7 @@ export function LeadDetailView({
 
   const handleSaveEdit = async (leadId: string, updatedData: Partial<Lead>) => {
     if (!currentLead) return;
-    
+
     // Track which fields changed
     const changedFields: string[] = [];
     const fieldLabels: Record<string, string> = {
@@ -285,12 +285,12 @@ export function LeadDetailView({
     };
 
     const changes: { field: string; from: string; to: string }[] = [];
-    
+
     for (const key of Object.keys(updatedData) as (keyof typeof updatedData)[]) {
       const oldValue = currentLead[key as keyof Lead];
       const newValue = updatedData[key];
       if (normalizeValue(oldValue, key) === normalizeValue(newValue, key)) continue;
-      
+
       changedFields.push(key);
       let fromVal: any = oldValue;
       let toVal: any = newValue;
@@ -304,7 +304,7 @@ export function LeadDetailView({
     }
 
     await updateLead(leadId, updatedData as any);
-    
+
     if (changes.length > 0) {
       const changesDescription = changes.map(c => `${c.field}: "${c.from}" → "${c.to}"`).join('\n');
       await logActivity({
@@ -314,9 +314,8 @@ export function LeadDetailView({
         metadata: { changed_fields: changedFields, changes },
       });
     }
-    
+
     await refetch();
-    setIsEditing(false);
   };
 
   const handleCancelEdit = () => {
@@ -371,14 +370,14 @@ export function LeadDetailView({
     const { data: reasonData } = await supabase.from('lead_lost_reasons').select('cooling_off_days').eq('reason_key', (currentLead as any).lost_reason || '').single();
     const coolingDays = reasonData?.cooling_off_days;
     const coolingDate = coolingDays ? new Date(Date.now() + coolingDays * 86400000).toISOString().split('T')[0] : null;
-    
+
     await supabase.from('leads').update({
       status: 'lost',
       lost_at: new Date().toISOString(),
       lost_approved_by: user?.id || null,
       cooling_off_due_date: coolingDate,
     }).eq('id', currentLead.id);
-    
+
     const leadId = currentLead.id;
 
     // First pass — cancel all existing open tasks immediately (both link types)
@@ -415,7 +414,7 @@ export function LeadDetailView({
       lost_reason_notes: null,
       previous_status: null,
     }).eq('id', currentLead.id);
-    
+
     await logActivity({
       lead_id: currentLead.id, activity_type: 'status_change', activity_category: 'status_change',
       title: 'Lost Request Rejected',
@@ -447,6 +446,7 @@ export function LeadDetailView({
               lead={currentLead}
               onSave={handleSaveEdit}
               onCancel={handleCancelEdit}
+              onSaved={() => setIsEditing(false)}
             />
           </div>
         </DialogContent>
@@ -475,7 +475,7 @@ export function LeadDetailView({
                 {statusConfig.label}
               </Badge>
             </div>
-            
+
             <div className="flex items-center gap-2">
               {waSettings?.module_enabled && currentLead.phone && (
                 <Button
@@ -499,20 +499,20 @@ export function LeadDetailView({
                 <Edit className="h-4 w-4 mr-1" />
                 Edit
               </Button>}
-              
+
               <Button variant="outline" size="sm" onClick={() => window.print()}>
                 <Printer className="h-4 w-4 mr-1" />
                 Print
               </Button>
-              
+
               {conversionAction === 'converted' ? (
                 <Button size="sm" variant="outline" disabled title="This lead already has a customer record">
                   <UserPlus className="h-4 w-4 mr-1" />
                   Converted to Customer
                 </Button>
               ) : canManageLeadFields && conversionAction !== 'hidden' && (
-                <Button 
-                  size="sm" 
+                <Button
+                  size="sm"
                   onClick={handleConvertToCustomer}
                   className="bg-primary hover:bg-primary/90"
                 >
@@ -520,7 +520,7 @@ export function LeadDetailView({
                   Convert to Customer
                 </Button>
               )}
-              
+
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button variant="outline" size="sm">
@@ -553,7 +553,7 @@ export function LeadDetailView({
                     </DropdownMenuItem>
                   )}
                   {onDelete && isAdmin() && !['deleted'].includes(currentLead.status) && (
-                    <DropdownMenuItem 
+                    <DropdownMenuItem
                       className="text-destructive"
                       onClick={() => onDelete(currentLead.id)}
                     >
@@ -563,7 +563,7 @@ export function LeadDetailView({
                   )}
                 </DropdownMenuContent>
               </DropdownMenu>
-              
+
               <Button variant="ghost" size="icon" onClick={() => onOpenChange(false)}>
                 <X className="h-4 w-4" />
               </Button>
@@ -620,37 +620,37 @@ export function LeadDetailView({
                 />
               )}
               <TabsContent value="profile" className="m-0 h-full">
-                <LeadProfileTab 
-                  lead={currentLead} 
-                  onEdit={handleEditClick} 
+                <LeadProfileTab
+                  lead={currentLead}
+                  onEdit={handleEditClick}
                   onViewActivityLog={() => setActiveTab('activity')}
                   onMarkAsLost={() => setMarkLostOpen(true)}
                 />
               </TabsContent>
-              
+
               <TabsContent value="quotations" className="m-0 h-full">
                 <LeadQuotationsTab lead={currentLead} onOpenAddQuotation={() => setAddQuotationOpen(true)} />
               </TabsContent>
-              
+
               <TabsContent value="tasks" className="m-0 h-full">
                 <LeadTasksTab lead={currentLead} highlightTaskId={focusTaskId} onOpenAddTask={() => setAddTaskOpen(true)} />
               </TabsContent>
-              
+
               <TabsContent value="attachments" className="m-0 h-full">
                 <LeadAttachmentsTab lead={currentLead} />
               </TabsContent>
-              
+
               <TabsContent value="reminders" className="m-0 h-full">
                 <LeadRemindersTab lead={currentLead} highlightReminderId={focusReminderId} onOpenAddReminder={() => setAddReminderOpen(true)} />
               </TabsContent>
-              
+
               <TabsContent value="notes" className="m-0 h-full">
                 <LeadNotesTab lead={currentLead} />
               </TabsContent>
-              
+
               <TabsContent value="activity" className="m-0 h-full">
-                <LeadActivityTab 
-                  lead={currentLead} 
+                <LeadActivityTab
+                  lead={currentLead}
                   onSwitchToTasksTab={(taskId) => {
                     setFocusTaskId(taskId || null);
                     setActiveTab('tasks');
@@ -661,7 +661,7 @@ export function LeadDetailView({
                   }}
                 />
               </TabsContent>
-               
+
                <TabsContent value="kit" className="m-0 h-full">
                  <KitProfileTab
                    entityType="lead"

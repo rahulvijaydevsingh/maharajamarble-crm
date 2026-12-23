@@ -153,9 +153,8 @@ function useLeadsStore(): LeadsStore {
           .select("*")
           .in("id", batchIds)
           .is("deleted_at", null)
-          .neq("status", "deleted")
-          .neq("status", "lost")
-          .eq("is_converted", false);
+          .not("status", "in", '("lost","deleted")')
+          .or("is_converted.is.null,is_converted.eq.false");
 
         if (error) throw error;
         if (data?.length) refreshedLeads.push(...data);

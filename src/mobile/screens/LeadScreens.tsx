@@ -123,7 +123,7 @@ import {
   useCallIntentWatcher,
   type CallIntentTarget,
 } from '@/mobile/hooks/useCallIntentWatcher';
-import { requireSafeStaffName, resolveSafeStaffName, staffNameFromOptionLabel } from '@/mobile/lib/staffAttribution';
+import { resolveSafeStaffName, staffNameFromOptionLabel } from '@/mobile/lib/staffAttribution';
 import {
   parseAdditionalContacts,
   parseReferredBy,
@@ -1640,7 +1640,7 @@ export const MobileLeadForm: React.FC<{
       });
       if (existing) return { id: existing.id, failed: false };
 
-      const assignedTo = requireSafeStaffName(attributionName, actorName) || actorName;
+      const assignedTo = resolveSafeStaffName(attributionName, null) ?? actorName;
       const { data, error } = await supabase
         .from('professionals')
         .insert({

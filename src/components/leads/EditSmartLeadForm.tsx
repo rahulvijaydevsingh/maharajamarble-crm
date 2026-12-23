@@ -56,9 +56,10 @@ interface EditSmartLeadFormProps {
   lead: Lead;
   onSave: (leadId: string, updatedData: Partial<Lead>) => Promise<void>;
   onCancel: () => void;
+  onSaved?: () => void;
 }
 
-export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormProps) {
+export function EditSmartLeadForm({ lead, onSave, onCancel, onSaved }: EditSmartLeadFormProps) {
   const { toast } = useToast();
   const { staffMembers } = useActiveStaff();
   const { profile } = useAuth();
@@ -179,7 +180,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
   const [initialNote, setInitialNote] = useState(lead.notes || "");
   const [reminderEnabled, setReminderEnabled] = useState(false);
   const [reminderTime, setReminderTime] = useState("30");
-  
+
   // Priority override
   const [useManualPriority, setUseManualPriority] = useState(initialUseManual);
   const [manualPriority, setManualPriority] = useState<number>(lead.priority ?? 3);
@@ -332,8 +333,8 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
       if (!staffFullName) throw new Error("Your staff profile needs a valid full name before saving.");
 
       // Calculate priority
-      const finalPriority = useManualPriority 
-        ? manualPriority 
+      const finalPriority = useManualPriority
+        ? manualPriority
         : (followUpPriority === "urgent" ? 1 : followUpPriority === "normal" ? 3 : 5);
 
       // 1. Resolve professional IDs first, but stage every junction row until the lead save succeeds.
@@ -574,6 +575,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
         title: "Lead Updated",
         description: `${primaryContact.name}'s information has been updated.`,
       });
+      onSaved?.();
     } catch (error) {
       console.error("Failed to update lead and professional links:", error);
       const duplicateError = isDuplicateLeadDbError(error);

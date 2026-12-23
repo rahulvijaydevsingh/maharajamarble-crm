@@ -17,7 +17,7 @@ import { logToStaffActivity } from '@/lib/staffActivityLogger';
 import { useToast } from '@/hooks/use-toast';
 import { normalizePhone10 } from '@/lib/phone';
 import { supabase } from '@/integrations/supabase/client';
-import { requireSafeStaffName } from '@/mobile/lib/staffAttribution';
+import { requireSafeStaffName, resolveSafeStaffName } from '@/mobile/lib/staffAttribution';
 import { mapDesignationToProfessionalType } from '@/lib/professionalResolver';
 import { buildReferralLinkInsert } from '@/lib/professionalLeadAssociations';
 import {
@@ -413,7 +413,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
                     const rawAssignedTo = typeof newLeadPayload.assigned_to === 'string'
                       ? newLeadPayload.assigned_to
                       : null;
-                    const assignedTo = requireSafeStaffName(rawAssignedTo, creatorValue) || creatorValue;
+                    const assignedTo = resolveSafeStaffName(rawAssignedTo, null) ?? creatorValue;
                     const insert = await supabase
                       .from('professionals')
                       .insert({

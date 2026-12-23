@@ -26,6 +26,7 @@ import { Loader2 } from 'lucide-react';
 import { useKitPresets } from '@/hooks/useKitPresets';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
 import { buildStaffGroups } from '@/lib/staffSelect';
+import { resolveSafeStaffName } from '@/lib/staffAttribution';
 import { KitTouchSequenceBuilder } from './presets/KitTouchSequenceBuilder';
 import type { KitEntityType, KitPreset, KitTouchSequenceItem, KitCycleBehavior } from '@/constants/kitConstants';
 import { KIT_TOUCH_METHOD_ICONS, KIT_CYCLE_BEHAVIOR_LABELS } from '@/constants/kitConstants';
@@ -62,7 +63,16 @@ export function KitActivationDialog({
 }: KitActivationDialogProps) {
   const { presets, loading: presetsLoading } = useKitPresets();
   const { staffMembers } = useActiveStaff();
-  const staffGroups = buildStaffGroups(staffMembers);
+  const staffFullNameById = new Map<string, string>();
+  for (const staff of staffMembers) {
+    const fullName = staff.name.trim().toLowerCase() === 'unknown'
+      ? null
+      : resolveSafeStaffName(staff.name, null);
+    if (fullName) staffFullNameById.set(staff.id, fullName);
+  }
+  const staffGroups = buildStaffGroups(
+    staffMembers.filter((staff) => staffFullNameById.has(staff.id)),
+  );
 
   const [mode, setMode] = useState<'preset' | 'custom'>('preset');
   const [selectedPresetId, setSelectedPresetId] = useState<string>('');
@@ -84,11 +94,20 @@ export function KitActivationDialog({
   const handleActivate = async () => {
     if (mode === 'preset' && !selectedPresetId) return;
     if (mode === 'custom' && customSequence.length === 0) return;
-    if (!assignedTo) return;
+
+    const selectedAssignee = resolveSafeStaffName(assignedTo, null);
+    if (!selectedAssignee || !Array.from(staffFullNameById.values()).includes(selectedAssignee)) {
+      toast({
+        title: 'Unable to verify the selected staff assignee.',
+        description: 'Choose an active staff member with a valid profile full name before activating Keep in Touch.',
+        variant: 'destructive',
+      });
+      return;
+    }
 
     const ok = await onActivate(
       mode === 'preset' ? selectedPresetId : null,
-      assignedTo,
+      selectedAssignee,
       maxCycles ? parseInt(maxCycles) : undefined,
       mode === 'custom' ? customSequence : undefined,
       skipWeekends,
@@ -214,11 +233,15 @@ export function KitActivationDialog({
               <SelectContent className="z-[200]">
                 {staffGroups.map((group) => (
                   <React.Fragment key={group.label}>
-                    {group.members.map((staff) => (
-                      <SelectItem key={staff.id} value={staff.email || staff.id}>
-                        {staff._display}
-                      </SelectItem>
-                    ))}
+                    {group.members.map((staff) => {
+                      const staffFullName = staffFullNameById.get(staff.id);
+                      if (!staffFullName) return null;
+                      return (
+                        <SelectItem key={staff.id} value={staffFullName}>
+                          {staff._display}
+                        </SelectItem>
+                      );
+                    })}
                   </React.Fragment>
                 ))}
               </SelectContent>
