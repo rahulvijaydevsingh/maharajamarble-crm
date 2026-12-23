@@ -20,6 +20,7 @@ import type {
 import type { Task as LiveTask, TaskInsert as LiveTaskInsert } from '@/hooks/useTasks';
 import type { Json } from '@/integrations/supabase/types';
 import { normalizePhone10 } from '@/lib/phone';
+import { parseLeadFollowUpType } from '@/lib/leadFollowUpDisplay';
 import { isEntityTypeMatch, normalizeEntityType } from '@/lib/entityType';
 
 import type {
@@ -237,6 +238,8 @@ export function toMobileLead(lead: LiveLead): Lead {
       typeof (lead as unknown as Record<string, unknown>).lost_reason === 'string'
         ? ((lead as unknown as Record<string, unknown>).lost_reason as string)
         : null,
+    last_follow_up: lead.last_follow_up ?? null,
+    last_follow_up_type: parseLeadFollowUpType(lead.last_follow_up_type),
     next_action_at: nextFollowUp ?? '',
     reminder_enabled: Boolean(nextFollowUp),
     assigned_to: lead.assigned_to ?? '',
@@ -400,7 +403,7 @@ export function toLeadUpdate(
  * (`profile.full_name`). They are never the same value by accident.
  *
  * The follow-up date is NOT part of the payload: the database trigger
- * `sync_followup_dates_on_task_change` owns `leads.next_follow_up` and
+ * `trg_recalculate_lead_follow_up_tasks` owns `leads.next_follow_up` and
  * derives it from the tasks.
  */
 export function toLeadInsert(

@@ -447,7 +447,8 @@ describe("source-level bulk reschedule UX locks (PR #164)", () => {
     expect(bulkBlock).toContain('throw new Error("A bulk reschedule is already in progress.")');
     expect(bulkBlock).toContain("missedRealtimeDuringBatchRef");
     expect(bulkBlock).toContain("scheduled_time: plan.newDueTime");
-    expect(bulkBlock).toContain("syncLeadFollowUpDates");
+    expect(bulkBlock).toContain("refreshLeadsByIds");
+    expect(bulkBlock).not.toContain("syncLeadFollowUpDates");
     expect(bulkBlock).toContain("syncCustomerFollowUpDates");
   });
 });

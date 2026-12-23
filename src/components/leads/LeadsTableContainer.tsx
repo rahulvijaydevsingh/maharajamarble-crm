@@ -1,15 +1,15 @@
 import React from "react";
-import { 
-  TableBody, 
-  TableCell, 
-  TableHead, 
-  TableHeader, 
-  TableRow 
+import {
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { 
+import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -18,9 +18,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
-  Edit, 
-  MoreHorizontal, 
-  Phone, 
+  Edit,
+  MoreHorizontal,
+  Phone,
   Plus,
   FileText,
   UserPlus,
@@ -35,6 +35,7 @@ import { ColumnConfig } from "@/hooks/useTablePreferences";
 import { PhoneLink } from "@/components/shared/PhoneLink";
 import { PlusCodeLink } from "@/components/shared/PlusCodeLink";
 import { FilterableHeader } from "@/components/shared/FilterableHeader";
+import { formatLeadFollowUpDateIst, isSnoozedFollowUp } from "@/lib/leadFollowUpDisplay";
 import { isBlankOrUnassignedAssignee } from "@/lib/leadAssigneeGuard";
 
 interface DateRange {
@@ -154,7 +155,7 @@ export function LeadsTableContainer({
   handleAddToCustomer,
 }: LeadsTableContainerProps) {
   const { getOptionLabel } = useControlPanelSettings();
-  
+
   // Render table header for a column
   const renderTableHeader = (columnKey: string, columnLabel: string) => {
     switch (columnKey) {
@@ -218,11 +219,11 @@ export function LeadsTableContainer({
         return (
           <div className="flex items-center justify-between">
             <SortableHeader field="assigned_to">{columnLabel}</SortableHeader>
-            <MultiSelectFilter 
-              options={uniqueAssignedTo} 
-              selected={assignedToFilter} 
-              onSelectionChange={setAssignedToFilter} 
-              placeholder="Filter by Assignment" 
+            <MultiSelectFilter
+              options={uniqueAssignedTo}
+              selected={assignedToFilter}
+              onSelectionChange={setAssignedToFilter}
+              placeholder="Filter by Assignment"
               renderLabel={(key) => assigneeDisplayMap?.get(key) || key}
             />
           </div>
@@ -231,11 +232,11 @@ export function LeadsTableContainer({
         return (
           <div className="flex items-center justify-between">
             <SortableHeader field="tasks">{columnLabel}</SortableHeader>
-            <MultiSelectFilter 
-              options={["has_tasks", "has_overdue", "no_tasks"]} 
-              selected={tasksFilter} 
-              onSelectionChange={setTasksFilter} 
-              placeholder="Filter by Tasks" 
+            <MultiSelectFilter
+              options={["has_tasks", "has_overdue", "no_tasks"]}
+              selected={tasksFilter}
+              onSelectionChange={setTasksFilter}
+              placeholder="Filter by Tasks"
             />
           </div>
         );
@@ -390,9 +391,16 @@ export function LeadsTableContainer({
       case "address":
         return <span className="truncate max-w-[200px] block" title={lead.address || ""}>{lead.address || "-"}</span>;
       case "nextFollowUp":
-        return lead.next_follow_up ? format(new Date(lead.next_follow_up), "MMM d, yyyy") : "-";
+        return lead.next_follow_up ? formatLeadFollowUpDateIst(lead.next_follow_up) : "-";
       case "lastFollowUp":
-        return lead.last_follow_up ? format(new Date(lead.last_follow_up), "MMM d, yyyy") : "-";
+        return (
+          <div className="flex items-center gap-2">
+            <span>{formatLeadFollowUpDateIst(lead.last_follow_up)}</span>
+            {Boolean(lead.last_follow_up) && isSnoozedFollowUp(lead.last_follow_up_type) && (
+              <Badge variant="secondary" className="text-xs font-medium">Snoozed</Badge>
+            )}
+          </div>
+        );
       case "createdAt":
         return format(new Date(lead.created_at), "MMM d, yyyy");
       case "materials":
