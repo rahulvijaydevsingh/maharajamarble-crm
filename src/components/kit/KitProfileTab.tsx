@@ -175,7 +175,12 @@ export function KitProfileTab({
       return false;
     }
 
-    const result = await activateKit({ entityType, entityId, presetId: presetId || null, assignedTo, maxCycles, customSequence, skipWeekends });
+    let result: Awaited<ReturnType<typeof activateKit>>;
+    try {
+      result = await activateKit({ entityType, entityId, presetId: presetId || null, assignedTo, maxCycles, customSequence, skipWeekends });
+    } catch {
+      return false;
+    }
     await logKitActivated({
       entityType,
       entityId,

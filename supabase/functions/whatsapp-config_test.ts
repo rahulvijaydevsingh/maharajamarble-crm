@@ -55,6 +55,6 @@ Deno.test("S9: every whatsapp-* edge function folder has an explicit verify_jwt 
   assertEquals(configured.get("whatsapp-enqueue"), true);
   assertEquals(configured.get("whatsapp-session"), true);
   assertEquals(configured.get("whatsapp-worker"), false);
-  assertEquals(configured.get("whatsapp-inbound"), false);
-  assertEquals(configured.get("whatsapp-watchdog"), false);
+  assertEquals(configured.has("whatsapp-inbound"), false);
+  assertEquals(configured.has("whatsapp-watchdog"), false);
 });
