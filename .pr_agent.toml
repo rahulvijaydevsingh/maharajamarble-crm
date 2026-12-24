@@ -76,7 +76,7 @@ Tier 1 — Permanent invariants:
 
 Tier 2 — Change-controlled assets (explicit PR approval required):
 - src/integrations/supabase/types.ts is regenerated only in schema-parity PRs from schema-parity Preview/Production; never pull unmerged experimental columns. Lovable (lovable-dev[bot]) remains active and may push post-merge types.ts sync commits, so branch from latest main.
-- package.json, package-lock.json, tsconfig.strict.json, bun.lock, index.html, tsconfig.app.json, vite.config.ts, and src/main.tsx are tooling/infra-only protected assets. New strict modules opt in only through the explicit include list in tsconfig.strict.json. Preserve bun.lock and index.html's <script src="/gptengineer.js"> bootstrap while Lovable is active.
+- package.json, package-lock.json, tsconfig.strict.json, bun.lock, index.html, tsconfig.app.json, vite.config.ts, and src/main.tsx are tooling/infra-only protected assets. New strict modules opt in only through the explicit include list in tsconfig.strict.json. Preserve bun.lock and index.html's <script src="https://cdn.gpteng.co/gptengineer.js"> bootstrap while Lovable is active.
 - supabase/config.toml: webhook-lead-capture must stay deployed with verify_jwt = false (authenticated via WEBHOOK_LEAD_SECRET; the explicit [functions.webhook-lead-capture] declaration is now present in supabase/config.toml — never set it to true).
 
 Tier 3 — Temporary gates:

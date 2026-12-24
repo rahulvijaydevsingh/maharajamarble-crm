@@ -48,7 +48,7 @@ Changes are governed by three tiers. Tier 1 is permanent and applies to every ch
 The following assets are protected by default. A PR must identify the exact intended change and receive explicit approval before modifying them.
 
 - `src/integrations/supabase/types.ts`: regenerate only in a schema-parity PR, from schema-parity Preview/Production. Never pull types for unmerged experimental columns. Lovable (`lovable-dev[bot]`) remains active and may push a post-merge `types.ts` synchronization commit to `main`; always verify and branch from the latest `main`.
-- `package.json`, `package-lock.json`, `tsconfig.strict.json`, `bun.lock`, `index.html`, `tsconfig.app.json`, `vite.config.ts`, and `src/main.tsx`: tooling/infra-only changes with explicit approval. New strict TypeScript modules opt in through the explicit include list in `tsconfig.strict.json`. While Lovable is active, preserve `bun.lock` and the `<script src="/gptengineer.js">` bootstrap in `index.html`.
+- `package.json`, `package-lock.json`, `tsconfig.strict.json`, `bun.lock`, `index.html`, `tsconfig.app.json`, `vite.config.ts`, and `src/main.tsx`: tooling/infra-only changes with explicit approval. New strict TypeScript modules opt in through the explicit include list in `tsconfig.strict.json`. While Lovable is active, preserve `bun.lock` and the `<script src="https://cdn.gpteng.co/gptengineer.js">` bootstrap in `index.html`.
 - `supabase/config.toml`: `webhook-lead-capture` must stay deployed with `verify_jwt = false` (authenticated via `WEBHOOK_LEAD_SECRET`; the explicit `[functions.webhook-lead-capture]` declaration is now present in `supabase/config.toml` — never set it to `true`).
 
 ### Tier 3 — Temporary Gates
