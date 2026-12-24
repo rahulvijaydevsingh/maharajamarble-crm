@@ -8,13 +8,16 @@ Changes are governed by three tiers. Tier 1 is permanent and applies to every ch
 
 #### INV-01 — Complete, compilable source and verification gates
 - Commit complete, compilable UTF-8 files only. Never submit truncated files, placeholders, TODO-only implementations, omitted sections, or ellipses in place of code.
-- Preserve the repository's `strictNullChecks: false` compiler setting; still use explicit narrowing for nullable values and asynchronous results so code remains safe and understandable.
+- Preserve tsconfig.app.json with strictNullChecks: false for legacy application files; still use explicit narrowing for nullable values and asynchronous results so code remains safe and understandable.
+- New strict TypeScript modules opt in through tsconfig.strict.json and its explicit include list. Before a PR containing or changing files in that opt-in set is ready for review, pass npm run typecheck:strict in addition to the existing application compiler gate.
 - Before a PR is ready for review, pass all mandatory shell gates:
   - `npx tsc --noEmit -p tsconfig.app.json`
+  - `npm run typecheck:strict` when strict opt-in files are included or changed
   - `TZ=Asia/Kolkata npx vitest run`
   - `TZ=UTC npx vitest run`
   - `npm run build`
-- Add focused node-environment Vitest coverage for pure behavior. Do not add a DOM test environment or rely on browser-only globals in unit tests unless explicitly stubbed.
+- Keep ordinary Vitest unit tests in the default node environment. DOM-based React Testing Library tests are authorized with a per-file // @vitest-environment jsdom pragma; do not change the global Vitest environment from node.
+- Every jsdom RTL test must call cleanup() and vi.restoreAllMocks() in afterEach. Use accessible role-based queries and userEvent for user interaction; do not rely on browser-only globals in node-environment unit tests unless explicitly stubbed.
 
 #### INV-02 — Brand and design tokens
 - Preserve the centrally defined Gold (`#C9A84C`) and Navy (`#1A1A2E`) brand tokens; do not redefine, replace, or locally override them.
@@ -45,7 +48,7 @@ Changes are governed by three tiers. Tier 1 is permanent and applies to every ch
 The following assets are protected by default. A PR must identify the exact intended change and receive explicit approval before modifying them.
 
 - `src/integrations/supabase/types.ts`: regenerate only in a schema-parity PR, from schema-parity Preview/Production. Never pull types for unmerged experimental columns. Lovable (`lovable-dev[bot]`) remains active and may push a post-merge `types.ts` synchronization commit to `main`; always verify and branch from the latest `main`.
-- `package.json`, `package-lock.json`, `bun.lock`, `index.html`, `tsconfig.app.json`, `vite.config.ts`, and `src/main.tsx`: tooling/infra-only changes with explicit approval. While Lovable is active, preserve `bun.lock` and the `<script src="/gptengineer.js">` bootstrap in `index.html`.
+- `package.json`, `package-lock.json`, `tsconfig.strict.json`, `bun.lock`, `index.html`, `tsconfig.app.json`, `vite.config.ts`, and `src/main.tsx`: tooling/infra-only changes with explicit approval. New strict TypeScript modules opt in through the explicit include list in `tsconfig.strict.json`. While Lovable is active, preserve `bun.lock` and the `<script src="https://cdn.gpteng.co/gptengineer.js">` bootstrap in `index.html`.
 - `supabase/config.toml`: `webhook-lead-capture` must stay deployed with `verify_jwt = false` (authenticated via `WEBHOOK_LEAD_SECRET`; the explicit `[functions.webhook-lead-capture]` declaration is now present in `supabase/config.toml` — never set it to `true`).
 
 ### Tier 3 — Temporary Gates
