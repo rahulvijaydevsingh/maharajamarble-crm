@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -137,7 +138,7 @@ const DEFAULT_LEAVE_BALANCES = [
 
 export function StaffHRSettingsPanel({ staffId, staffRole, staffName }: StaffHRSettingsPanelProps) {
   const { toast } = useToast();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [isNew, setIsNew] = useState(true);
@@ -328,6 +329,20 @@ export function StaffHRSettingsPanel({ staffId, staffRole, staffName }: StaffHRS
       return;
     }
 
+    const hasPendingLeaveAdjustments = Object.entries(leaveAdjustments).some(([balanceId, adjustment]) => {
+      const balance = leaveBalances.find((entry) => entry.id === balanceId);
+      return Boolean(balance && adjustment.reason.trim() && adjustment.newTotal !== balance.total_allowed);
+    });
+    const actorFullName = resolveSafeStaffName(profile?.full_name, null);
+    if (hasPendingLeaveAdjustments && !actorFullName) {
+      toast({
+        title: "Unable to verify your staff profile name.",
+        description: "A valid profile full name is required to record leave adjustments.",
+        variant: "destructive",
+      });
+      return;
+    }
+
     setSaving(true);
     try {
       const upsertData: any = {
@@ -399,7 +414,7 @@ export function StaffHRSettingsPanel({ staffId, staffRole, staffName }: StaffHRS
           activity_category: "hr",
           title: `Leave adjusted for ${staffName}`,
           description: `${balance.leave_type} balance changed from ${balance.total_allowed} to ${adj.newTotal}. Reason: ${adj.reason}`,
-          user_name: user?.email || "System",
+          user_name: actorFullName as string,
           user_id: user?.id,
         });
       }

@@ -123,7 +123,7 @@ import {
   useCallIntentWatcher,
   type CallIntentTarget,
 } from '@/mobile/hooks/useCallIntentWatcher';
-import { requireSafeStaffName, resolveSafeStaffName, staffNameFromOptionLabel } from '@/mobile/lib/staffAttribution';
+import { resolveSafeStaffName, staffNameFromOptionLabel } from '@/mobile/lib/staffAttribution';
 import {
   parseAdditionalContacts,
   parseReferredBy,
@@ -1640,7 +1640,16 @@ export const MobileLeadForm: React.FC<{
       });
       if (existing) return { id: existing.id, failed: false };
 
-      const assignedTo = requireSafeStaffName(attributionName, actorName) || actorName;
+      const safeActorName = resolveSafeStaffName(profile?.full_name ?? null, null);
+      if (!safeActorName) {
+        toast({
+          title: 'Unable to verify your staff profile name',
+          description: 'A valid profile full name is required before saving linked professionals.',
+          variant: 'destructive',
+        });
+        return { id: null, failed: true };
+      }
+      const assignedTo = resolveSafeStaffName(attributionName, null) ?? safeActorName;
       const { data, error } = await supabase
         .from('professionals')
         .insert({
@@ -1654,7 +1663,7 @@ export const MobileLeadForm: React.FC<{
           status: 'active',
           priority: 3,
           assigned_to: assignedTo,
-          created_by: actorName,
+          created_by: safeActorName,
           site_plus_code: plusCode.trim() || null,
           added_via_lead_id: savedLeadId,
         })

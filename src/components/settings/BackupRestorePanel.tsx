@@ -30,6 +30,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
 import { useCrmBackups, type BackupModuleKey, type RestoreProgress } from "@/hooks/useCrmBackups";
 import { useBackupJobs } from "@/hooks/useBackupJobs";
 import type { BackupJobRow } from "@/contexts/BackupJobsContext";
@@ -149,7 +150,7 @@ function RetentionSettingsSection({
   runningRetention: boolean;
 }) {
   const { toast } = useToast();
-  const { user, profile } = useAuth();
+  const { profile } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [settings, setSettings] = useState<RetentionSettings>({
@@ -189,8 +190,16 @@ function RetentionSettingsSection({
   }, []);
 
   const handleSave = async () => {
+    const updatedBy = resolveSafeStaffName(profile?.full_name, null);
+    if (!updatedBy) {
+      toast({
+        title: "Unable to verify your staff profile name.",
+        description: "A valid profile full name is required to update backup retention settings.",
+        variant: "destructive",
+      });
+      return;
+    }
     setSaving(true);
-    const updatedBy = profile?.full_name || user?.email || "Unknown";
     const { error } = await supabase
       .from("backup_retention_settings" as any)
       .upsert({

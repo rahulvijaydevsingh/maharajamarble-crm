@@ -56,9 +56,10 @@ interface EditSmartLeadFormProps {
   lead: Lead;
   onSave: (leadId: string, updatedData: Partial<Lead>) => Promise<void>;
   onCancel: () => void;
+  onSaved?: () => void;
 }
 
-export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormProps) {
+export function EditSmartLeadForm({ lead, onSave, onCancel, onSaved }: EditSmartLeadFormProps) {
   const { toast } = useToast();
   const { staffMembers } = useActiveStaff();
   const { profile } = useAuth();
@@ -179,7 +180,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
   const [initialNote, setInitialNote] = useState(lead.notes || "");
   const [reminderEnabled, setReminderEnabled] = useState(false);
   const [reminderTime, setReminderTime] = useState("30");
-  
+
   // Priority override
   const [useManualPriority, setUseManualPriority] = useState(initialUseManual);
   const [manualPriority, setManualPriority] = useState<number>(lead.priority ?? 3);
@@ -332,8 +333,8 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
       if (!staffFullName) throw new Error("Your staff profile needs a valid full name before saving.");
 
       // Calculate priority
-      const finalPriority = useManualPriority 
-        ? manualPriority 
+      const finalPriority = useManualPriority
+        ? manualPriority
         : (followUpPriority === "urgent" ? 1 : followUpPriority === "normal" ? 3 : 5);
 
       // 1. Resolve professional IDs first, but stage every junction row until the lead save succeeds.
@@ -487,6 +488,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
       await onSave(lead.id, updatedData);
 
       let linkMutationFailed = false;
+      let hadLinkWarning = false;
       if (pendingGroup1Links.size > 0) {
         const { error: group1LinkError } = await supabase
           .from("lead_professionals")
@@ -495,6 +497,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
           });
         if (group1LinkError) {
           linkMutationFailed = true;
+          hadLinkWarning = true;
           toast({
             title: "Lead saved; professional link needs attention",
             description: `One or more professional associations could not be saved: ${group1LinkError.message}. Retry from the lead profile.`,
@@ -511,6 +514,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
           });
         if (referralLinkError) {
           linkMutationFailed = true;
+          hadLinkWarning = true;
           toast({
             title: "Lead saved; referral link needs attention",
             description: `The referral association could not be saved: ${referralLinkError.message}. Retry from the lead profile.`,
@@ -520,6 +524,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
       }
 
       if (failedPhones.size > 0 || linkMutationFailed) {
+        hadLinkWarning = true;
         toast({
           title: "Lead saved; existing professional links were preserved",
           description: "A professional lookup, creation, or link operation failed. Stale-link cleanup was skipped so existing associations remain intact. Retry from the lead profile.",
@@ -535,6 +540,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
           .select("professional_id")
           .eq("lead_id", lead.id);
         if (existingLinksError) {
+          hadLinkWarning = true;
           toast({
             title: "Lead saved; professional links could not be refreshed",
             description: `Existing links could not be read, so stale-link cleanup was skipped: ${existingLinksError.message}`,
@@ -551,6 +557,7 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
               .eq("lead_id", lead.id)
               .in("professional_id", staleProfessionalIds);
             if (staleCleanupError) {
+              hadLinkWarning = true;
               toast({
                 title: "Lead edit saved; stale professional links remain",
                 description: `Some removed professional associations could not be cleaned up: ${staleCleanupError.message}`,
@@ -570,10 +577,13 @@ export function EditSmartLeadForm({ lead, onSave, onCancel }: EditSmartLeadFormP
           .is("related_entity_type", null);
       }
 
-      toast({
-        title: "Lead Updated",
-        description: `${primaryContact.name}'s information has been updated.`,
-      });
+      if (!hadLinkWarning) {
+        toast({
+          title: "Lead Updated",
+          description: `${primaryContact.name}'s information has been updated.`,
+        });
+      }
+      onSaved?.();
     } catch (error) {
       console.error("Failed to update lead and professional links:", error);
       const duplicateError = isDuplicateLeadDbError(error);
