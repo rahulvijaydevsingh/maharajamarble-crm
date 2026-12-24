@@ -8,6 +8,7 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
+import { useToast } from '@/hooks/use-toast';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -61,17 +62,25 @@ export function KitActivationDialog({
   onActivate,
   isLoading = false,
 }: KitActivationDialogProps) {
+  const { toast } = useToast();
   const { presets, loading: presetsLoading } = useKitPresets();
-  const { staffMembers } = useActiveStaff();
-  const staffFullNameById = new Map<string, string>();
-  for (const staff of staffMembers) {
-    const fullName = staff.name.trim().toLowerCase() === 'unknown'
-      ? null
-      : resolveSafeStaffName(staff.name, null);
-    if (fullName) staffFullNameById.set(staff.id, fullName);
-  }
+  const { staffMembers, loading: staffLoading } = useActiveStaff();
+  const staffFullNameById = React.useMemo(() => {
+    const byId = new Map<string, string>();
+    for (const staff of staffMembers) {
+      const fullName = staff.name.trim().toLowerCase() === 'unknown'
+        ? null
+        : resolveSafeStaffName(staff.name, null);
+      if (fullName) byId.set(staff.id, fullName);
+    }
+    return byId;
+  }, [staffMembers]);
   const staffGroups = buildStaffGroups(
     staffMembers.filter((staff) => staffFullNameById.has(staff.id)),
+  );
+  const activeStaffFullNames = React.useMemo(
+    () => Array.from(staffFullNameById.values()),
+    [staffFullNameById],
   );
 
   const [mode, setMode] = useState<'preset' | 'custom'>('preset');
@@ -83,6 +92,16 @@ export function KitActivationDialog({
   const [taskTitle, setTaskTitle] = useState('');
   const [createReminder, setCreateReminder] = useState(false);
 
+  React.useEffect(() => {
+    if (!open || staffLoading) return;
+    const safeDefaultAssignee = resolveSafeStaffName(defaultAssignee, null);
+    setAssignedTo(
+      safeDefaultAssignee && activeStaffFullNames.includes(safeDefaultAssignee)
+        ? safeDefaultAssignee
+        : '',
+    );
+  }, [open, defaultAssignee, staffLoading, activeStaffFullNames]);
+
   // Custom sequence state
   const [customSequence, setCustomSequence] = useState<KitTouchSequenceItem[]>([
     { method: 'call', interval_days: 7, assigned_to_type: 'entity_owner' }
@@ -90,6 +109,7 @@ export function KitActivationDialog({
 
   const selectedPreset = presets.find(p => p.id === selectedPresetId);
   const touchSequence = selectedPreset?.touch_sequence || [];
+  const seenNames = new Set<string>();
 
   const handleActivate = async () => {
     if (mode === 'preset' && !selectedPresetId) return;
@@ -124,8 +144,10 @@ export function KitActivationDialog({
   };
 
   const canActivate =
-    (mode === 'preset' && selectedPresetId && assignedTo) ||
-    (mode === 'custom' && customSequence.length > 0 && assignedTo);
+    !staffLoading &&
+    activeStaffFullNames.includes(assignedTo) &&
+    ((mode === 'preset' && Boolean(selectedPresetId)) ||
+      (mode === 'custom' && customSequence.length > 0));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -235,7 +257,8 @@ export function KitActivationDialog({
                   <React.Fragment key={group.label}>
                     {group.members.map((staff) => {
                       const staffFullName = staffFullNameById.get(staff.id);
-                      if (!staffFullName) return null;
+                      if (!staffFullName || seenNames.has(staffFullName)) return null;
+                      seenNames.add(staffFullName);
                       return (
                         <SelectItem key={staff.id} value={staffFullName}>
                           {staff._display}

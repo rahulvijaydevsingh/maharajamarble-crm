@@ -86,4 +86,48 @@ describe("PR #185 hotfix regressions", () => {
     expect(refreshHandler).toContain(".not(\"status\", \"in\", '(\"lost\",\"deleted\")')");
     expect(refreshHandler).not.toContain('.eq("is_converted", false)');
   });
+
+  it("synchronizes KIT assignee state after staff loading and deduplicates canonical names", () => {
+    const kitDialog = readSource("src/components/kit/KitActivationDialog.tsx");
+
+    expect(kitDialog).toContain("import { useToast } from '@/hooks/use-toast';");
+    expect(kitDialog).toContain("const { toast } = useToast();");
+    expect(kitDialog).toContain("loading: staffLoading");
+    expect(kitDialog).toContain("React.useEffect(");
+    expect(kitDialog).toContain("setAssignedTo(");
+    expect(kitDialog).toContain("activeStaffFullNames.includes(assignedTo)");
+    expect(kitDialog).toContain("!staffLoading");
+    expect(kitDialog).toContain("const seenNames = new Set<string>();");
+    expect(kitDialog).toContain("seenNames.has(staffFullName)");
+    expect(kitDialog).toContain("seenNames.add(staffFullName)");
+  });
+
+  it("preserves post-save professional-link warnings instead of replacing them with success", () => {
+    const editForm = readSource("src/components/leads/EditSmartLeadForm.tsx");
+    const guardIndex = editForm.indexOf("if (!hadLinkWarning) {");
+    const successToastIndex = editForm.indexOf('title: "Lead Updated"');
+    const savedCallbackIndex = editForm.indexOf("onSaved?.();");
+
+    expect(editForm).toContain("let hadLinkWarning = false;");
+    expect(editForm).toContain("hadLinkWarning = true;");
+    expect(guardIndex).toBeGreaterThan(-1);
+    expect(guardIndex).toBeLessThan(successToastIndex);
+    expect(savedCallbackIndex).toBeGreaterThan(successToastIndex);
+  });
+
+  it("fails closed on mobile professional creation without a canonical actor name", () => {
+    const mobileScreens = readSource("src/mobile/screens/LeadScreens.tsx");
+    const resolveStart = mobileScreens.indexOf("const resolveProfessional = async (");
+    const resolveEnd = mobileScreens.indexOf("    /** One entry per professional", resolveStart);
+    const resolveProfessional = mobileScreens.slice(resolveStart, resolveEnd);
+
+    expect(resolveProfessional).toContain(
+      "const safeActorName = resolveSafeStaffName(profile?.full_name ?? null, null);",
+    );
+    expect(resolveProfessional).toContain("if (!safeActorName)");
+    expect(resolveProfessional).toContain("return { id: null, failed: true };");
+    expect(resolveProfessional).toContain("created_by: safeActorName");
+    expect(resolveProfessional).not.toContain("created_by: actorName");
+    expect(resolveProfessional).not.toContain("created_by: 'System'");
+  });
 });
