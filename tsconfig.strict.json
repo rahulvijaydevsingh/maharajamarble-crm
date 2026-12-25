@@ -8,6 +8,7 @@
   },
   "include": [
     "src/lib/rtlSmoke.test.tsx",
+    "src/vite-env.d.ts",
     "src/lib/leadActionAttempts.ts",
     "src/lib/leadActionAttempts.test.ts"
   ]

@@ -117,11 +117,13 @@ interface QueuedAttempt {
   failureMessage?: string | null;
   activityId?: string | null;
   clientTimestamp?: string | null;
+  stageDetail?: { watermarkApplied?: boolean; gpsSampleCount?: number };
 }
 
 const QUEUE_PREFIX = "mm_lead_attempt_queue_v1:";
 const MAX_QUEUE_ITEMS = 50;
 const client = supabase as unknown as AttemptsClient;
+const inFlightFlushes = new Map<string, Promise<number>>();
 
 export function createAttemptKey(): string {
   const cryptoApi = typeof crypto !== "undefined" ? crypto : undefined;
@@ -254,6 +256,7 @@ function toQueuedAttempt(input: RecordLeadAttemptInput): QueuedAttempt {
     failureMessage: input.failureMessage ? failure.failureMessage : null,
     activityId: input.activityId ?? null,
     clientTimestamp: input.clientTimestamp ?? null,
+    stageDetail: input.stageDetail ? { ...input.stageDetail } : undefined,
   };
 }
 
@@ -267,6 +270,11 @@ function enqueueAttempt(input: RecordLeadAttemptInput): void {
   if (existingIndex >= 0) current[existingIndex] = next;
   else current.push(next);
   writeQueue(input.userId, current.slice(-MAX_QUEUE_ITEMS));
+}
+
+export function enqueueLeadActionAttemptOffline(input: RecordLeadAttemptInput): void {
+  if (!input.userId || !input.leadId || !input.attemptKey) return;
+  enqueueAttempt(input);
 }
 
 function toRpcArgs(input: QueuedAttempt | RecordLeadAttemptInput): Record<string, unknown> {
@@ -305,9 +313,9 @@ function isOffline(): boolean {
 function isTerminalRpcError(error: RpcError | null | undefined): boolean {
   if (!error) return false;
   const code = String(error.code || "");
-  if (code === "42501" || /^22|^23|^28/.test(code) || /^PGRST3/.test(code)) return true;
+  if (code === "42501" || /^22/.test(code) || /^23/.test(code)) return true;
   const status = Number(error.status);
-  return Number.isFinite(status) && status >= 400 && status < 500 && status !== 408 && status !== 429;
+  return status === 400 || status === 404 || status === 422;
 }
 
 /** Records an attempt without ever surfacing an audit-logging failure to the caller. */
@@ -337,34 +345,45 @@ export async function recordLeadActionAttempt(input: RecordLeadAttemptInput): Pr
 /** Replays the current user's local attempts and drops terminal validation/permission errors. */
 export async function flushQueuedLeadActionAttempts(userId: string): Promise<number> {
   if (!userId) return 0;
-  const queued = readQueue(userId);
-  if (queued.length === 0 || isOffline()) return 0;
+  const existingFlush = inFlightFlushes.get(userId);
+  if (existingFlush) return existingFlush;
 
-  const remaining: QueuedAttempt[] = [];
-  let flushed = 0;
-  for (let index = 0; index < queued.length; index += 1) {
-    const item = queued[index];
-    if (isOffline()) {
-      remaining.push(...queued.slice(index));
-      break;
-    }
-    try {
-      const { error } = await client.rpc("record_lead_action_attempt", toRpcArgs(item));
-      if (!error) {
-        flushed += 1;
-      } else if (!isTerminalRpcError(error)) {
-        remaining.push(item, ...queued.slice(index + 1));
-        break;
+  const flushPromise = (async (): Promise<number> => {
+    const queued = readQueue(userId);
+    if (queued.length === 0 || isOffline()) return 0;
+    const settledKeys = new Set<string>();
+    let flushed = 0;
+    for (const item of queued) {
+      if (isOffline()) break;
+      const settledKey = `${item.attemptKey}::${item.outcome}`;
+      try {
+        const { error } = await client.rpc("record_lead_action_attempt", toRpcArgs(item));
+        if (!error) {
+          flushed += 1;
+          settledKeys.add(settledKey);
+        } else if (isTerminalRpcError(error)) {
+          settledKeys.add(settledKey);
+        } else {
+          break;
+        }
+      } catch (error) {
+        if (isTerminalRpcError(error as RpcError)) settledKeys.add(settledKey);
+        else break;
       }
-    } catch (error) {
-      if (!isTerminalRpcError(error as RpcError)) {
-        remaining.push(item, ...queued.slice(index + 1));
-        break;
-      }
     }
+    if (settledKeys.size > 0) {
+      const latestQueue = readQueue(userId);
+      writeQueue(userId, latestQueue.filter((item) => !settledKeys.has(`${item.attemptKey}::${item.outcome}`)));
+    }
+    return flushed;
+  })();
+
+  inFlightFlushes.set(userId, flushPromise);
+  try {
+    return await flushPromise;
+  } finally {
+    if (inFlightFlushes.get(userId) === flushPromise) inFlightFlushes.delete(userId);
   }
-  writeQueue(userId, remaining);
-  return flushed;
 }
 
 /** Returns up to the latest 50 attempts; database RLS remains the authorization boundary. */

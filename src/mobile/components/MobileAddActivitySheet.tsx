@@ -125,7 +125,7 @@ export function MobileAddActivitySheet({
         outcome,
         activityType,
         blindDrop,
-        clientTimestamp: Number.isFinite(timestamp.getTime()) ? timestamp.toISOString() : new Date().toISOString(),
+        clientTimestamp: new Date().toISOString(),
         ...details,
       });
     };

@@ -66,7 +66,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
   const { toast } = useToast();
 
   useEffect(() => {
-    if (!user?.id || typeof window === "undefined") return;
+    if (!open || !user?.id || typeof window === "undefined") return;
     const flushQueue = () => {
       if (typeof navigator === "undefined" || navigator.onLine) {
         void flushQueuedLeadActionAttempts(user.id);
@@ -75,7 +75,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
     flushQueue();
     window.addEventListener("online", flushQueue);
     return () => window.removeEventListener("online", flushQueue);
-  }, [user?.id]);
+  }, [open, user?.id]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -124,7 +124,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
         outcome,
         activityType,
         blindDrop,
-        clientTimestamp: Number.isFinite(selectedDateTime.getTime()) ? selectedDateTime.toISOString() : new Date().toISOString(),
+        clientTimestamp: new Date().toISOString(),
         ...details,
       });
     };

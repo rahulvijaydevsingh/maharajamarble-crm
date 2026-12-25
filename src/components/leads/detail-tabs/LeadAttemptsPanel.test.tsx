@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { LeadAttemptsPanel } from "./LeadAttemptsPanel";
 
 const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
@@ -30,7 +31,7 @@ const sampleAttempt = {
   entry_source: "duplicate_gate" as const,
   outcome: "gps_failed" as const,
   activity_type: "site_visit",
-  blind_drop: false,
+  blind_drop: true,
   matched_on: null,
   match_scope: null,
   gps_plus_code: "7JWV+2R",
@@ -46,21 +47,24 @@ const sampleAttempt = {
 
 describe("LeadAttemptsPanel", () => {
   it("lets an administrator or manager expand attempts and inspect the audit trail", async () => {
+    const user = userEvent.setup();
     fetchMock.mockResolvedValue([sampleAttempt]);
     render(<LeadAttemptsPanel leadId="lead-1" canViewAttempts />);
     expect(screen.getByRole("button", { name: "Attempts (0)" })).toBeTruthy();
     await waitFor(() => expect(screen.getByRole("button", { name: "Attempts (1)" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Attempts (1)" }));
+    await user.click(screen.getByRole("button", { name: "Attempts (1)" }));
     expect(await screen.findByText("Amanpreet Singh")).toBeTruthy();
     expect(screen.getByText("GPS Failed")).toBeTruthy();
-    expect(screen.getByText(/25 Dec 2026, 00:00 IST/)).toBeTruthy();
+    expect(screen.getByText("Cross-owner")).toBeTruthy();
+    expect(screen.getAllByText(/25 Dec 2026, 00:00 IST/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/7JWV\+2R/)).toBeTruthy();
     expect(screen.getAllByText(/Location permission is blocked\./).length).toBeGreaterThan(0);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("renders no toggle and performs zero fetches for non-admin/non-manager roles", () => {
-    render(<LeadAttemptsPanel leadId="lead-1" canViewAttempts={false} />);
+    const { container } = render(<LeadAttemptsPanel leadId="lead-1" canViewAttempts={false} />);
+    expect(container.firstChild).toBeNull();
     expect(screen.queryByRole("button", { name: /Attempts/ })).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });

@@ -3242,7 +3242,7 @@ export const MobileLeadForm: React.FC<{
       </div>
 
       {matchedDuplicateLeadId && duplicateMatchSheet === 'activity' ? <MobileAddActivitySheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} blindDrop={isUnapprovedCrossOwnerMatch} collaborationStatus={localCollabStatus} entrySource="duplicate_gate" onSwitchToLogVisit={() => setDuplicateMatchSheet('visit')} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
-      {matchedDuplicateLeadId && duplicateMatchSheet === 'visit' ? <MobileLogVisitSheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} existingPlusCode={isUnapprovedCrossOwnerMatch ? undefined : matchedDuplicateLead?.site_plus_code} blindDrop={isUnapprovedCrossOwnerMatch} collaborationStatus={localCollabStatus} entrySource="duplicate_gate" onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
+      {matchedDuplicateLeadId ? <MobileLogVisitSheet open={duplicateMatchSheet === 'visit'} entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} existingPlusCode={isUnapprovedCrossOwnerMatch ? undefined : matchedDuplicateLead?.site_plus_code} blindDrop={isUnapprovedCrossOwnerMatch} collaborationStatus={localCollabStatus} entrySource="duplicate_gate" onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
 
       {/* D9 duplicate gate */}
       {duplicateWarning && (

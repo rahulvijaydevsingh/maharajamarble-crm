@@ -8,6 +8,7 @@ vi.mock("@/integrations/supabase/client", () => ({
 
 import {
   createAttemptKey,
+  enqueueLeadActionAttemptOffline,
   flushQueuedLeadActionAttempts,
   formatAttemptTimestampIst,
   recordLeadActionAttempt,
@@ -105,6 +106,55 @@ describe("lead action attempt audit helper", () => {
 
     await expect(flushQueuedLeadActionAttempts(userId)).resolves.toBe(0);
     expect(JSON.parse(store.getItem(storageKey) || "[]")).toHaveLength(1);
+  });
+
+
+  it("preserves attempts enqueued while a flush is in flight", async () => {
+    const store = new MemoryStorage();
+    vi.stubGlobal("localStorage", store);
+    vi.stubGlobal("navigator", { onLine: false });
+    await recordLeadActionAttempt(baseInput("flush-in-flight"));
+    vi.stubGlobal("navigator", { onLine: true });
+    let resolveRpc!: (value: { data: unknown; error: { code?: string; message?: string; status?: number } | null }) => void;
+    rpcMock.mockReturnValueOnce(new Promise((resolve) => { resolveRpc = resolve; }));
+    const firstFlush = flushQueuedLeadActionAttempts(userId);
+    const concurrentFlush = flushQueuedLeadActionAttempts(userId);
+    enqueueLeadActionAttemptOffline(baseInput("queued-during-flush"));
+    resolveRpc({ data: { recorded: true }, error: null });
+    await expect(Promise.all([firstFlush, concurrentFlush])).resolves.toEqual([1, 1]);
+    const remaining = JSON.parse(store.getItem(storageKey) || "[]") as Array<{ attemptKey: string }>;
+    expect(remaining.map((item) => item.attemptKey)).toEqual(["queued-during-flush"]);
+    expect(rpcMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains queued attempts after HTTP 401 / PGRST301 auth failures", async () => {
+    const store = new MemoryStorage();
+    vi.stubGlobal("localStorage", store);
+    vi.stubGlobal("navigator", { onLine: false });
+    await recordLeadActionAttempt(baseInput("auth-retry"));
+    vi.stubGlobal("navigator", { onLine: true });
+    rpcMock.mockResolvedValueOnce({ data: null, error: { code: "PGRST301", message: "JWT expired", status: 401 } });
+    await expect(flushQueuedLeadActionAttempts(userId)).resolves.toBe(0);
+    const queued = JSON.parse(store.getItem(storageKey) || "[]") as Array<{ attemptKey: string }>;
+    expect(queued.map((item) => item.attemptKey)).toEqual(["auth-retry"]);
+  });
+
+  it("synchronously persists stage detail and replays p_stage_detail", async () => {
+    const store = new MemoryStorage();
+    vi.stubGlobal("localStorage", store);
+    vi.stubGlobal("navigator", { onLine: false });
+    enqueueLeadActionAttemptOffline({
+      ...baseInput("stage-detail"),
+      stageDetail: { watermarkApplied: true, gpsSampleCount: 2 },
+    });
+    const queued = JSON.parse(store.getItem(storageKey) || "[]") as Array<{ stageDetail?: { watermarkApplied?: boolean; gpsSampleCount?: number } }>;
+    expect(queued[0].stageDetail).toEqual({ watermarkApplied: true, gpsSampleCount: 2 });
+    vi.stubGlobal("navigator", { onLine: true });
+    rpcMock.mockResolvedValueOnce({ data: { recorded: true }, error: null });
+    await expect(flushQueuedLeadActionAttempts(userId)).resolves.toBe(1);
+    expect(rpcMock).toHaveBeenCalledWith("record_lead_action_attempt", expect.objectContaining({
+      p_stage_detail: { watermark_applied: true, gps_sample_count: 2 },
+    }));
   });
 
   it("formats the IST date on timestamps crossing UTC midnight", () => {

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Camera, CheckCircle2, Loader2, MapPin, RefreshCw, X } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
-import { createAttemptKey, recordLeadActionAttempt, sanitizeAttemptError, type LeadAttemptOutcome } from "@/lib/leadActionAttempts";
+import { createAttemptKey, enqueueLeadActionAttemptOffline, recordLeadActionAttempt, sanitizeAttemptError, type LeadAttemptOutcome } from "@/lib/leadActionAttempts";
 import { supabase } from "@/integrations/supabase/client";
 import { resolveCanonicalActivityActorName } from "@/lib/activityAttribution";
 import {
@@ -30,7 +30,7 @@ export interface MobileLogVisitSheetProps {
   onLogged?: () => void;
   blindDrop?: boolean;
   collaborationStatus?: CollaborationStatus | null;
-  entrySource?: "duplicate_gate" | "lead_profile";
+  entrySource?: "duplicate_gate" | "lead_profile" | "mobile_quick_add";
 }
 
 export function MobileLogVisitSheet({
@@ -97,6 +97,15 @@ export function MobileLogVisitSheet({
       clientTimestamp: new Date().toISOString(),
       ...details,
     });
+  };
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && !succeededRef.current && attemptKeyRef.current) {
+      recordVisitAttempt("abandoned");
+      attemptKeyRef.current = null;
+      attemptLeadIdRef.current = null;
+    }
+    onOpenChange(nextOpen);
   };
 
   const releasePreview = () => {
@@ -210,7 +219,7 @@ export function MobileLogVisitSheet({
 
     const onPageHide = () => {
       if (attemptKeyRef.current !== attemptKey || succeededRef.current) return;
-      void recordLeadActionAttempt({
+      enqueueLeadActionAttemptOffline({
         userId: user.id,
         leadId: entityId,
         attemptKey,
@@ -220,8 +229,6 @@ export function MobileLogVisitSheet({
         blindDrop,
         clientTimestamp: new Date().toISOString(),
       });
-      attemptKeyRef.current = null;
-      attemptLeadIdRef.current = null;
     };
     window.addEventListener("pagehide", onPageHide);
     return () => {
@@ -486,7 +493,7 @@ export function MobileLogVisitSheet({
       });
       onLogged?.();
       releasePreview();
-      onOpenChange(false);
+      handleOpenChange(false);
     } catch (submitError) {
       const message =
         submitError instanceof Error
@@ -540,7 +547,7 @@ export function MobileLogVisitSheet({
                 });
                 return;
               }
-              onOpenChange(false);
+              handleOpenChange(false);
             }}
             aria-label="Close log visit sheet"
             aria-disabled={isSubmitting}

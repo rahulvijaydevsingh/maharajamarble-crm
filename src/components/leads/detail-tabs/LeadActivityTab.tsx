@@ -63,6 +63,9 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
   const [dateGrouping, setDateGrouping] = useState('all');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [showAddDialog, setShowAddDialog] = useState(false);
+  const [attemptsOpen, setAttemptsOpen] = useState(false);
+  const [attemptsRefreshKey, setAttemptsRefreshKey] = useState(0);
+  const [attemptsCount, setAttemptsCount] = useState(0);
   const [activityToDelete, setActivityToDelete] = useState<ActivityLogEntry | null>(null);
   const [showBackToTop, setShowBackToTop] = useState(false);
 
@@ -73,6 +76,11 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
   const [isEditSaving, setIsEditSaving] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setAttemptsOpen(false);
+    setAttemptsCount(0);
+  }, [lead.id]);
 
   // Filter activities
   const filteredActivities = useMemo(() => {
@@ -218,7 +226,11 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
       <div className="flex items-center justify-between mb-4 gap-2">
         <h3 className="text-lg font-medium">Activity Log</h3>
         <div className="flex items-center gap-2">
-          <LeadAttemptsPanel leadId={lead.id} canViewAttempts={canViewAttempts} />
+          {canViewAttempts ? (
+            <Button type="button" variant="outline" size="sm" aria-expanded={attemptsOpen} onClick={() => setAttemptsOpen((value) => !value)}>
+              Attempts ({attemptsCount})
+            </Button>
+          ) : null}
           {canAddManualEntry && (
             <Button size="sm" onClick={() => setShowAddDialog(true)}>
               <Plus className="h-4 w-4 mr-1" />
@@ -227,6 +239,7 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
           )}
         </div>
       </div>
+      <LeadAttemptsPanel leadId={lead.id} canViewAttempts={canViewAttempts} showToggle={false} expanded={attemptsOpen} onExpandedChange={setAttemptsOpen} refreshKey={attemptsRefreshKey} onCountChange={setAttemptsCount} />
 
       {/* Filters */}
       <ActivityLogFilters
@@ -334,7 +347,7 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
         leadId={lead.id}
         blindDrop={false}
         entrySource="desktop_activity"
-        onLogged={() => { void refetch(); }}
+        onLogged={() => { setAttemptsRefreshKey((value) => value + 1); void refetch(); }}
       />
 
       {/* Delete Confirmation Dialog */}

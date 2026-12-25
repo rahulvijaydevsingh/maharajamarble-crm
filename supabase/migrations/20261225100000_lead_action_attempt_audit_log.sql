@@ -93,6 +93,8 @@ DECLARE
   v_failure_code text := left(NULLIF(btrim(p_failure_code), ''), 80);
   v_failure_message text := left(NULLIF(btrim(p_failure_message), ''), 500);
   v_gps_plus_code text := left(NULLIF(btrim(p_gps_plus_code), ''), 32);
+  v_activity_type text := left(NULLIF(btrim(p_activity_type), ''), 40);
+  v_gps_accuracy_m numeric := CASE WHEN p_gps_accuracy_m IS NOT NULL AND p_gps_accuracy_m >= 0 AND p_gps_accuracy_m <= 100000 THEN round(p_gps_accuracy_m, 2) ELSE NULL END;
   v_stage_entry jsonb;
   v_terminal_preserved boolean := false;
 BEGIN
@@ -117,7 +119,7 @@ BEGIN
   WHERE p.id = v_uid
     AND p.is_active IS TRUE
     AND NULLIF(btrim(p.full_name), '') IS NOT NULL
-    AND lower(btrim(p.full_name)) NOT IN ('system', 'staff', 'unknown')
+    AND lower(btrim(p.full_name)) NOT IN ('system', 'staff', 'unknown', '__unassigned__', 'automation')
     AND position('@' IN p.full_name) = 0
     AND btrim(p.full_name) !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     AND public.is_working_staff_role(picked.role);
@@ -154,7 +156,8 @@ BEGIN
   v_stage_entry := jsonb_strip_nulls(jsonb_build_object(
     'outcome', p_outcome, 'ts', now(), 'client_ts', p_client_timestamp,
     'code', v_failure_code, 'message', v_failure_message,
-    'plus_code', v_gps_plus_code, 'accuracy_m', p_gps_accuracy_m
+    'plus_code', v_gps_plus_code, 'accuracy_m', v_gps_accuracy_m,
+    'activity_type', v_activity_type
   ));
   IF p_stage_detail ? 'watermark_applied'
      AND jsonb_typeof(p_stage_detail->'watermark_applied') = 'boolean' THEN
@@ -172,23 +175,34 @@ BEGIN
     stage_events, client_timestamp
   ) VALUES (
     p_lead_id, v_uid, v_actor_name, v_actor_role, p_attempt_key, p_attempt_type,
-    p_entry_source, p_outcome, p_activity_type, COALESCE(p_blind_drop, false),
-    v_gps_plus_code, p_gps_accuracy_m, v_failure_code, v_failure_message,
+    p_entry_source, p_outcome, v_activity_type, COALESCE(p_blind_drop, false),
+    v_gps_plus_code, v_gps_accuracy_m, v_failure_code, v_failure_message,
     p_activity_id, jsonb_build_array(v_stage_entry), p_client_timestamp
   )
   ON CONFLICT (user_id, attempt_key) DO UPDATE SET
     actor_name = EXCLUDED.actor_name,
     actor_role = EXCLUDED.actor_role,
-    outcome = CASE WHEN public.lead_action_attempts.outcome = 'succeeded'
-      THEN public.lead_action_attempts.outcome ELSE EXCLUDED.outcome END,
+    outcome = CASE
+      WHEN public.lead_action_attempts.outcome = 'succeeded' THEN 'succeeded'
+      WHEN (CASE EXCLUDED.outcome
+        WHEN 'opened' THEN 1 WHEN 'matched' THEN 1 WHEN 'gps_locked' THEN 2
+        WHEN 'gps_failed' THEN 3 WHEN 'photo_rejected' THEN 3 WHEN 'submit_failed' THEN 3
+        WHEN 'abandoned' THEN 4 WHEN 'succeeded' THEN 5 ELSE 0 END)
+        >= (CASE public.lead_action_attempts.outcome
+          WHEN 'opened' THEN 1 WHEN 'matched' THEN 1 WHEN 'gps_locked' THEN 2
+          WHEN 'gps_failed' THEN 3 WHEN 'photo_rejected' THEN 3 WHEN 'submit_failed' THEN 3
+          WHEN 'abandoned' THEN 4 WHEN 'succeeded' THEN 5 ELSE 0 END)
+        THEN EXCLUDED.outcome
+      ELSE public.lead_action_attempts.outcome
+    END,
     activity_type = COALESCE(EXCLUDED.activity_type, public.lead_action_attempts.activity_type),
-    blind_drop = EXCLUDED.blind_drop,
+    blind_drop = (public.lead_action_attempts.blind_drop OR EXCLUDED.blind_drop),
     gps_plus_code = COALESCE(EXCLUDED.gps_plus_code, public.lead_action_attempts.gps_plus_code),
     gps_accuracy_m = COALESCE(EXCLUDED.gps_accuracy_m, public.lead_action_attempts.gps_accuracy_m),
     failure_code = CASE WHEN public.lead_action_attempts.outcome = 'succeeded'
-      THEN public.lead_action_attempts.failure_code ELSE EXCLUDED.failure_code END,
+      THEN public.lead_action_attempts.failure_code ELSE COALESCE(EXCLUDED.failure_code, public.lead_action_attempts.failure_code) END,
     failure_message = CASE WHEN public.lead_action_attempts.outcome = 'succeeded'
-      THEN public.lead_action_attempts.failure_message ELSE EXCLUDED.failure_message END,
+      THEN public.lead_action_attempts.failure_message ELSE COALESCE(EXCLUDED.failure_message, public.lead_action_attempts.failure_message) END,
     activity_id = CASE WHEN public.lead_action_attempts.outcome = 'succeeded'
       THEN public.lead_action_attempts.activity_id
       ELSE COALESCE(EXCLUDED.activity_id, public.lead_action_attempts.activity_id) END,
@@ -198,6 +212,8 @@ BEGIN
       ELSE public.lead_action_attempts.stage_events END,
     updated_at = now()
   WHERE public.lead_action_attempts.outcome <> 'succeeded'
+    AND public.lead_action_attempts.lead_id = EXCLUDED.lead_id
+    AND public.lead_action_attempts.attempt_type = EXCLUDED.attempt_type
   RETURNING false INTO v_terminal_preserved;
 
   IF NOT FOUND THEN
@@ -406,7 +422,7 @@ BEGIN
       WHERE p.id = (SELECT auth.uid())
         AND p.is_active IS TRUE
         AND NULLIF(btrim(p.full_name), '') IS NOT NULL
-        AND lower(btrim(p.full_name)) NOT IN ('system', 'staff', 'unknown')
+        AND lower(btrim(p.full_name)) NOT IN ('system', 'staff', 'unknown', '__unassigned__', 'automation')
         AND position('@' IN p.full_name) = 0
         AND btrim(p.full_name) !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
         AND public.is_working_staff_role(picked.role);
