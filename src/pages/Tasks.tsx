@@ -18,6 +18,7 @@ import {
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Plus, CheckSquare, LayoutList, Kanban } from "lucide-react";
 import { useTasks } from "@/hooks/useTasks";
+import { createTaskMutationId } from "@/lib/taskLifecycleService";
 import { partitionDesktopTasks } from "@/lib/taskPartition";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useAuth } from "@/contexts/AuthContext";
@@ -34,7 +35,7 @@ const Tasks = () => {
   const [selectedTask, setSelectedTask] = useState(null);
   const [viewMode, setViewMode] = useState<"list" | "kanban">("list");
   const [boardTab, setBoardTab] = useState<"active" | "lost" | "recycle">("active");
-  const { tasks, updateTask, addTask, createNextRecurringInstance, previewNextRecurringDueDate } = useTasks();
+  const { tasks, updateTask, addTask, runTaskLifecycleAction, createNextRecurringInstance, previewNextRecurringDueDate } = useTasks();
   const { canCreate, role } = usePermissions();
   const isAdmin = role === "admin" || role === "super_admin";
   const { hasRole } = useAuth();
@@ -144,6 +145,10 @@ const Tasks = () => {
     setCompleteDialogOpen(true);
   };
 
+  const handleKanbanLifecycleAction = async (id: string, action: "cancel" | "reopen") => {
+    await runTaskLifecycleAction({ action, taskId: id, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
+  };
+
   const handleProfessionalClick = async (id: string) => {
     const found = professionals.find((p) => p.id === id) || null;
     if (found) {
@@ -246,7 +251,7 @@ const Tasks = () => {
               </Tabs>
             )}
             {viewMode === "list" ? (
-              <EnhancedTaskTable 
+              <EnhancedTaskTable
                 onEditTask={handleEditTask}
                 onRequestCompleteTask={handleRequestComplete}
                 initialRelatedToType={relatedToType}
@@ -257,10 +262,11 @@ const Tasks = () => {
                 readOnly={showAdminTabs && isAdmin && boardTab === "recycle"}
               />
             ) : (
-              <TaskKanbanView 
-                tasks={kanbanTasks} 
-                onTaskUpdate={handleKanbanUpdate} 
-                onEditTask={handleEditTask} 
+              <TaskKanbanView
+                tasks={kanbanTasks}
+                onTaskUpdate={handleKanbanUpdate}
+                onTaskLifecycleAction={handleKanbanLifecycleAction}
+                onEditTask={handleEditTask}
                 onRequestCompleteTask={handleRequestComplete}
               />
             )}

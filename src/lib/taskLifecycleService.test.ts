@@ -14,8 +14,10 @@ vi.mock("@/integrations/supabase/client", () => ({
 
 import {
   buildDeterministicLinkMutationId,
+  createTaskMutationId,
   executeTaskLifecycleAction,
   formatEntityFollowUpBadge,
+  snoozeTaskViaLifecycle,
   shouldCreateRecurringContinuation,
   type TaskLifecycleAction,
   type TaskLifecycleInput,
@@ -104,6 +106,18 @@ describe("executeTaskLifecycleAction", () => {
         description: "Discuss quotation",
         reminder: true,
         reminder_time: "0",
+        reminder_offset_hours: null,
+        custom_reminder_at: null,
+        is_starred: false,
+        is_recurring: false,
+        recurrence_frequency: null,
+        recurrence_interval: 1,
+        recurrence_days_of_week: null,
+        recurrence_day_of_month: null,
+        recurrence_reset_from_completion: false,
+        recurrence_end_type: "never",
+        recurrence_end_date: null,
+        recurrence_occurrences_limit: null,
       },
       p_source: "outbox",
       p_create_next_recurring: false,
@@ -179,5 +193,86 @@ describe("formatEntityFollowUpBadge", () => {
     expect(formatEntityFollowUpBadge("activity")).toBeNull();
     expect(formatEntityFollowUpBadge(null)).toBeNull();
     expect(formatEntityFollowUpBadge(undefined)).toBeNull();
+  });
+});
+
+
+describe("createTaskMutationId", () => {
+  it("creates a prefixed UUID mutation key suitable for retries", () => {
+    const first = createTaskMutationId("desktop-task");
+    const second = createTaskMutationId("desktop-task");
+
+    expect(first).toMatch(/^desktop-task:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(second).not.toBe(first);
+  });
+});
+
+describe("snoozeTaskViaLifecycle", () => {
+  beforeEach(() => {
+    rpcMock.mockReset();
+  });
+
+  it("uses the compatibility snooze RPC and maps the full argument contract", async () => {
+    rpcMock.mockResolvedValue({ data: { id: "task-1", status: "Pending" }, error: null });
+
+    await snoozeTaskViaLifecycle({
+      taskId: " task-1 ",
+      snoozedUntil: "2026-12-26T10:00:00.000Z",
+      dueDate: "2026-12-26",
+      dueTime: "10:00",
+      hoursAdded: 4,
+      userId: "user-1",
+      userName: "Amanpreet Singh",
+      leadId: "lead-1",
+      relatedEntityType: "lead",
+      relatedEntityId: "lead-1",
+      taskTitle: "Call customer",
+    });
+
+    expect(rpcMock).toHaveBeenCalledWith("snooze_task", {
+      p_task_id: "task-1",
+      p_snoozed_until: "2026-12-26T10:00:00.000Z",
+      p_due_date: "2026-12-26",
+      p_due_time: "10:00",
+      p_hours_added: 4,
+      p_user_id: "user-1",
+      p_user_name: "Amanpreet Singh",
+      p_lead_id: "lead-1",
+      p_related_entity_type: "lead",
+      p_related_entity_id: "lead-1",
+      p_task_title: "Call customer",
+    });
+  });
+});
+
+describe("follow-up recurring continuation boundary", () => {
+  beforeEach(() => {
+    rpcMock.mockReset();
+  });
+
+  it("forces automatic recurring rollover off whenever an explicit follow-up is provided", async () => {
+    rpcMock.mockResolvedValue({
+      data: {
+        ok: true,
+        action: "complete",
+        task: { id: "task-1", status: "Completed" },
+        child_task_id: "child-1",
+        child_task_kind: "follow_up",
+        idempotent_replay: false,
+      },
+      error: null,
+    });
+
+    await executeTaskLifecycleAction({
+      action: "complete",
+      taskId: "task-1",
+      followUp: { title: "Follow-up", dueDate: "2027-01-02" },
+      createNextRecurring: true,
+    });
+
+    expect(rpcMock).toHaveBeenCalledWith("execute_task_lifecycle_action", expect.objectContaining({
+      p_follow_up: expect.objectContaining({ title: "Follow-up", due_date: "2027-01-02" }),
+      p_create_next_recurring: false,
+    }));
   });
 });

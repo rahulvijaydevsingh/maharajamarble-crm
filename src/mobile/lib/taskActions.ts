@@ -14,13 +14,29 @@
  *
  * These helpers implement that contract exactly once, so every mobile surface
  * (Today, Work, task sheet, call sheet, entity profile) behaves the same way.
- * Every dependency is injected, which keeps the module free of React, of the
- * Supabase client and of the DOM — it is unit tested as pure logic.
+ * The legacy helpers below remain available to existing callers and tests.
+ * Lifecycle state changes on active task surfaces now use the shared RPC;
+ * buildMobileTaskLifecycleInput keeps their source attribution consistent.
+ * Every dependency remains injected, keeping this module free of React,
+ * runtime Supabase imports and the DOM.
  */
 
 import type { TaskInsert } from '@/hooks/useTasks';
+import type { TaskLifecycleInput } from '@/lib/taskLifecycleService';
 import { isTerminalTaskStatus } from '@/lib/taskTerminal';
 import { isLeadConverted, type LeadConversionState } from '@/lib/leadConversionEligibility';
+
+export type MobileTaskLifecycleInput = Omit<TaskLifecycleInput, 'clientMutationId' | 'source'>;
+
+/** Adds the Mobile provenance required by the shared server lifecycle RPC. */
+export function buildMobileTaskLifecycleInput(
+  input: MobileTaskLifecycleInput,
+): Omit<TaskLifecycleInput, 'clientMutationId'> & { source: 'mobile' } {
+  return {
+    ...input,
+    source: 'mobile',
+  };
+}
 
 const completionInFlightTaskIds = new Set<string>();
 

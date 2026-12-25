@@ -135,8 +135,10 @@ import {
 } from '@/mobile/lib/format';
 import {
   isTaskActiveAndNotOrphan,
+  isTaskVisibleInHistory,
   sortTasksByUrgency,
 } from '@/mobile/lib/tasks';
+import { formatEntityFollowUpBadge } from '@/lib/taskLifecycleService';
 
 import type {
   CrmTask,
@@ -1199,7 +1201,9 @@ export const EntityProfilePage: React.FC<{
   /* --- tasks ------------------------------------------------------------ */
 
   const entityTasks = useMemo(() => {
-    const mapped = tasks.map((task) => toMobileTask(task)).filter(isTaskActiveAndNotOrphan);
+    const mapped = tasks.map((task) => toMobileTask(task)).filter((task) =>
+      isTaskActiveAndNotOrphan(task) || isTaskVisibleInHistory(task)
+    );
     const filteredTasks = mapped.filter((task) => {
       if (entityType === 'lead') {
         const leadTask =
@@ -1951,6 +1955,19 @@ export const EntityProfilePage: React.FC<{
                         : '—'
                     }
                   />
+                  <DetailRow
+                    label="Last follow-up"
+                    value={
+                      <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {formatLeadFollowUpDateIst(customer.last_follow_up)}
+                        {formatEntityFollowUpBadge(customer.last_follow_up_type) ? (
+                          <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                            {formatEntityFollowUpBadge(customer.last_follow_up_type)}
+                          </span>
+                        ) : null}
+                      </span>
+                    }
+                  />
                   <DetailRow label="Assigned to" value={customer.assigned_to || '—'} />
                   <DetailRow
                     label="Last updated"
@@ -1977,6 +1994,19 @@ export const EntityProfilePage: React.FC<{
                   <DetailRow
                     label="Status"
                     value={humanizeToken(professional.professional_status) || '—'}
+                  />
+                  <DetailRow
+                    label="Last follow-up"
+                    value={
+                      <span className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {formatLeadFollowUpDateIst(professional.last_follow_up)}
+                        {formatEntityFollowUpBadge(professional.last_follow_up_type) ? (
+                          <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                            {formatEntityFollowUpBadge(professional.last_follow_up_type)}
+                          </span>
+                        ) : null}
+                      </span>
+                    }
                   />
                   <DetailRow label="Assigned to" value={professional.assigned_to || '—'} />
                   <DetailRow

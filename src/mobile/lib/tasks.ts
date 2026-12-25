@@ -16,7 +16,7 @@ import type { CrmTask } from '@/mobile/types/crmTypes';
 import { isSameLocalDay } from '@/mobile/lib/format';
 import { isDesktopHandoffRole } from '@/mobile/lib/roleGating';
 import { isEntityTypeMatch, normalizeEntityType } from '@/lib/entityType';
-import { isLeadOwnedTask } from '@/lib/taskPartition';
+import { isCountableActiveTask, isLeadOwnedTask } from '@/lib/taskPartition';
 export { isLostLeadRevisitTask } from '@/lib/taskPartition';
 import { getStaffAliases, matchesStaffAssignment, type StaffIdentityRecord } from '@/lib/staffIdentity';
 
@@ -52,16 +52,35 @@ export const CANCELLED_TASK_STATUS = 'Cancelled';
  */
 export function isTaskActiveAndNotOrphan(task: CrmTask): boolean {
   if (!task) return false;
-  if (task.is_deleted) return false;
+  const dueDate = task.due_at?.slice(0, 10) ?? null;
+  const dueTime = task.due_at?.slice(11, 19) ?? null;
+
+  return isCountableActiveTask({
+    ...task,
+    type: task.task_type,
+    due_date: dueDate,
+    due_time: dueTime,
+  });
+}
+
+/**
+ * Completed and suspended rows are excluded from active work but remain
+ * visible in explicit history and entity-profile task lists.
+ */
+export function isTaskVisibleInHistory(task: CrmTask): boolean {
+  if (!task || task.is_deleted || task.status === CANCELLED_TASK_STATUS) return false;
+  if (task.status !== COMPLETED_TASK_STATUS && task.status !== 'Suspended') return false;
+
   if (isLeadOwnedTask(task)) {
-    // The mobile lead shape carries no `deleted_at` column today; read it
-    // defensively so a future supabase join cannot silently break the gate.
     const mobileLead = task.lead as (typeof task.lead & { deleted_at?: string | null }) | null | undefined;
-    if (task.lead_id != null && task.lead_id !== undefined && task.lead === null &&
-      task.status !== COMPLETED_TASK_STATUS && task.status !== CANCELLED_TASK_STATUS) return false;
+    if (
+      task.lead_id != null
+      && task.lead === null
+      && task.status !== COMPLETED_TASK_STATUS
+    ) return false;
     if (mobileLead && (mobileLead.status === 'deleted' || Boolean(mobileLead.deleted_at))) return false;
   }
-  if (task.status === CANCELLED_TASK_STATUS) return false;
+
   return true;
 }
 

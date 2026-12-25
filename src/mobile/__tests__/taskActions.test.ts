@@ -1,8 +1,11 @@
+// @vitest-environment node
+
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 
 import { OUTCOME_OPTIONS, getRescheduleReasonSuggestions } from '@/constants/taskConstants';
 import {
+  buildMobileTaskLifecycleInput,
   buildFollowUpTaskPayload,
   cancelTaskWithCleanup,
   completeTaskWithRecurrence,
@@ -21,6 +24,19 @@ function makeDeps(overrides: Partial<TaskActionDeps> = {}): TaskActionDeps {
   const onError = vi.fn((_message: string) => undefined);
   return { updateTask, createNextRecurringInstance, onError, ...overrides };
 }
+
+describe('buildMobileTaskLifecycleInput', () => {
+  it('marks lifecycle inputs as Mobile without inventing a retry id', () => {
+    expect(buildMobileTaskLifecycleInput({
+      action: 'cancel',
+      taskId: 'task-mobile-1',
+    })).toEqual({
+      action: 'cancel',
+      taskId: 'task-mobile-1',
+      source: 'mobile',
+    });
+  });
+});
 
 describe('completeTaskWithRecurrence', () => {
   it('completes the task with the Completed status', async () => {
@@ -295,6 +311,26 @@ describe('Desktop and Mobile completion parity', () => {
     expect(mobileSource).toContain('hasValidTaskReschedule(rescheduleReason, dateStr)');
     expect(mobileSource).toContain('Reschedule Reason *');
     expect(mobileSource).toContain('getRescheduleReasonSuggestions(outcome)');
+  });
+
+  it('retires browser follow-up synchronization and routes lifecycle actions through the RPC', () => {
+    const useTasksSource = readFileSync(
+      new URL('../../hooks/useTasks.ts', import.meta.url),
+      'utf8',
+    );
+    const outboxSource = readFileSync(
+      new URL('../outbox/WeakSignalOutboxContext.tsx', import.meta.url),
+      'utf8',
+    );
+
+    expect(useTasksSource).not.toContain('syncCustomerFollowUpDates');
+    expect(useTasksSource).toContain('runTaskLifecycleAction');
+    expect(desktopSource).toContain('executeTaskLifecycleAction');
+    expect(mobileSource).toContain('runTaskLifecycleAction({');
+    expect(mobileSource).toContain("createTaskMutationId('outbox-task')");
+    expect(outboxSource).toContain('clientMutationId: mutation.client_mutation_id');
+    expect(outboxSource).toContain("case 'link_lead_professionals':");
+    expect(outboxSource).toContain('enqueueProfessionalLinkRetry');
   });
 
   it('keeps all managed mobile options live from Control Panel', () => {

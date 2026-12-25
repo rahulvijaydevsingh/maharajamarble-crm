@@ -112,6 +112,7 @@ import { QUOTATION_STATUSES, Quotation } from '@/types/quotation';
 import { useZLayer } from '@/contexts/ZLayerContext';
 import { normalizePhone } from '@/lib/professionalResolver';
 import { buildAdditionalContactsContainsFilter, getProfessionalLeadRoleBadges } from '@/lib/professionalLeadAssociations';
+import { formatEntityFollowUpBadge } from '@/lib/taskLifecycleService';
 
 interface ProfessionalDetailViewProps {
   professional: Professional | null;
@@ -214,6 +215,17 @@ function ProfessionalProfileTab({ professional, onEdit }: { professional: Profes
           <div className="flex justify-between">
             <span className="text-muted-foreground">Leads Referred</span>
             <span>{referredLeadsCount ?? '—'}</span>
+          </div>
+          <div className="flex justify-between items-center gap-3">
+            <span className="text-muted-foreground">Last Follow-up</span>
+            <span className="flex flex-wrap items-center justify-end gap-2 font-medium">
+              {professional.last_follow_up ? format(new Date(professional.last_follow_up), 'dd MMM yyyy') : '—'}
+              {formatEntityFollowUpBadge(professional.last_follow_up_type) ? (
+                <Badge variant="outline" className="text-xs font-normal text-muted-foreground">
+                  {formatEntityFollowUpBadge(professional.last_follow_up_type)}
+                </Badge>
+              ) : null}
+            </span>
           </div>
         </CardContent>
       </Card>

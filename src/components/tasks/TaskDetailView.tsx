@@ -12,6 +12,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
+import { createTaskMutationId } from "@/lib/taskLifecycleService";
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { VisuallyHidden } from "@radix-ui/react-visually-hidden";
@@ -84,6 +85,7 @@ export function TaskDetailView({
   const {
     tasks,
     updateTask,
+    runTaskLifecycleAction,
     addTask,
     deleteTask,
     snoozeTask,
@@ -481,6 +483,17 @@ export function TaskDetailView({
 
   const displayStatus = task ? calculateTaskStatus(task) : null;
 
+  const handleTaskLifecycleAction = async (action: "cancel" | "reopen") => {
+    if (!task) return;
+    try {
+      const result = await runTaskLifecycleAction({ action, taskId: task.id, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
+      setTask((current) => current ? { ...current, ...(result.task as Partial<Task>) } : current);
+      toast({ title: action === "cancel" ? "Task cancelled" : "Task reopened" });
+    } catch (error) {
+      toast({ title: action === "cancel" ? "Could not cancel task" : "Could not reopen task", description: error instanceof Error ? error.message : "Please try again.", variant: "destructive" });
+    }
+  };
+
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
@@ -513,6 +526,11 @@ export function TaskDetailView({
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+              {task && canEditTask && isTerminalTaskStatus(task.status) ? (
+                <Button variant="outline" size="sm" onClick={() => void handleTaskLifecycleAction("reopen")}>Reopen</Button>
+              ) : task && canEditTask ? (
+                <Button variant="outline" size="sm" onClick={() => void handleTaskLifecycleAction("cancel")}>Cancel</Button>
+              ) : null}
               <Button
                 variant="outline"
                 size="sm"

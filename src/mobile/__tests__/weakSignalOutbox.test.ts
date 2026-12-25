@@ -1,4 +1,11 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment node
+
+import { describe, expect, it, vi } from 'vitest';
+
+const { rpcMock } = vi.hoisted(() => ({ rpcMock: vi.fn() }));
+vi.mock('@/integrations/supabase/client', () => ({
+  supabase: { rpc: rpcMock },
+}));
 
 import {
   OUTBOX_BACKOFF_MS,
@@ -24,6 +31,12 @@ import {
   withIncrementedAttempt,
 } from '@/mobile/outbox/weakSignalOutbox';
 import type { OutboxMutation } from '@/mobile/types/crmTypes';
+import {
+  buildProfessionalLinkRetryMutation,
+  enqueueProfessionalLinkRetry,
+  registerProfessionalLinksForLead,
+  type ProfessionalLinkRetryMutationInput,
+} from '@/mobile/lib/outboxProfessionalRegistration';
 import { runWithRecoveryLock } from '@/mobile/outbox/recoveryLock';
 
 function mutation(index: number, overrides: Partial<OutboxMutation> = {}): OutboxMutation {
@@ -206,6 +219,94 @@ describe('client_mutation_id idempotency', () => {
       payload: {},
     });
     expect(built.client_mutation_id.length).toBeGreaterThan(0);
+  });
+});
+
+describe('professional-link failure retry', () => {
+  it('queues one deterministic link mutation after the original lead link step fails', async () => {
+    const lead = { id: 'lead-1' };
+    const payload = {
+      designation: 'Architect',
+      is_professional: true,
+      name: 'Primary Architect',
+      phone: '9876543212',
+      additional_contacts: [{
+        name: 'Architect One',
+        designation: 'Architect',
+        is_professional: true,
+        phone: '+91 98765-43210',
+        alternate_phone: '9876543211',
+        email: 'architect@example.test',
+        firm_name: 'Studio One',
+      }],
+      referred_by: { id: 'referrer-1', name: 'Referral Professional' },
+      assigned_to: 'Amanpreet Singh',
+      address: 'Sector 70, Mohali',
+      site_plus_code: '8J2V+XX Mohali',
+    };
+    const linkFailure = new Error('junction insert failed');
+    const queuedMutations: OutboxMutation[] = [];
+    const enqueue = vi.fn((input: ProfessionalLinkRetryMutationInput) => {
+      queuedMutations.push(buildOutboxMutation(input));
+      return { status: 'queued' as const };
+    });
+    const onLinkFailure = vi.fn((
+      error: unknown,
+      failedLead: typeof lead,
+      failedPayload: typeof payload,
+    ) => enqueueProfessionalLinkRetry(enqueue, failedLead, failedPayload, 'Amanpreet Singh'));
+
+    await registerProfessionalLinksForLead(lead, payload, {
+      registerProfessionalLink: async () => { throw linkFailure; },
+      onLinkFailure,
+    });
+
+    expect(onLinkFailure).toHaveBeenCalledWith(linkFailure, lead, payload);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    const retry = buildProfessionalLinkRetryMutation(lead, payload, 'Amanpreet Singh');
+    expect(queuedMutations).toHaveLength(1);
+    expect(queuedMutations[0].kind).toBe('link_lead_professionals');
+    expect(queuedMutations[0].client_mutation_id).toBe(retry.clientMutationId);
+    expect(retry.kind).toBe('link_lead_professionals');
+    expect(retry.payload).toMatchObject({
+      leadId: 'lead-1',
+      createdBy: 'Amanpreet Singh',
+      referral: payload.referred_by,
+      contacts: [
+        {
+          name: 'Primary Architect',
+          phone: '9876543212',
+          isPrimaryContact: true,
+        },
+        {
+          name: 'Architect One',
+          phone: '+91 98765-43210',
+          designation: 'Architect',
+          isPrimaryContact: false,
+        },
+      ],
+    });
+
+    const queued = buildOutboxMutation(retry);
+    expect(queued.client_mutation_id).toBe(retry.clientMutationId);
+    expect(hasClientMutationId([queued], retry.clientMutationId)).toBe(true);
+  });
+
+  it('keeps the same retry key when a replay is enqueued again', () => {
+    const payload = {
+      designation: 'Homeowner',
+      additional_contacts: [{
+        name: 'Architect One',
+        designation: 'Architect',
+        is_professional: true,
+        phone: '9876543210',
+      }],
+    };
+    const first = buildProfessionalLinkRetryMutation({ id: 'lead-2' }, payload, 'Staff Name');
+    const replay = buildProfessionalLinkRetryMutation({ id: 'lead-2' }, payload, 'Staff Name');
+
+    expect(replay.clientMutationId).toBe(first.clientMutationId);
+    expect(hasClientMutationId([buildOutboxMutation(first)], replay.clientMutationId)).toBe(true);
   });
 });
 

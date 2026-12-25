@@ -1,5 +1,6 @@
 import { isProfessionalDesignation } from "@/lib/professionalResolver";
 import { normalizePhone10 } from "@/lib/phone";
+import { buildDeterministicLinkMutationId } from "@/lib/taskLifecycleService";
 
 export interface OutboxProfessionalContactCandidate {
   professionalId: string | null;
@@ -100,10 +101,69 @@ function hasStructuredProfessionalReferrer(value: unknown): boolean {
   return typeof record?.id === "string" && Boolean(record.id.trim());
 }
 
+export interface ProfessionalLinkRetryMutationInput {
+  clientMutationId: string;
+  kind: "link_lead_professionals";
+  label: string;
+  payload: Record<string, unknown>;
+}
+
+/** Builds a minimal, stable outbox payload for retrying links after a lead exists. */
+export function buildProfessionalLinkRetryMutation(
+  lead: { id: string },
+  payload: Record<string, unknown>,
+  createdBy: string,
+): ProfessionalLinkRetryMutationInput {
+  const candidates = getOutboxProfessionalContacts(payload);
+  const contacts = candidates.map((candidate) => ({
+    id: candidate.professionalId,
+    professionalId: candidate.professionalId,
+    name: candidate.name,
+    phone: candidate.phone,
+    alternatePhone: candidate.alternatePhone,
+    email: candidate.email,
+    firmName: candidate.firmName,
+    role: candidate.designation,
+    designation: candidate.designation,
+    isPrimaryContact: candidate.isPrimaryContact,
+  }));
+  return {
+    clientMutationId: buildDeterministicLinkMutationId(
+      lead.id,
+      contacts.map((contact) => ({
+        id: contact.professionalId,
+        phone: contact.phone,
+        role: contact.role,
+      })),
+    ),
+    kind: "link_lead_professionals",
+    label: "Retry professional links",
+    payload: {
+      leadId: lead.id,
+      contacts,
+      referral: payload.referred_by ?? null,
+      createdBy,
+      assignedTo: payload.assigned_to ?? null,
+      address: payload.address ?? null,
+      siteLocation: payload.site_location ?? null,
+      sitePlusCode: payload.site_plus_code ?? null,
+    },
+  };
+}
+
+export function enqueueProfessionalLinkRetry<TResult extends { status: string }>(
+  enqueue: (mutation: ProfessionalLinkRetryMutationInput) => TResult,
+  lead: { id: string },
+  payload: Record<string, unknown>,
+  createdBy: string,
+): TResult {
+  return enqueue(buildProfessionalLinkRetryMutation(lead, payload, createdBy));
+}
+
 export interface OutboxProfessionalRegistrationDeps<TPayload, TLead extends { id: string }> {
   addLead: (payload: TPayload) => Promise<TLead>;
   registerProfessionalLink: (lead: TLead, payload: TPayload) => Promise<void>;
-  onLinkFailure: (error: unknown) => void;
+  onLinkFailure: (error: unknown, lead: TLead, payload: TPayload) => void;
 }
 
 /**
@@ -130,7 +190,7 @@ export async function registerProfessionalLinksForLead<
   try {
     await deps.registerProfessionalLink(lead, payload);
   } catch (error) {
-    deps.onLinkFailure(error);
+    deps.onLinkFailure(error, lead, payload);
   }
 }
 

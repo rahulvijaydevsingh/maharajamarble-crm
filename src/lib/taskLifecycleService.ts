@@ -18,6 +18,18 @@ export interface TaskLifecycleFollowUpInput {
   description?: string | null;
   reminder?: boolean;
   reminderTime?: string | null;
+  reminderOffsetHours?: number | null;
+  customReminderAt?: string | null;
+  isStarred?: boolean;
+  isRecurring?: boolean;
+  recurrenceFrequency?: string | null;
+  recurrenceInterval?: number | null;
+  recurrenceDaysOfWeek?: string[] | null;
+  recurrenceDayOfMonth?: number | null;
+  recurrenceResetFromCompletion?: boolean;
+  recurrenceEndType?: string | null;
+  recurrenceEndDate?: string | null;
+  recurrenceOccurrencesLimit?: number | null;
 }
 
 export interface TaskLifecycleInput {
@@ -120,6 +132,18 @@ function toFollowUpRpcValue(
     description: nullableText(value.description),
     reminder: value.reminder ?? false,
     reminder_time: nullableText(value.reminderTime),
+    reminder_offset_hours: value.reminderOffsetHours ?? null,
+    custom_reminder_at: nullableText(value.customReminderAt),
+    is_starred: value.isStarred ?? false,
+    is_recurring: value.isRecurring ?? false,
+    recurrence_frequency: nullableText(value.recurrenceFrequency),
+    recurrence_interval: value.recurrenceInterval ?? 1,
+    recurrence_days_of_week: value.recurrenceDaysOfWeek ?? null,
+    recurrence_day_of_month: value.recurrenceDayOfMonth ?? null,
+    recurrence_reset_from_completion: value.recurrenceResetFromCompletion ?? false,
+    recurrence_end_type: nullableText(value.recurrenceEndType) ?? "never",
+    recurrence_end_date: nullableText(value.recurrenceEndDate),
+    recurrence_occurrences_limit: value.recurrenceOccurrencesLimit ?? null,
   };
 }
 
@@ -230,7 +254,7 @@ function toLifecycleRpcArgs(input: TaskLifecycleInput): Record<string, unknown> 
     p_reschedule_reason: nullableText(input.rescheduleReason),
     p_follow_up: toFollowUpRpcValue(input.followUp),
     p_source: input.source ?? "desktop",
-    p_create_next_recurring: input.createNextRecurring ?? true,
+    p_create_next_recurring: input.followUp ? false : (input.createNextRecurring ?? true),
   };
 }
 

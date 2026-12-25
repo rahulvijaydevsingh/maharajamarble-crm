@@ -29,6 +29,7 @@ import { isEntityTypeMatch } from '@/lib/entityType';
 interface TaskKanbanViewProps {
   tasks: Task[];
   onTaskUpdate: (id: string, updates: Partial<Task>) => void;
+  onTaskLifecycleAction?: (id: string, action: "cancel" | "reopen") => Promise<void>;
   onEditTask: (task: Task) => void;
   onRequestCompleteTask?: (task: Task) => void;
 }
@@ -73,7 +74,7 @@ const priorityColors: Record<string, string> = {
 
 type KanbanTask = Task & { computedStatus: TaskStatus };
 
-export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompleteTask }: TaskKanbanViewProps) {
+export function TaskKanbanView({ tasks, onTaskUpdate, onTaskLifecycleAction, onEditTask, onRequestCompleteTask }: TaskKanbanViewProps) {
   const { getOptionLabel, getFieldOptions } = useControlPanelSettings();
   const { staffMembers } = useActiveStaff();
   const { openTask } = useTaskDetailModal();
@@ -160,7 +161,7 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompl
     e.dataTransfer.dropEffect = "move";
   };
 
-  const handleDrop = (e: React.DragEvent, targetColumn: string) => {
+  const handleDrop = async (e: React.DragEvent, targetColumn: string) => {
     e.preventDefault();
     if (!draggedTask) return;
 
@@ -184,7 +185,8 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompl
           `Cancel "${draggedTask.title}"? The task will be marked as cancelled.`,
         );
       if (confirmed) {
-        onTaskUpdate(draggedTask.id, { status: "Cancelled" });
+        if (onTaskLifecycleAction) await onTaskLifecycleAction(draggedTask.id, "cancel");
+        else onTaskUpdate(draggedTask.id, { status: "Cancelled" });
       }
       setDraggedTask(null);
       return;
@@ -197,7 +199,11 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompl
       return;
     }
 
-    onTaskUpdate(draggedTask.id, result as Partial<Task>);
+    if (groupBy === "status" && draggedTask.computedStatus === "Completed" && result.status === "Pending" && onTaskLifecycleAction) {
+      await onTaskLifecycleAction(draggedTask.id, "reopen");
+    } else {
+      onTaskUpdate(draggedTask.id, result as Partial<Task>);
+    }
     setDraggedTask(null);
   };
 
@@ -227,7 +233,7 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onEditTask, onRequestCompl
             key={column.value}
             className="flex-shrink-0 w-[300px]"
             onDragOver={handleDragOver}
-            onDrop={(e) => handleDrop(e, column.value)}
+            onDrop={(e) => { void handleDrop(e, column.value); }}
           >
             <Card className={`h-full ${getColumnColor(column.value)}`}>
               <CardHeader className="pb-2">

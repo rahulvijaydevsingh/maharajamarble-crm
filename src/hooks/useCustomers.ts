@@ -27,6 +27,7 @@ export interface Customer {
   created_by: string;
   last_purchase: string | null;
   last_follow_up: string | null;
+  last_follow_up_type?: string | null;
   next_follow_up: string | null;
   created_at: string;
   updated_at: string;

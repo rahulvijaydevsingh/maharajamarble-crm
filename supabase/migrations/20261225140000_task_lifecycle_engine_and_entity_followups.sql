@@ -67,6 +67,12 @@ DECLARE
   v_recurrence_base_date date;
   v_ist_today date;
   v_interval integer;
+  v_base_weekday integer;
+  v_selected_weekday integer;
+  v_first_weekday integer;
+  v_month_start date;
+  v_month_end date;
+  v_day_of_month integer;
   v_assignee_request text;
   v_assignee text;
 BEGIN
@@ -140,6 +146,11 @@ BEGIN
     OR public.is_assigned_to_me(v_task.created_by)
   ) THEN
     RAISE EXCEPTION 'Forbidden to change this task' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_action = 'complete'
+     AND lower(btrim(COALESCE(v_task.status, ''))) IN ('completed', 'cancelled') THEN
+    RAISE EXCEPTION 'Task is already closed' USING ERRCODE = '22023';
   END IF;
 
   IF p_action = 'outcome_reschedule' AND p_new_due_date IS NULL THEN
@@ -229,24 +240,67 @@ BEGIN
         v_task.lead_id,
         v_task.related_entity_type,
         v_task.related_entity_id,
-        COALESCE(NULLIF(p_follow_up->>'reminder', '')::boolean, false),
+        CASE
+          WHEN jsonb_typeof(p_follow_up->'reminder') = 'boolean'
+            THEN (p_follow_up->'reminder')::boolean
+          ELSE false
+        END,
         NULLIF(btrim(p_follow_up->>'reminder_time'), ''),
-        v_task.reminder_offset_hours,
-        NULL,
+        CASE
+          WHEN jsonb_typeof(p_follow_up->'reminder_offset_hours') = 'number'
+            THEN (p_follow_up->>'reminder_offset_hours')::integer
+          ELSE v_task.reminder_offset_hours
+        END,
+        CASE
+          WHEN NULLIF(btrim(p_follow_up->>'custom_reminder_at'), '') IS NOT NULL
+            THEN (p_follow_up->>'custom_reminder_at')::timestamptz
+          ELSE NULL
+        END,
         v_actor_name,
         v_actor_name,
-        COALESCE(v_task.is_starred, false),
-        false,
+        CASE
+          WHEN jsonb_typeof(p_follow_up->'is_starred') = 'boolean'
+            THEN (p_follow_up->'is_starred')::boolean
+          ELSE COALESCE(v_task.is_starred, false)
+        END,
+        CASE
+          WHEN jsonb_typeof(p_follow_up->'is_recurring') = 'boolean'
+            THEN (p_follow_up->'is_recurring')::boolean
+          ELSE false
+        END,
+        CASE WHEN jsonb_typeof(p_follow_up->'is_recurring') = 'boolean'
+                    AND (p_follow_up->'is_recurring')::boolean
+          THEN NULLIF(btrim(p_follow_up->>'recurrence_frequency'), '')
+          ELSE NULL
+        END,
+        CASE
+          WHEN jsonb_typeof(p_follow_up->'recurrence_interval') = 'number'
+            THEN GREATEST((p_follow_up->>'recurrence_interval')::integer, 1)
+          ELSE 1
+        END,
+        CASE WHEN jsonb_typeof(p_follow_up->'recurrence_days_of_week') = 'array'
+          THEN ARRAY(SELECT jsonb_array_elements_text(p_follow_up->'recurrence_days_of_week'))
+          ELSE NULL
+        END,
+        CASE WHEN jsonb_typeof(p_follow_up->'recurrence_day_of_month') = 'number'
+          THEN (p_follow_up->>'recurrence_day_of_month')::integer
+          ELSE NULL
+        END,
         NULL,
-        1,
-        NULL,
-        NULL,
-        NULL,
-        false,
-        'never',
-        NULL,
-        NULL,
-        0,
+        CASE WHEN jsonb_typeof(p_follow_up->'recurrence_reset_from_completion') = 'boolean'
+          THEN (p_follow_up->'recurrence_reset_from_completion')::boolean
+          ELSE false
+        END,
+        COALESCE(NULLIF(btrim(p_follow_up->>'recurrence_end_type'), ''), 'never'),
+        NULLIF(btrim(p_follow_up->>'recurrence_end_date'), '')::date,
+        CASE WHEN jsonb_typeof(p_follow_up->'recurrence_occurrences_limit') = 'number'
+          THEN (p_follow_up->>'recurrence_occurrences_limit')::integer
+          ELSE NULL
+        END,
+        CASE WHEN jsonb_typeof(p_follow_up->'is_recurring') = 'boolean'
+                    AND (p_follow_up->'is_recurring')::boolean THEN 1
+          ELSE 0
+        END,
         v_task.id,
         v_task.due_date
       )
@@ -265,13 +319,61 @@ BEGIN
       END;
       v_interval := GREATEST(COALESCE(v_task.recurrence_interval, 1), 1);
 
-      v_next_due_date := CASE lower(COALESCE(v_task.recurrence_frequency, 'daily'))
-        WHEN 'daily' THEN v_recurrence_base_date + v_interval
-        WHEN 'weekly' THEN v_recurrence_base_date + (v_interval * 7)
-        WHEN 'monthly' THEN (v_recurrence_base_date + make_interval(months => v_interval))::date
-        WHEN 'yearly' THEN (v_recurrence_base_date + make_interval(years => v_interval))::date
-        ELSE v_recurrence_base_date
-      END;
+      IF lower(COALESCE(v_task.recurrence_frequency, 'daily')) = 'weekly' THEN
+        v_base_weekday := extract(isodow FROM v_recurrence_base_date)::integer;
+        v_selected_weekday := NULL;
+        v_first_weekday := NULL;
+
+        IF COALESCE(array_length(v_task.recurrence_days_of_week, 1), 0) > 0 THEN
+          SELECT
+            min(weekday.day_number) FILTER (WHERE weekday.day_number > v_base_weekday),
+            min(weekday.day_number)
+          INTO v_selected_weekday, v_first_weekday
+          FROM (
+            SELECT CASE lower(btrim(day_name))
+              WHEN 'monday' THEN 1 WHEN 'mon' THEN 1 WHEN '1' THEN 1
+              WHEN 'tuesday' THEN 2 WHEN 'tue' THEN 2 WHEN 'tues' THEN 2 WHEN '2' THEN 2
+              WHEN 'wednesday' THEN 3 WHEN 'wed' THEN 3 WHEN '3' THEN 3
+              WHEN 'thursday' THEN 4 WHEN 'thu' THEN 4 WHEN 'thur' THEN 4 WHEN 'thurs' THEN 4 WHEN '4' THEN 4
+              WHEN 'friday' THEN 5 WHEN 'fri' THEN 5 WHEN '5' THEN 5
+              WHEN 'saturday' THEN 6 WHEN 'sat' THEN 6 WHEN '6' THEN 6
+              WHEN 'sunday' THEN 7 WHEN 'sun' THEN 7 WHEN '0' THEN 7 WHEN '7' THEN 7
+              ELSE NULL
+            END AS day_number
+            FROM unnest(v_task.recurrence_days_of_week) AS selected(day_name)
+          ) AS weekday
+          WHERE weekday.day_number IS NOT NULL;
+        END IF;
+
+        IF v_selected_weekday IS NOT NULL THEN
+          v_next_due_date := v_recurrence_base_date + (v_selected_weekday - v_base_weekday);
+        ELSIF v_first_weekday IS NOT NULL THEN
+          v_next_due_date := date_trunc('week', v_recurrence_base_date)::date
+            + (v_interval * 7) + (v_first_weekday - 1);
+        ELSE
+          v_next_due_date := v_recurrence_base_date + (v_interval * 7);
+        END IF;
+      ELSIF lower(COALESCE(v_task.recurrence_frequency, 'daily')) = 'monthly' THEN
+        v_month_start := date_trunc(
+          'month',
+          v_recurrence_base_date + make_interval(months => v_interval)
+        )::date;
+        v_month_end := (v_month_start + interval '1 month - 1 day')::date;
+        v_day_of_month := LEAST(
+          GREATEST(COALESCE(
+            v_task.recurrence_day_of_month,
+            extract(day FROM v_recurrence_base_date)::integer
+          ), 1),
+          extract(day FROM v_month_end)::integer
+        );
+        v_next_due_date := v_month_start + (v_day_of_month - 1);
+      ELSE
+        v_next_due_date := CASE lower(COALESCE(v_task.recurrence_frequency, 'daily'))
+          WHEN 'daily' THEN v_recurrence_base_date + v_interval
+          WHEN 'yearly' THEN (v_recurrence_base_date + make_interval(years => v_interval))::date
+          ELSE v_recurrence_base_date
+        END;
+      END IF;
 
       IF v_task.recurrence_end_type = 'after_occurrences'
          AND v_task.recurrence_occurrences_limit IS NOT NULL
@@ -381,8 +483,16 @@ BEGIN
            attempt_count = COALESCE(v_task.attempt_count, 0) + 1,
            reschedule_count = COALESCE(v_task.reschedule_count, 0) + 1,
            reschedule_reason = COALESCE(p_reschedule_reason, v_task.reschedule_reason),
-           status = CASE WHEN v_task.status = 'Completed' THEN 'Pending' ELSE v_task.status END,
-           completed_at = CASE WHEN v_task.status = 'Completed' THEN NULL ELSE v_task.completed_at END,
+           status = CASE
+             WHEN lower(btrim(COALESCE(v_task.status, ''))) IN ('completed', 'overdue', 'cancelled')
+               THEN 'Pending'
+             ELSE v_task.status
+           END,
+           completed_at = CASE
+             WHEN lower(btrim(COALESCE(v_task.status, ''))) IN ('completed', 'overdue', 'cancelled')
+               THEN NULL
+             ELSE v_task.completed_at
+           END,
            updated_by = v_actor_name
      WHERE id = v_task.id
      RETURNING * INTO v_updated_task;
@@ -390,7 +500,21 @@ BEGIN
   ELSIF p_action = 'cancel' THEN
     UPDATE public.tasks
        SET status = 'Cancelled',
+           completed_at = NULL,
            snoozed_until = NULL,
+           completion_status = COALESCE(p_completion_status, v_task.completion_status),
+           completion_outcome = COALESCE(p_completion_outcome, v_task.completion_outcome),
+           completion_notes = COALESCE(p_outcome_notes, v_task.completion_notes),
+           last_attempt_at = CASE
+             WHEN p_completion_status IS NOT NULL OR p_completion_outcome IS NOT NULL
+               THEN now()
+             ELSE v_task.last_attempt_at
+           END,
+           attempt_count = COALESCE(v_task.attempt_count, 0)
+             + CASE
+                 WHEN p_completion_status IS NOT NULL OR p_completion_outcome IS NOT NULL THEN 1
+                 ELSE 0
+               END,
            updated_by = v_actor_name
      WHERE id = v_task.id
      RETURNING * INTO v_updated_task;
@@ -452,7 +576,7 @@ BEGIN
     v_event_metadata, NULLIF(btrim(p_outcome_notes), '')
   );
 
-  IF p_action = 'complete'
+  IF p_action IN ('complete', 'outcome_reschedule', 'cancel')
      AND (p_completion_status IS NOT NULL OR p_completion_outcome IS NOT NULL OR p_outcome_notes IS NOT NULL) THEN
     INSERT INTO public.task_activity_log (
       task_id, event_type, user_id, user_name, metadata, notes
@@ -472,7 +596,7 @@ BEGIN
 
   -- activity_log is written in the same transaction as the task and its audit trail.
   IF v_task.lead_id IS NOT NULL
-     OR lower(COALESCE(v_task.related_entity_type, '')) IN ('lead', 'leads', 'customer', 'professional') THEN
+     OR lower(COALESCE(v_task.related_entity_type, '')) IN ('lead', 'leads', 'customer', 'customers', 'professional', 'professionals') THEN
     INSERT INTO public.activity_log (
       lead_id, customer_id, activity_type, activity_category, user_id, user_name,
       activity_timestamp, title, description, metadata, is_manual, is_editable,
@@ -481,14 +605,14 @@ BEGIN
       COALESCE(v_task.lead_id,
         CASE WHEN lower(COALESCE(v_task.related_entity_type, '')) IN ('lead', 'leads')
           THEN v_task.related_entity_id ELSE NULL END),
-      CASE WHEN lower(COALESCE(v_task.related_entity_type, '')) = 'customer'
+      CASE WHEN lower(COALESCE(v_task.related_entity_type, '')) IN ('customer', 'customers')
         THEN v_task.related_entity_id ELSE NULL END,
       v_activity_type, 'task', v_uid::text, v_actor_name, now(), v_activity_title,
       NULLIF(btrim(p_outcome_notes), ''), v_event_metadata, false, false,
       v_task.related_entity_type, v_task.related_entity_id
     );
 
-    IF p_action = 'complete'
+    IF p_action IN ('complete', 'cancel')
        AND (p_completion_status IS NOT NULL OR p_completion_outcome IS NOT NULL) THEN
       INSERT INTO public.activity_log (
         lead_id, customer_id, activity_type, activity_category, user_id, user_name,
@@ -498,7 +622,7 @@ BEGIN
         COALESCE(v_task.lead_id,
           CASE WHEN lower(COALESCE(v_task.related_entity_type, '')) IN ('lead', 'leads')
             THEN v_task.related_entity_id ELSE NULL END),
-        CASE WHEN lower(COALESCE(v_task.related_entity_type, '')) = 'customer'
+        CASE WHEN lower(COALESCE(v_task.related_entity_type, '')) IN ('customer', 'customers')
           THEN v_task.related_entity_id ELSE NULL END,
         'task_outcome_recorded', 'task', v_uid::text, v_actor_name, now(),
         'Task outcome recorded: ' || v_task.title, NULLIF(btrim(p_outcome_notes), ''),
@@ -515,7 +639,7 @@ BEGIN
         COALESCE(v_task.lead_id,
           CASE WHEN lower(COALESCE(v_task.related_entity_type, '')) IN ('lead', 'leads')
             THEN v_task.related_entity_id ELSE NULL END),
-        CASE WHEN lower(COALESCE(v_task.related_entity_type, '')) = 'customer'
+        CASE WHEN lower(COALESCE(v_task.related_entity_type, '')) IN ('customer', 'customers')
           THEN v_task.related_entity_id ELSE NULL END,
         'task_follow_up_created', 'task', v_uid::text, v_actor_name, now(),
         'Follow-up task created: ' || (p_follow_up->>'title'), NULL,
@@ -617,7 +741,7 @@ BEGIN
     SELECT al.activity_timestamp AS event_ts, 'activity'::text AS event_type, 3 AS priority
       FROM public.activity_log AS al
      WHERE (al.customer_id = p_customer_id OR
-            (lower(COALESCE(al.related_entity_type, '')) = 'customer' AND al.related_entity_id = p_customer_id))
+            (lower(COALESCE(al.related_entity_type, '')) IN ('customer', 'customers') AND al.related_entity_id = p_customer_id))
        AND (
          (al.is_manual IS TRUE AND lower(al.activity_type) IN (
            'phone_call', 'meeting', 'site_visit', 'showroom_visit', 'email_sent',
@@ -632,13 +756,13 @@ BEGIN
     SELECT al.activity_timestamp, 'outcome'::text, 4
       FROM public.activity_log AS al
      WHERE (al.customer_id = p_customer_id OR
-            (lower(COALESCE(al.related_entity_type, '')) = 'customer' AND al.related_entity_id = p_customer_id))
+            (lower(COALESCE(al.related_entity_type, '')) IN ('customer', 'customers') AND al.related_entity_id = p_customer_id))
        AND lower(al.activity_type) IN ('task_outcome_recorded', 'task_completed', 'task_rescheduled')
     UNION ALL
     SELECT al.activity_timestamp, 'snooze'::text, 2
       FROM public.activity_log AS al
      WHERE (al.customer_id = p_customer_id OR
-            (lower(COALESCE(al.related_entity_type, '')) = 'customer' AND al.related_entity_id = p_customer_id))
+            (lower(COALESCE(al.related_entity_type, '')) IN ('customer', 'customers') AND al.related_entity_id = p_customer_id))
        AND lower(al.activity_type) = 'task_snoozed'
     UNION ALL
     SELECT t.completed_at, 'outcome'::text, 5
@@ -646,21 +770,21 @@ BEGIN
      WHERE t.is_deleted IS FALSE AND t.deleted_at IS NULL
        AND lower(COALESCE(t.status, '')) = 'completed'
        AND t.completed_at IS NOT NULL
-       AND lower(COALESCE(t.related_entity_type, '')) = 'customer'
+       AND lower(COALESCE(t.related_entity_type, '')) IN ('customer', 'customers')
        AND t.related_entity_id = p_customer_id
     UNION ALL
     SELECT t.last_attempt_at, 'outcome'::text, 4
       FROM public.tasks AS t
      WHERE t.is_deleted IS FALSE AND t.deleted_at IS NULL
        AND t.last_attempt_at IS NOT NULL
-       AND lower(COALESCE(t.related_entity_type, '')) = 'customer'
+       AND lower(COALESCE(t.related_entity_type, '')) IN ('customer', 'customers')
        AND t.related_entity_id = p_customer_id
     UNION ALL
     SELECT tsh.created_at, 'snooze'::text, 2
       FROM public.task_snooze_history AS tsh
       JOIN public.tasks AS t ON t.id = tsh.task_id
      WHERE t.is_deleted IS FALSE AND t.deleted_at IS NULL
-       AND lower(COALESCE(t.related_entity_type, '')) = 'customer'
+       AND lower(COALESCE(t.related_entity_type, '')) IN ('customer', 'customers')
        AND t.related_entity_id = p_customer_id
   ) AS follow_up_events
   WHERE event_ts IS NOT NULL
@@ -671,7 +795,7 @@ BEGIN
     SELECT min(t.due_date)::timestamp AT TIME ZONE 'Asia/Kolkata'
       INTO v_next_ts
       FROM public.tasks AS t
-     WHERE lower(COALESCE(t.related_entity_type, '')) = 'customer'
+     WHERE lower(COALESCE(t.related_entity_type, '')) IN ('customer', 'customers')
        AND t.related_entity_id = p_customer_id
        AND t.is_deleted IS FALSE
        AND t.deleted_at IS NULL
@@ -725,7 +849,7 @@ BEGIN
   FROM (
     SELECT al.activity_timestamp AS event_ts, 'activity'::text AS event_type, 3 AS priority
       FROM public.activity_log AS al
-     WHERE lower(COALESCE(al.related_entity_type, '')) = 'professional'
+     WHERE lower(COALESCE(al.related_entity_type, '')) IN ('professional', 'professionals')
        AND al.related_entity_id = p_professional_id
        AND (
          (al.is_manual IS TRUE AND lower(al.activity_type) IN (
@@ -740,13 +864,13 @@ BEGIN
     UNION ALL
     SELECT al.activity_timestamp, 'outcome'::text, 4
       FROM public.activity_log AS al
-     WHERE lower(COALESCE(al.related_entity_type, '')) = 'professional'
+     WHERE lower(COALESCE(al.related_entity_type, '')) IN ('professional', 'professionals')
        AND al.related_entity_id = p_professional_id
        AND lower(al.activity_type) IN ('task_outcome_recorded', 'task_completed', 'task_rescheduled')
     UNION ALL
     SELECT al.activity_timestamp, 'snooze'::text, 2
       FROM public.activity_log AS al
-     WHERE lower(COALESCE(al.related_entity_type, '')) = 'professional'
+     WHERE lower(COALESCE(al.related_entity_type, '')) IN ('professional', 'professionals')
        AND al.related_entity_id = p_professional_id
        AND lower(al.activity_type) = 'task_snoozed'
     UNION ALL
@@ -755,21 +879,21 @@ BEGIN
      WHERE t.is_deleted IS FALSE AND t.deleted_at IS NULL
        AND lower(COALESCE(t.status, '')) = 'completed'
        AND t.completed_at IS NOT NULL
-       AND lower(COALESCE(t.related_entity_type, '')) = 'professional'
+       AND lower(COALESCE(t.related_entity_type, '')) IN ('professional', 'professionals')
        AND t.related_entity_id = p_professional_id
     UNION ALL
     SELECT t.last_attempt_at, 'outcome'::text, 4
       FROM public.tasks AS t
      WHERE t.is_deleted IS FALSE AND t.deleted_at IS NULL
        AND t.last_attempt_at IS NOT NULL
-       AND lower(COALESCE(t.related_entity_type, '')) = 'professional'
+       AND lower(COALESCE(t.related_entity_type, '')) IN ('professional', 'professionals')
        AND t.related_entity_id = p_professional_id
     UNION ALL
     SELECT tsh.created_at, 'snooze'::text, 2
       FROM public.task_snooze_history AS tsh
       JOIN public.tasks AS t ON t.id = tsh.task_id
      WHERE t.is_deleted IS FALSE AND t.deleted_at IS NULL
-       AND lower(COALESCE(t.related_entity_type, '')) = 'professional'
+       AND lower(COALESCE(t.related_entity_type, '')) IN ('professional', 'professionals')
        AND t.related_entity_id = p_professional_id
   ) AS follow_up_events
   WHERE event_ts IS NOT NULL
@@ -780,7 +904,7 @@ BEGIN
     SELECT min(t.due_date)::timestamp AT TIME ZONE 'Asia/Kolkata'
       INTO v_next_ts
       FROM public.tasks AS t
-     WHERE lower(COALESCE(t.related_entity_type, '')) = 'professional'
+     WHERE lower(COALESCE(t.related_entity_type, '')) IN ('professional', 'professionals')
        AND t.related_entity_id = p_professional_id
        AND t.is_deleted IS FALSE
        AND t.deleted_at IS NULL
@@ -831,9 +955,9 @@ BEGIN
       IF OLD.customer_id IS NOT NULL THEN
         v_customer_ids := array_append(v_customer_ids, OLD.customer_id);
       END IF;
-      IF lower(COALESCE(OLD.related_entity_type, '')) = 'customer' AND OLD.related_entity_id IS NOT NULL THEN
+      IF lower(COALESCE(OLD.related_entity_type, '')) IN ('customer', 'customers') AND OLD.related_entity_id IS NOT NULL THEN
         v_customer_ids := array_append(v_customer_ids, OLD.related_entity_id);
-      ELSIF lower(COALESCE(OLD.related_entity_type, '')) = 'professional' AND OLD.related_entity_id IS NOT NULL THEN
+      ELSIF lower(COALESCE(OLD.related_entity_type, '')) IN ('professional', 'professionals') AND OLD.related_entity_id IS NOT NULL THEN
         v_professional_ids := array_append(v_professional_ids, OLD.related_entity_id);
       END IF;
     END IF;
@@ -841,9 +965,9 @@ BEGIN
       IF NEW.customer_id IS NOT NULL THEN
         v_customer_ids := array_append(v_customer_ids, NEW.customer_id);
       END IF;
-      IF lower(COALESCE(NEW.related_entity_type, '')) = 'customer' AND NEW.related_entity_id IS NOT NULL THEN
+      IF lower(COALESCE(NEW.related_entity_type, '')) IN ('customer', 'customers') AND NEW.related_entity_id IS NOT NULL THEN
         v_customer_ids := array_append(v_customer_ids, NEW.related_entity_id);
-      ELSIF lower(COALESCE(NEW.related_entity_type, '')) = 'professional' AND NEW.related_entity_id IS NOT NULL THEN
+      ELSIF lower(COALESCE(NEW.related_entity_type, '')) IN ('professional', 'professionals') AND NEW.related_entity_id IS NOT NULL THEN
         v_professional_ids := array_append(v_professional_ids, NEW.related_entity_id);
       END IF;
     END IF;
@@ -866,16 +990,16 @@ BEGIN
 
   ELSIF TG_TABLE_NAME = 'tasks' THEN
     IF TG_OP IN ('UPDATE', 'DELETE') THEN
-      IF lower(COALESCE(OLD.related_entity_type, '')) = 'customer' AND OLD.related_entity_id IS NOT NULL THEN
+      IF lower(COALESCE(OLD.related_entity_type, '')) IN ('customer', 'customers') AND OLD.related_entity_id IS NOT NULL THEN
         v_customer_ids := array_append(v_customer_ids, OLD.related_entity_id);
-      ELSIF lower(COALESCE(OLD.related_entity_type, '')) = 'professional' AND OLD.related_entity_id IS NOT NULL THEN
+      ELSIF lower(COALESCE(OLD.related_entity_type, '')) IN ('professional', 'professionals') AND OLD.related_entity_id IS NOT NULL THEN
         v_professional_ids := array_append(v_professional_ids, OLD.related_entity_id);
       END IF;
     END IF;
     IF TG_OP IN ('INSERT', 'UPDATE') THEN
-      IF lower(COALESCE(NEW.related_entity_type, '')) = 'customer' AND NEW.related_entity_id IS NOT NULL THEN
+      IF lower(COALESCE(NEW.related_entity_type, '')) IN ('customer', 'customers') AND NEW.related_entity_id IS NOT NULL THEN
         v_customer_ids := array_append(v_customer_ids, NEW.related_entity_id);
-      ELSIF lower(COALESCE(NEW.related_entity_type, '')) = 'professional' AND NEW.related_entity_id IS NOT NULL THEN
+      ELSIF lower(COALESCE(NEW.related_entity_type, '')) IN ('professional', 'professionals') AND NEW.related_entity_id IS NOT NULL THEN
         v_professional_ids := array_append(v_professional_ids, NEW.related_entity_id);
       END IF;
     END IF;
@@ -909,9 +1033,9 @@ BEGIN
         FROM unnest(v_task_ids) AS candidate(task_id)
        WHERE candidate.task_id IS NOT NULL
     LOOP
-      SELECT CASE WHEN lower(COALESCE(t.related_entity_type, '')) = 'customer'
+      SELECT CASE WHEN lower(COALESCE(t.related_entity_type, '')) IN ('customer', 'customers')
                     THEN t.related_entity_id ELSE NULL::uuid END,
-             CASE WHEN lower(COALESCE(t.related_entity_type, '')) = 'professional'
+             CASE WHEN lower(COALESCE(t.related_entity_type, '')) IN ('professional', 'professionals')
                     THEN t.related_entity_id ELSE NULL::uuid END
         INTO v_customer_id, v_professional_id
         FROM public.tasks AS t
@@ -1013,6 +1137,7 @@ EXECUTE FUNCTION public.update_updated_at_column();
 DO $notify_entity_patch$
 DECLARE
   v_definition text;
+  v_marker_count integer;
   v_marker text := E'  payload := jsonb_build_object(';
   v_replacement text := E'  IF TG_TABLE_NAME IN (''customers'', ''professionals'')\n     AND TG_OP = ''UPDATE''\n     AND (\n       (to_jsonb(OLD) - ARRAY[''last_follow_up'', ''last_follow_up_type'', ''next_follow_up'', ''updated_at''])\n       IS NOT DISTINCT FROM\n       (to_jsonb(NEW) - ARRAY[''last_follow_up'', ''last_follow_up_type'', ''next_follow_up'', ''updated_at''])\n     ) THEN\n    RETURN NEW;\n  END IF;\n\n  payload := jsonb_build_object(';
 BEGIN
@@ -1022,8 +1147,12 @@ BEGIN
     RETURN;
   END IF;
 
-  IF position(v_marker IN v_definition) = 0 THEN
-    RAISE EXCEPTION 'notify_automation_engine definition did not match the inspected Production baseline';
+  v_marker_count := (
+    length(v_definition) - length(replace(v_definition, v_marker, ''))
+  ) / length(v_marker);
+
+  IF v_marker_count <> 1 THEN
+    RAISE EXCEPTION 'notify_automation_engine expected exactly one entity patch marker; found %', v_marker_count;
   END IF;
 
   v_definition := replace(v_definition, v_marker, v_replacement);

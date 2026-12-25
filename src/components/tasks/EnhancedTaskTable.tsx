@@ -52,11 +52,11 @@ import {
   partitionBulkRescheduleTasks,
   type BulkRescheduleTimeMode,
 } from "@/lib/bulkReschedule";
-import { 
-  Calendar as CalendarIcon, 
-  Clock, 
-  MoreHorizontal, 
-  Search, 
+import {
+  Calendar as CalendarIcon,
+  Clock,
+  MoreHorizontal,
+  Search,
   User,
   Phone,
   CheckCircle,
@@ -114,6 +114,7 @@ import { PlusCodeLink } from "@/components/shared/PlusCodeLink";
 import { useTaskDetailModal } from "@/contexts/TaskDetailModalContext";
 import { AdvancedRule } from "@/lib/filterRuleEngine";
 import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
+import { createTaskMutationId } from "@/lib/taskLifecycleService";
 
 // Priority styles
 const priorityStyles: Record<string, { className: string; label: string }> = {
@@ -166,10 +167,10 @@ interface TaskTableProps {
 }
 
 // Multi-select filter component matching leads page style
-function MultiSelectFilter({ 
-  options, 
-  selectedValues, 
-  onSelectionChange, 
+function MultiSelectFilter({
+  options,
+  selectedValues,
+  onSelectionChange,
   placeholder,
   renderLabel
 }: {
@@ -193,9 +194,9 @@ function MultiSelectFilter({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button 
-          variant="ghost" 
-          size="sm" 
+        <Button
+          variant="ghost"
+          size="sm"
           className="h-8 px-2 text-xs font-normal hover:bg-muted/50"
         >
           <Filter className="mr-1 h-3 w-3" />
@@ -228,11 +229,11 @@ function MultiSelectFilter({
 }
 
 // Staff multi-select filter with {value, label} options
-function StaffMultiSelectFilter({ 
-  options, 
-  selectedValues, 
-  onSelectionChange, 
-  placeholder 
+function StaffMultiSelectFilter({
+  options,
+  selectedValues,
+  onSelectionChange,
+  placeholder
 }: {
   options: { value: string; label: string }[];
   selectedValues: string[];
@@ -253,9 +254,9 @@ function StaffMultiSelectFilter({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button 
-          variant="ghost" 
-          size="sm" 
+        <Button
+          variant="ghost"
+          size="sm"
           className="h-8 px-2 text-xs font-normal hover:bg-muted/50"
         >
           <Filter className="mr-1 h-3 w-3" />
@@ -305,9 +306,9 @@ function DateRangeFilter({
     <div className="flex items-center gap-1">
       <Popover>
         <PopoverTrigger asChild>
-          <Button 
-            variant="ghost" 
-            size="sm" 
+          <Button
+            variant="ghost"
+            size="sm"
             className="h-8 px-2 text-xs font-normal hover:bg-muted/50"
           >
             <CalendarIcon className="mr-1 h-3 w-3" />
@@ -324,12 +325,12 @@ function DateRangeFilter({
           />
         </PopoverContent>
       </Popover>
-      
+
       <Popover>
         <PopoverTrigger asChild>
-          <Button 
-            variant="ghost" 
-            size="sm" 
+          <Button
+            variant="ghost"
+            size="sm"
             className="h-8 px-2 text-xs font-normal hover:bg-muted/50"
           >
             <CalendarIcon className="mr-1 h-3 w-3" />
@@ -362,22 +363,22 @@ function DateRangeFilter({
 }
 
 // Sortable header component
-function SortableHeader({ 
-  field, 
-  sortField, 
-  sortDirection, 
-  onSort, 
-  children 
-}: { 
-  field: SortField; 
+function SortableHeader({
+  field,
+  sortField,
+  sortDirection,
+  onSort,
+  children
+}: {
+  field: SortField;
   sortField: SortField;
   sortDirection: SortDirection;
   onSort: (field: SortField) => void;
   children: React.ReactNode;
 }) {
   return (
-    <div 
-      className="flex items-center gap-1 cursor-pointer select-none hover:text-foreground" 
+    <div
+      className="flex items-center gap-1 cursor-pointer select-none hover:text-foreground"
       onClick={() => onSort(field)}
     >
       {children}
@@ -394,9 +395,9 @@ function SortableHeader({
   );
 }
 
-export function EnhancedTaskTable({ 
-  onEditTask, 
-  initialRelatedToType, 
+export function EnhancedTaskTable({
+  onEditTask,
+  initialRelatedToType,
   initialRelatedToId,
   initialRelatedToName,
   onRequestCompleteTask,
@@ -405,7 +406,7 @@ export function EnhancedTaskTable({
   readOnly = false,
 }: TaskTableProps) {
   const { getFieldOptions, getOptionLabel } = useControlPanelSettings();
-  const { tasks, loading, updateTask, bulkRescheduleTasks, deleteTask, restoreTask, refetch, toggleStar, snoozeTask } = useTasks();
+  const { tasks, loading, updateTask, runTaskLifecycleAction, bulkRescheduleTasks, deleteTask, restoreTask, refetch, toggleStar, snoozeTask } = useTasks();
   const { leads } = useLeads();
   const { customers } = useCustomers();
   const { professionals } = useProfessionals();
@@ -449,12 +450,12 @@ export function EnhancedTaskTable({
   }, [customerById, leadById, professionalById]);
   const { staffMembers } = useActiveStaff();
   const { filters: savedFilters, addFilter, updateFilter, deleteFilter: removeSavedFilter } = useSavedFilters("tasks");
-  const { 
-    columns, 
-    visibleColumns, 
-    saving: savingPrefs, 
-    savePreferences, 
-    resetToDefaults 
+  const {
+    columns,
+    visibleColumns,
+    saving: savingPrefs,
+    savePreferences,
+    resetToDefaults
   } = useTablePreferences("tasks");
   const { toast } = useToast();
   const { canEdit, canDelete, canBulkAction, hasPermission, role } = usePermissions();
@@ -511,7 +512,7 @@ export function EnhancedTaskTable({
   const [searchTerm, setSearchTerm] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
-  
+
   // Filter states
   const [selectedTypes, setSelectedTypes] = useState<string[]>([]);
   const [selectedPriorities, setSelectedPriorities] = useState<string[]>([]);
@@ -521,18 +522,18 @@ export function EnhancedTaskTable({
   const [dueDateRange, setDueDateRange] = useState<DateRange>({ from: undefined, to: undefined });
   const [createdDateRange, setCreatedDateRange] = useState<DateRange>({ from: undefined, to: undefined });
   const [relatedToFilter, setRelatedToFilter] = useState<string | null>(null);
-  
+
   // Initialize filter from URL params
   useEffect(() => {
     if (initialRelatedToId) {
       setRelatedToFilter(initialRelatedToId);
     }
   }, [initialRelatedToId]);
-  
+
   // Sorting state
   const [sortField, setSortField] = useState<SortField>(null);
   const [sortDirection, setSortDirection] = useState<SortDirection>(null);
-  
+
   // Selection state
   const [selectedTasks, setSelectedTasks] = useState<string[]>([]);
 
@@ -563,7 +564,7 @@ export function EnhancedTaskTable({
     () => partitionBulkRescheduleTasks(selectedTaskObjects),
     [selectedTaskObjects],
   );
-  
+
   // Column visibility (for backward compatibility with existing table render)
   const [columnVisibility, setColumnVisibility] = useState<ColumnVisibility>({
     starred: true,
@@ -580,7 +581,7 @@ export function EnhancedTaskTable({
     createdBy: false,
   });
   const [columnManagerOpen, setColumnManagerOpen] = useState(false);
-  
+
   // Saved filters
   const [activeFilterId, setActiveFilterId] = useState<string | null>(null);
   const [activeAdvancedRules, setActiveAdvancedRules] = useState<AdvancedRule[]>([]);
@@ -768,7 +769,7 @@ export function EnhancedTaskTable({
   };
 
   const handleSelectTask = (taskId: string, checked: boolean) => {
-    setSelectedTasks(prev => 
+    setSelectedTasks(prev =>
       checked ? [...prev, taskId] : prev.filter(id => id !== taskId)
     );
   };
@@ -974,18 +975,21 @@ export function EnhancedTaskTable({
         }
       } else {
         await Promise.all(selectedTasks.map((taskId) => {
+        const selectedTask = tasks.find((item) => item.id === taskId);
+        if (bulkActionType === "status" && bulkActionValue === "Cancelled") return runTaskLifecycleAction({ action: "cancel", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
+        if (bulkActionType === "status" && bulkActionValue === "Pending" && selectedTask?.status === "Completed") return runTaskLifecycleAction({ action: "reopen", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
         if (bulkActionType === "status") return updateTask(taskId, { status: bulkActionValue });
         if (bulkActionType === "priority") return updateTask(taskId, { priority: bulkActionValue });
         if (bulkActionType === "type") return updateTask(taskId, { type: bulkActionValue });
         if (bulkActionType === "complete") return updateTask(taskId, { status: "Completed", completed_at: nowIso });
-        if (bulkActionType === "incomplete") return updateTask(taskId, { status: "Pending", completed_at: null });
+        if (bulkActionType === "incomplete") return runTaskLifecycleAction({ action: "reopen", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
         if (bulkActionType === "star") return updateTask(taskId, { is_starred: true });
         if (bulkActionType === "unstar") return updateTask(taskId, { is_starred: false });
         if (bulkActionType === "delete") return deleteTask(taskId);
           return Promise.resolve();
         }));
       }
-      const actionLabel = bulkActionType === "delete" ? "Deleted" : 
+      const actionLabel = bulkActionType === "delete" ? "Deleted" :
                           bulkActionType === "complete" ? "Completed" :
                           bulkActionType === "star" ? "Starred" :
                           bulkActionType === "unstar" ? "Unstarred" :
@@ -1034,7 +1038,12 @@ export function EnhancedTaskTable({
       const nowIso = new Date().toISOString();
       await Promise.all(selectedTasks.map((taskId) => {
         if (type === "complete") return updateTask(taskId, { status: "Completed", completed_at: nowIso });
-        if (type === "incomplete") return updateTask(taskId, { status: "Pending", completed_at: null });
+        if (type === "incomplete") return runTaskLifecycleAction({
+          action: "reopen",
+          taskId,
+          clientMutationId: createTaskMutationId("desktop-task"),
+          source: "desktop",
+        });
         if (type === "star") return updateTask(taskId, { is_starred: true });
         if (type === "unstar") return updateTask(taskId, { is_starred: false });
         return Promise.resolve();
@@ -1258,11 +1267,11 @@ export function EnhancedTaskTable({
             className="h-8 w-8 p-0"
             onClick={() => handleToggleStar(task.id)}
           >
-            <Star 
+            <Star
               className={cn(
                 "h-4 w-4",
                 task.is_starred ? "fill-yellow-400 text-yellow-400" : "text-muted-foreground"
-              )} 
+              )}
             />
           </Button>
         );
@@ -1294,8 +1303,8 @@ export function EnhancedTaskTable({
       case "priority":
         const pLabel = getOptionLabel('tasks', 'priority', task.priority);
         return (
-          <Badge 
-            variant="secondary" 
+          <Badge
+            variant="secondary"
             className={priorityStyles[task.priority]?.className || priorityStyles[pLabel]?.className || ""}
           >
             {pLabel}
@@ -1485,8 +1494,8 @@ export function EnhancedTaskTable({
         );
       case "status":
         return (
-          <Badge 
-            variant="secondary" 
+          <Badge
+            variant="secondary"
             className={statusStyles[task.computedStatus]?.className || ""}
           >
             {task.computedStatus}
@@ -1569,7 +1578,7 @@ export function EnhancedTaskTable({
     }
   };
 
-  const hasActiveFilters = selectedTypes.length > 0 || selectedPriorities.length > 0 || 
+  const hasActiveFilters = selectedTypes.length > 0 || selectedPriorities.length > 0 ||
     selectedAssignees.length > 0 || selectedStatuses.length > 0 || selectedLeadStatuses.length > 0 ||
     dueDateRange.from || dueDateRange.to || createdDateRange.from || createdDateRange.to || relatedToFilter || activeAdvancedRules.length > 0;
 
@@ -1590,9 +1599,9 @@ export function EnhancedTaskTable({
           <span className="text-sm font-medium text-blue-800">
             Showing tasks for: <strong>{initialRelatedToName}</strong>
           </span>
-          <Button 
-            variant="ghost" 
-            size="sm" 
+          <Button
+            variant="ghost"
+            size="sm"
             className="ml-auto text-blue-600 hover:text-blue-800 hover:bg-blue-100"
             onClick={() => {
               setRelatedToFilter(null);
@@ -1603,7 +1612,7 @@ export function EnhancedTaskTable({
           </Button>
         </div>
       )}
-      
+
       {/* Saved Filter Quick Access */}
       <div className="mb-4 flex flex-wrap items-center gap-2">
         {savedFilters.map((filter) => {
@@ -1636,9 +1645,9 @@ export function EnhancedTaskTable({
           </Button>
         )}
         <div className="ml-auto flex items-center gap-2">
-          <Button 
-            variant="outline" 
-            size="sm" 
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => {
               setEditingFilter(null);
               setFilterDialogOpen(true);
@@ -1646,9 +1655,9 @@ export function EnhancedTaskTable({
           >
             <Plus className="mr-1 h-3 w-3" /> Create Filter
           </Button>
-          <Button 
-            variant="outline" 
-            size="sm" 
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => setManageFiltersDialogOpen(true)}
           >
             <FolderOpen className="mr-1 h-3 w-3" /> Manage Filters
@@ -1661,7 +1670,7 @@ export function EnhancedTaskTable({
         <div className="flex items-center gap-2 p-3 bg-primary/10 border border-primary/20 rounded-lg flex-wrap">
           <span className="text-sm font-semibold text-primary">{selectedTasks.length} selected</span>
           <div className="h-4 w-px bg-border" />
-          
+
           {/* Primary Actions - require edit permission */}
           {canEdit("tasks") && (
             <>
@@ -1677,9 +1686,9 @@ export function EnhancedTaskTable({
               <Button variant="outline" size="sm" onClick={() => openBulkActionDialog("unstar")}>
                 <Star className="mr-1 h-3 w-3" /> Unstar
               </Button>
-              
+
               <div className="h-4 w-px bg-border" />
-              
+
               {/* Secondary Actions */}
               {hasPermission("tasks.assign") && (
                 <Button variant="outline" size="sm" onClick={() => openBulkActionDialog("assigned_to")}>
@@ -1691,7 +1700,7 @@ export function EnhancedTaskTable({
               </Button>
             </>
           )}
-          
+
           {/* More Actions Dropdown */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -1721,7 +1730,7 @@ export function EnhancedTaskTable({
               {canDelete("tasks") && (
                 <>
                   <DropdownMenuSeparator />
-                  <DropdownMenuItem 
+                  <DropdownMenuItem
                     onClick={() => openBulkActionDialog("delete")}
                     className="text-destructive focus:text-destructive"
                   >
@@ -1731,7 +1740,7 @@ export function EnhancedTaskTable({
               )}
             </DropdownMenuContent>
           </DropdownMenu>
-          
+
           <div className="ml-auto">
             <Button variant="ghost" size="sm" onClick={() => setSelectedTasks([])}>
               <X className="h-3 w-3 mr-1" /> Clear
@@ -1752,31 +1761,31 @@ export function EnhancedTaskTable({
             onChange={(e) => setSearchTerm(e.target.value)}
           />
         </div>
-        
+
         <div className="flex gap-2 items-center">
           <Button variant="outline" size="sm" onClick={handleRefresh} disabled={refreshing}>
             <RefreshCw className={cn("h-4 w-4", refreshing && "animate-spin")} />
           </Button>
-          
+
           {hasActiveFilters && (
             <Button variant="outline" size="sm" onClick={() => setFilterDialogOpen(true)}>
               <Save className="mr-1 h-4 w-4" /> Save Filter
             </Button>
           )}
-          
+
           <Button variant="outline" size="sm" onClick={clearFilters} disabled={!hasActiveFilters}>
             <SlidersHorizontal className="mr-1 h-4 w-4" /> Clear Filters
           </Button>
-          
-          <Button 
-            variant="outline" 
-            size="sm" 
+
+          <Button
+            variant="outline"
+            size="sm"
             onClick={() => setColumnManagerOpen(true)}
             title="Manage Columns"
           >
             <Settings className="mr-1 h-4 w-4" /> Columns
           </Button>
-          
+
           <Button onClick={exportToExcel} variant="outline" size="sm" disabled={isExporting}>
             {isExporting ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Download className="mr-1 h-4 w-4" />}
             {isExporting ? "Loading..." : "Export"}
@@ -1790,7 +1799,7 @@ export function EnhancedTaskTable({
           <TableHeader className="sticky top-0 z-20 bg-background">
             <TableRow className="border-b-2 border-border shadow-sm">
               <TableHead className="w-[40px] bg-background sticky top-0">
-                <Checkbox 
+                <Checkbox
                   checked={selectedTasks.length === filteredTasks.length && filteredTasks.length > 0}
                   onCheckedChange={(checked) => handleSelectAll(!!checked)}
                 />
@@ -1806,7 +1815,7 @@ export function EnhancedTaskTable({
             {filteredTasks.map((task) => (
               <TableRow key={task.id} className={selectedTasks.includes(task.id) ? "bg-muted/50" : ""}>
                 <TableCell>
-                  <Checkbox 
+                  <Checkbox
                     checked={selectedTasks.includes(task.id)}
                     onCheckedChange={(checked) => handleSelectTask(task.id, !!checked)}
                   />
@@ -1845,7 +1854,7 @@ export function EnhancedTaskTable({
         <DialogContent className="sm:max-w-[400px]">
           <DialogHeader>
             <DialogTitle>
-              {bulkActionType === "delete" ? "Delete Tasks" : 
+              {bulkActionType === "delete" ? "Delete Tasks" :
                bulkActionType === "reschedule" ? "Reschedule Tasks" :
                bulkActionType === "type" ? "Change Task Type" :
                bulkActionType === "priority" ? "Change Priority" :
@@ -1853,12 +1862,12 @@ export function EnhancedTaskTable({
                bulkActionType === "assigned_to" ? "Reassign Tasks" : "Bulk Update"}
             </DialogTitle>
             <DialogDescription>
-              {bulkActionType === "delete" 
+              {bulkActionType === "delete"
                 ? `Are you sure you want to delete ${selectedTasks.length} tasks? This cannot be undone.`
                 : `Update ${selectedTasks.length} selected tasks`}
             </DialogDescription>
           </DialogHeader>
-          
+
           {bulkActionType !== "delete" && (
             <div className="space-y-4">
               {bulkActionType === "status" && (
@@ -1876,7 +1885,7 @@ export function EnhancedTaskTable({
                   </Select>
                 </div>
               )}
-              
+
               {bulkActionType === "priority" && (
                 <div className="space-y-2">
                   <Label>New Priority</Label>
@@ -1896,7 +1905,7 @@ export function EnhancedTaskTable({
                   </Select>
                 </div>
               )}
-              
+
               {bulkActionType === "type" && (
                 <div className="space-y-2">
                   <Label>New Task Type</Label>
@@ -1916,7 +1925,7 @@ export function EnhancedTaskTable({
                   </Select>
                 </div>
               )}
-              
+
               {bulkActionType === "assigned_to" && (
                 <div className="space-y-2">
                   <Label>Assign To</Label>
@@ -1936,7 +1945,7 @@ export function EnhancedTaskTable({
                   </Select>
                 </div>
               )}
-              
+
               {bulkActionType === "reschedule" && (
                 <div className="space-y-4">
                   <div className="space-y-1">
@@ -2034,7 +2043,7 @@ export function EnhancedTaskTable({
               )}
             </div>
           )}
-          
+
           <DialogFooter>
             <Button variant="outline" disabled={bulkActionSubmitting} onClick={() => {
               setBulkActionDialogOpen(false);
@@ -2044,7 +2053,7 @@ export function EnhancedTaskTable({
             }}>
               Cancel
             </Button>
-            <Button 
+            <Button
               variant={bulkActionType === "delete" ? "destructive" : "default"}
               onClick={handleBulkAction}
               disabled={
@@ -2058,7 +2067,7 @@ export function EnhancedTaskTable({
                 (["status", "priority", "type", "assigned_to"].includes(bulkActionType) && !bulkActionValue)
               }
             >
-              {bulkActionType === "delete" ? "Delete" : 
+              {bulkActionType === "delete" ? "Delete" :
                bulkActionType === "reschedule" ? "Reschedule" : "Update"}
             </Button>
           </DialogFooter>

@@ -29,6 +29,11 @@ import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { buildNextRecurringTaskPayload } from "@/lib/taskRecurrence";
 import { runSnoozeReminderFallback } from "@/lib/taskSnooze";
 import { notifyTaskReassignmentBatch } from "@/lib/leadCollaboration";
+import {
+  executeTaskLifecycleAction,
+  snoozeTaskViaLifecycle as executeSnoozeTaskViaLifecycle,
+  type TaskLifecycleInput,
+} from "@/lib/taskLifecycleService";
 
 const recurringInstanceInFlight = new Set<string>();
 
@@ -194,49 +199,6 @@ function calculateNextDueDate(
   }
 }
 
-/**
- * Customer-side equivalent of task-derived follow-up sync. Customers track tasks via
- * related_entity_type='customer' AND related_entity_id=<customer_id>.
- * The DB trigger is the source of truth; this gives immediate optimistic UI.
- */
-const syncCustomerFollowUpDates = async (customerId: string) => {
-  if (!customerId) return;
-
-  try {
-    const { data: taskFollowup } = await supabase
-      .from('tasks')
-      .select('completed_at')
-      .eq('related_entity_type', 'customer')
-      .eq('related_entity_id', customerId)
-      .eq('status', 'Completed')
-      .order('completed_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    const { data: nextTask } = await supabase
-      .from('tasks')
-      .select('due_date')
-      .eq('related_entity_type', 'customer')
-      .eq('related_entity_id', customerId)
-      .in('status', ['Pending', 'In Progress'])
-      .order('due_date', { ascending: true })
-      .limit(1)
-      .maybeSingle();
-
-    const lastFollowUp = taskFollowup?.completed_at || null;
-    const nextFollowUp = nextTask?.due_date || null;
-
-    await supabase
-      .from('customers')
-      .update({
-        last_follow_up: lastFollowUp,
-        next_follow_up: nextFollowUp,
-      })
-      .eq('id', customerId);
-  } catch (error) {
-    console.error(`[syncCustomerFollowUpDates] Failed for customer ${customerId}:`, error);
-  }
-};
 
 /**
  * Compute the fire timestamp for a task reminder from its fields.
@@ -586,10 +548,6 @@ function useTasksStore() {
       if (data.related_entity_type === 'lead' && data.related_entity_id && data.related_entity_id !== data.lead_id) {
         void refreshLeadsByIds([data.related_entity_id]);
       }
-      // Sync follow-up dates for linked customer
-      if (data.related_entity_type === 'customer' && data.related_entity_id) {
-        void syncCustomerFollowUpDates(data.related_entity_id);
-      }
       // The Postgres task trigger is the sole writer for task reminders.
 
       return data;
@@ -765,10 +723,6 @@ function useTasksStore() {
       if (data.lead_id) void refreshLeadsByIds([data.lead_id]);
       if (data.related_entity_type === 'lead' && data.related_entity_id && data.related_entity_id !== data.lead_id) {
         void refreshLeadsByIds([data.related_entity_id]);
-      }
-      // Sync follow-up dates for linked customer
-      if (data.related_entity_type === 'customer' && data.related_entity_id) {
-        void syncCustomerFollowUpDates(data.related_entity_id);
       }
       // The Postgres task trigger is the sole writer for task reminders.
       if (updates.status === 'Completed') {
@@ -1036,7 +990,6 @@ function useTasksStore() {
       // non-blocking catch-up writes after all chunks finish.
       const failedIdSet = new Set(batchResult.failedTaskIds);
       const affectedLeadIds = new Set<string>();
-      const affectedCustomerIds = new Set<string>();
       for (const { task } of changedEntries) {
         if (failedIdSet.has(task.id)) continue;
         if (task.lead_id) affectedLeadIds.add(task.lead_id);
@@ -1044,11 +997,9 @@ function useTasksStore() {
           affectedLeadIds.add(task.related_entity_id);
         }
         if (isEntityTypeMatch(task.related_entity_type, "customer") && task.related_entity_id) {
-          affectedCustomerIds.add(task.related_entity_id);
         }
       }
       void refreshLeadsByIds(Array.from(affectedLeadIds));
-      for (const customerId of affectedCustomerIds) void syncCustomerFollowUpDates(customerId);
 
       // Realtime events from this batch are suppressed until this single
       // refresh completes, avoiding one full-table fetch per updated task.
@@ -1179,6 +1130,28 @@ function useTasksStore() {
   };
 
 
+  const runTaskLifecycleAction = async (input: TaskLifecycleInput) => {
+    const result = await executeTaskLifecycleAction(input);
+    const serverTask = result.task as unknown as Task;
+    setTasks((previous) => previous.map((current) => current.id === serverTask.id
+      ? {
+          ...current,
+          ...serverTask,
+          lead: current.lead,
+          calculatedStatus: calculateTaskStatus(serverTask),
+        }
+      : current
+    ));
+
+    if (result.child_task_id) {
+      await fetchTasks();
+    } else if (serverTask.lead_id) {
+      void refreshLeadsByIds([serverTask.lead_id]);
+    }
+
+    return result;
+  };
+
   const snoozeTask = async (
     id: string,
     hoursToAdd: number,
@@ -1207,23 +1180,21 @@ function useTasksStore() {
       }
       const { dueDate, dueTime } = formatIstDateAndTime(snoozedUntil);
 
-      // Keep the full legacy argument shape while old tabs are open. SQL v2
-      // ignores all client context/date fields and derives them server-side.
-      const { data: updatedRow, error: rpcError } = await supabase.rpc("snooze_task", {
-        p_task_id: id,
-        p_snoozed_until: snoozedUntil.toISOString(),
-        p_due_date: dueDate,
-        p_due_time: dueTime,
-        p_hours_added: hoursToAdd,
-        p_user_id: user?.id ?? null,
-        p_user_name: actorFullName,
-        p_lead_id: task.lead_id ?? null,
-        p_related_entity_type: task.related_entity_type ?? null,
-        p_related_entity_id: task.related_entity_id ?? null,
-        p_task_title: task.title,
-      });
+      // The compatibility service owns the existing snooze_task RPC contract.
+      const updatedRow = await executeSnoozeTaskViaLifecycle({
+        taskId: id,
+        snoozedUntil: snoozedUntil.toISOString(),
+        dueDate,
+        dueTime,
+        hoursAdded: hoursToAdd,
+        userId: user?.id ?? null,
+        userName: actorFullName,
+        leadId: task.lead_id ?? null,
+        relatedEntityType: task.related_entity_type ?? null,
+        relatedEntityId: task.related_entity_id ?? null,
+        taskTitle: task.title,
+      }) as Record<string, unknown> | null;
 
-      if (rpcError) throw rpcError;
       if (!updatedRow) throw new Error("The snooze operation returned no updated task.");
 
       if (updatedRow) {
@@ -1283,9 +1254,6 @@ function useTasksStore() {
       if (task.lead_id) void refreshLeadsByIds([task.lead_id]);
       if (task.related_entity_type === "lead" && task.related_entity_id && task.related_entity_id !== task.lead_id) {
         void refreshLeadsByIds([task.related_entity_id]);
-      }
-      if (task.related_entity_type === "customer" && task.related_entity_id) {
-        void syncCustomerFollowUpDates(task.related_entity_id);
       }
 
       toast({ title: "Task snoozed" });
@@ -1364,10 +1332,6 @@ function useTasksStore() {
       if (taskToDelete?.lead_id) void refreshLeadsByIds([taskToDelete.lead_id]);
       if (taskToDelete?.related_entity_type === 'lead' && taskToDelete?.related_entity_id && taskToDelete?.related_entity_id !== taskToDelete?.lead_id) {
         void refreshLeadsByIds([taskToDelete.related_entity_id]);
-      }
-      // Sync follow-up dates for linked customer
-      if (taskToDelete?.related_entity_type === 'customer' && taskToDelete?.related_entity_id) {
-        void syncCustomerFollowUpDates(taskToDelete.related_entity_id);
       }
       // The soft-delete trigger dismisses all task-linked reminders.
 
@@ -1483,6 +1447,7 @@ function useTasksStore() {
     loading,
     addTask,
     updateTask,
+    runTaskLifecycleAction,
     bulkRescheduleTasks,
     deleteTask,
     restoreTask,

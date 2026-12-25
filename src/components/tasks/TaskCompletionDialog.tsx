@@ -31,6 +31,8 @@ import { cn } from "@/lib/utils";
 import { format } from "date-fns";
 import { Calendar as CalendarIcon, Loader2, ChevronDown, ChevronUp, Bell } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { useTasks } from "@/hooks/useTasks";
+import { createTaskMutationId } from "@/lib/taskLifecycleService";
 import { useTaskCompletionTemplates } from "@/hooks/useTaskCompletionTemplates";
 import { useSystemSettings } from "@/hooks/useSystemSettings";
 import { useAuth } from "@/contexts/AuthContext";
@@ -109,6 +111,7 @@ export function TaskCompletionDialog({
   previewNextRecurringDueDate,
 }: TaskCompletionDialogProps) {
   const { toast } = useToast();
+  const { runTaskLifecycleAction } = useTasks();
   const { user, profile } = useAuth();
   const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null) ?? "";
   const { defaultRemindersEnabled } = useSystemSettings();
@@ -521,6 +524,105 @@ export function TaskCompletionDialog({
           : nextDate
             ? { due_date: format(nextDate, "yyyy-MM-dd"), due_time: nextTime || null }
             : null;
+
+      // Lifecycle state, outcome, audit rows and optional child creation are
+      // committed by one server-side RPC. Keep the legacy non-lifecycle
+      // outcome-only / deal-handoff path below for tasks intentionally left open.
+      if (closeTask || nextAction === "reschedule" || nextAction === "follow_up") {
+        const action = nextAction === "reschedule" ? "outcome_reschedule" : "complete";
+        const result = await runTaskLifecycleAction({
+          action,
+          taskId: task.id,
+          clientMutationId: createTaskMutationId("desktop-task"),
+          source: "desktop",
+          completionStatus: completion_status,
+          completionOutcome: outcome,
+          outcomeNotes: notes.trim(),
+          newDueDate: nextAction === "reschedule" && nextDate
+            ? format(nextDate, "yyyy-MM-dd")
+            : null,
+          newDueTime: nextAction === "reschedule" ? nextTime || null : null,
+          rescheduleReason: nextAction === "reschedule" ? rescheduleReason.trim() : null,
+          followUp: nextAction === "follow_up" ? {
+            title: followUpFormData.title.trim() || `Follow-up: ${task.title}`,
+            type: followUpFormData.type,
+            priority: followUpFormData.priority,
+            assignedTo: followUpFormData.assignedTo || task.assigned_to,
+            dueDate: format(followUpFormData.dueDate, "yyyy-MM-dd"),
+            dueTime: followUpFormData.dueTime || null,
+            description: followUpFormData.description.trim() || notes.trim() || null,
+            reminder: reminderOffsetHours !== "",
+            reminderTime: reminderOffsetHours && reminderOffsetHours !== "custom"
+              ? String(parseInt(reminderOffsetHours, 10) * 60)
+              : followUpFormData.reminderTime,
+            reminderOffsetHours: reminderOffsetHours && reminderOffsetHours !== "custom"
+              ? parseInt(reminderOffsetHours, 10)
+              : null,
+            customReminderAt: reminderOffsetHours === "custom" ? customReminderAt || null : null,
+            isStarred: followUpFormData.isStarred,
+            isRecurring: followUpRecurrence.isRecurring,
+            recurrenceFrequency: followUpRecurrence.isRecurring ? followUpRecurrence.frequency : null,
+            recurrenceInterval: followUpRecurrence.interval,
+            recurrenceDaysOfWeek: followUpRecurrence.daysOfWeek.length > 0
+              ? followUpRecurrence.daysOfWeek
+              : null,
+            recurrenceDayOfMonth: followUpRecurrence.dayOfMonth,
+            recurrenceResetFromCompletion: followUpRecurrence.resetFromCompletion,
+            recurrenceEndType: followUpRecurrence.endType,
+            recurrenceEndDate: followUpRecurrence.endDate
+              ? format(followUpRecurrence.endDate, "yyyy-MM-dd")
+              : null,
+            recurrenceOccurrencesLimit: followUpRecurrence.occurrencesLimit,
+          } : null,
+          createNextRecurring: true,
+        });
+
+        if (result.child_task_id && followUpSubtasks.length > 0) {
+          const subtasksToInsert = followUpSubtasks.map((subtask, index) => ({
+            task_id: result.child_task_id,
+            title: subtask.title,
+            sort_order: index,
+          }));
+          const { error: subtaskError } = await supabase
+            .from("task_subtasks")
+            .insert(subtasksToInsert);
+          if (subtaskError) {
+            toast({
+              title: "Follow-up created; subtasks need attention",
+              description: subtaskError.message,
+              variant: "destructive",
+            });
+          }
+        }
+
+        // Preserve the conversion handoff metadata without duplicating the
+        // task outcome or its activity rows.
+        if (nextAction === "convert_to_deal") {
+          await updateTask(task.id, {
+            deal_ready: true,
+            deal_ready_at: nowIso,
+            next_action_type: nextAction,
+            next_action_payload,
+          });
+        }
+
+      toast({
+        title: closeTask ? "Task closed" : "Outcome saved",
+        description:
+          nextAction === "convert_to_deal"
+            ? "Marked as ready to convert to deal."
+            : nextAction === "reschedule"
+              ? "Task rescheduled."
+              : nextAction === "follow_up"
+                ? "Follow-up task created."
+                : closeTask
+                  ? "Task has been closed."
+                  : "Outcome recorded, task stays open.",
+      });
+
+        onOpenChange(false);
+        return;
+      }
 
       // Build update payload
       const taskUpdate: Record<string, any> = {
