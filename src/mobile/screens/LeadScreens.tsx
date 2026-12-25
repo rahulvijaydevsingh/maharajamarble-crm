@@ -2545,7 +2545,21 @@ export const MobileLeadForm: React.FC<{
                 designation alone is not a link. */}
             {remoteDuplicateState !== 'checking' && remoteDuplicateResult?.matchedLeadId ? (
               <section className="mt-2 rounded-[12px] border border-amber-300 bg-amber-50 p-3 space-y-2" aria-label="Duplicate lead match">
-                <div><h3 className="text-sm font-bold text-amber-950">Exists — Assigned to {remoteDuplicateResult.assignedTo || 'Unassigned'}</h3><p className="mt-1 text-xs text-amber-900">{[remoteDuplicateResult.matchScope, remoteDuplicateResult.status, remoteDuplicateResult.matchedOn].filter(Boolean).join(' · ')}</p></div>
+                <div>
+                  <h3 className="text-sm font-bold text-amber-950">Exists — Assigned to {remoteDuplicateResult.assignedTo || 'Unassigned'}</h3>
+                  <p className="mt-1 text-xs text-amber-900">{[remoteDuplicateResult.matchScope, remoteDuplicateResult.status, remoteDuplicateResult.matchedOn].filter(Boolean).join(' · ')}</p>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {remoteDuplicateResult.matchScope === "lost" ? (
+                      <span className="rounded-full bg-secondary px-2 py-1 text-xs font-semibold text-secondary-foreground">Lost Lead</span>
+                    ) : null}
+                    {remoteDuplicateResult.matchedOn === "alternate_phone" ? (
+                      <span className="rounded-full bg-secondary px-2 py-1 text-xs font-semibold text-secondary-foreground">Matched via Alternate Phone</span>
+                    ) : null}
+                    {remoteDuplicateResult.matchedOn === "additional_contacts" ? (
+                      <span className="rounded-full bg-secondary px-2 py-1 text-xs font-semibold text-secondary-foreground">Matched via Additional Contact</span>
+                    ) : null}
+                  </div>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button type="button" className="min-h-[44px] rounded-[10px] bg-[#1A1A2E] text-white text-xs font-semibold" onClick={() => setDuplicateMatchSheet('activity')}>Log Activity</button>
                   <button type="button" className="min-h-[44px] rounded-[10px] border border-amber-400 bg-white text-xs font-semibold" onClick={() => setDuplicateMatchSheet('visit')}>Log Site Visit</button>
@@ -3227,8 +3241,8 @@ export const MobileLeadForm: React.FC<{
         </button>
       </div>
 
-      {matchedDuplicateLeadId && duplicateMatchSheet === 'activity' ? <MobileAddActivitySheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} blindDrop={isUnapprovedCrossOwnerMatch} collaborationStatus={localCollabStatus} onSwitchToLogVisit={() => setDuplicateMatchSheet('visit')} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
-      {matchedDuplicateLeadId && duplicateMatchSheet === 'visit' ? <MobileLogVisitSheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} existingPlusCode={isUnapprovedCrossOwnerMatch ? undefined : matchedDuplicateLead?.site_plus_code} blindDrop={isUnapprovedCrossOwnerMatch} collaborationStatus={localCollabStatus} onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
+      {matchedDuplicateLeadId && duplicateMatchSheet === 'activity' ? <MobileAddActivitySheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} blindDrop={isUnapprovedCrossOwnerMatch} collaborationStatus={localCollabStatus} entrySource="duplicate_gate" onSwitchToLogVisit={() => setDuplicateMatchSheet('visit')} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
+      {matchedDuplicateLeadId && duplicateMatchSheet === 'visit' ? <MobileLogVisitSheet open entityType="lead" entityId={matchedDuplicateLeadId} entityName={matchedDuplicateEntityName} existingPlusCode={isUnapprovedCrossOwnerMatch ? undefined : matchedDuplicateLead?.site_plus_code} blindDrop={isUnapprovedCrossOwnerMatch} collaborationStatus={localCollabStatus} entrySource="duplicate_gate" onOpenChange={(open) => { if (!open) setDuplicateMatchSheet('none'); }} onLogged={() => setDuplicateMatchSheet('none')} /> : null}
 
       {/* D9 duplicate gate */}
       {duplicateWarning && (

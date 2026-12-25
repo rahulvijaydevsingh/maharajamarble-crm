@@ -7,6 +7,8 @@
     "skipLibCheck": true
   },
   "include": [
-    "src/lib/rtlSmoke.test.tsx"
+    "src/lib/rtlSmoke.test.tsx",
+    "src/lib/leadActionAttempts.ts",
+    "src/lib/leadActionAttempts.test.ts"
   ]
 }

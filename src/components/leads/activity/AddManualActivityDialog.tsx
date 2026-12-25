@@ -1,12 +1,12 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { 
-  Dialog, 
-  DialogContent, 
-  DialogDescription, 
-  DialogFooter, 
-  DialogHeader, 
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
@@ -33,6 +33,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { submitManualActivity, validateManualActivityInput } from "@/lib/manualActivityService";
 import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment } from "@/lib/leadCollaboration";
 import { supabase } from "@/integrations/supabase/client";
+import { createAttemptKey, flushQueuedLeadActionAttempts, recordLeadActionAttempt, sanitizeAttemptError, type LeadAttemptEntrySource, type LeadAttemptOutcome } from "@/lib/leadActionAttempts";
 
 interface AddManualActivityDialogProps {
   open: boolean;
@@ -42,10 +43,11 @@ interface AddManualActivityDialogProps {
   professionalId?: string;
   blindDrop?: boolean;
   collaborationStatus?: import("@/lib/leadCollaboration").CollaborationStatus | null;
+  entrySource?: LeadAttemptEntrySource;
   onLogged?: () => void;
 }
 
-export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId, professionalId, blindDrop = false, collaborationStatus = null, onLogged }: AddManualActivityDialogProps) {
+export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId, professionalId, blindDrop = false, collaborationStatus = null, entrySource = "desktop_activity", onLogged }: AddManualActivityDialogProps) {
   const entityId = leadId || customerId || professionalId || '';
   const [activityType, setActivityType] = useState<string>('');
   const [activityDate, setActivityDate] = useState<Date>(new Date());
@@ -60,8 +62,20 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
   const [requestMessage, setRequestMessage] = useState("");
 
   const { user, profile } = useAuth();
-  
+
   const { toast } = useToast();
+
+  useEffect(() => {
+    if (!user?.id || typeof window === "undefined") return;
+    const flushQueue = () => {
+      if (typeof navigator === "undefined" || navigator.onLine) {
+        void flushQueuedLeadActionAttempts(user.id);
+      }
+    };
+    flushQueue();
+    window.addEventListener("online", flushQueue);
+    return () => window.removeEventListener("online", flushQueue);
+  }, [user?.id]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -94,6 +108,26 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
     const selectedDateTime = new Date(activityDate);
     const [hours, minutes] = activityTime.split(':');
     selectedDateTime.setHours(parseInt(hours, 10), parseInt(minutes, 10), 0, 0);
+    const entityType = leadId ? "lead" : customerId ? "customer" : "professional";
+    const attemptKey = entityType === "lead" && user?.id ? createAttemptKey() : null;
+    const recordAttempt = (
+      outcome: LeadAttemptOutcome,
+      details: { activityId?: string | null; failureCode?: string | null; failureMessage?: string | null } = {},
+    ) => {
+      if (!attemptKey || entityType !== "lead" || !user?.id) return;
+      void recordLeadActionAttempt({
+        userId: user.id,
+        leadId: entityId,
+        attemptKey,
+        attemptType: "manual_activity",
+        entrySource,
+        outcome,
+        activityType,
+        blindDrop,
+        clientTimestamp: Number.isFinite(selectedDateTime.getTime()) ? selectedDateTime.toISOString() : new Date().toISOString(),
+        ...details,
+      });
+    };
 
     const validation = validateManualActivityInput({
       activityType,
@@ -102,6 +136,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
       attachments,
     });
     if (!validation.valid) {
+      recordAttempt("submit_failed", sanitizeAttemptError(new Error(validation.message || "Activity details are invalid.")));
       toast({
         title: "Cannot add activity",
         description: validation.message || "Check the activity details and try again.",
@@ -112,8 +147,8 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
 
     setIsSubmitting(true);
     try {
+      let activityId: string | null = null;
       const activityLabel = MANUAL_ACTIVITY_TYPES.find((type) => type.value === activityType)?.label || activityType;
-      const entityType = leadId ? "lead" : customerId ? "customer" : "professional";
       if (blindDrop) {
         if (!leadId || !user?.id) throw new Error("Sign in with an active staff profile before logging activity on this lead.");
         const uploaded: CrossOwnerActivityAttachment[] = [];
@@ -125,7 +160,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
             if (uploadError) throw uploadError;
             uploaded.push({ id: crypto.randomUUID(), file_path: filePath, file_name: file.name, mime_type: file.type || "application/octet-stream", file_size: file.size });
           }
-          await logCrossOwnerLeadActivity({
+          const blindResult = await logCrossOwnerLeadActivity({
             leadId,
             activityType: activityType as "phone_call" | "meeting" | "site_visit" | "email_sent" | "custom_note" | "showroom_visit",
             title: activityLabel,
@@ -136,11 +171,13 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
             requestMessage: requestCollaboration ? requestMessage.trim() || null : null,
             activityTimestamp: selectedDateTime.toISOString(),
           });
+          activityId = blindResult.activityId;
         } catch (error) {
           if (uploaded.length) await supabase.storage.from("crm-attachments").remove(uploaded.map((attachment) => attachment.file_path));
           throw error;
         }
-      } else await submitManualActivity({
+      } else {
+        const manualActivity = await submitManualActivity({
         entityType,
         entityId,
         entityName: "",
@@ -156,7 +193,10 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
         // is tagged `visit_source: 'desktop_manual'` so the timeline never
         // presents it as an audited visit.
         allowUnverifiedSiteVisit: activityType === "site_visit",
-      });
+        });
+        activityId = typeof manualActivity?.id === "string" ? manualActivity.id : null;
+      }
+      recordAttempt("succeeded", { activityId });
 
       toast({
         title: "Activity Added",
@@ -173,6 +213,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
       onLogged?.();
       onOpenChange(false);
     } catch (error) {
+      recordAttempt("submit_failed", sanitizeAttemptError(error));
       toast({
         title: "Error",
         description: error instanceof Error ? error.message : "Failed to add activity entry.",
@@ -192,7 +233,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
             Record a manual activity for this lead.
           </DialogDescription>
         </DialogHeader>
-        
+
         <div className="grid gap-4 py-4">
           {/* Activity Type */}
           <div className="space-y-2">
@@ -302,7 +343,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
                 </span>
               </label>
             </div>
-            
+
             {attachments.length > 0 && (
               <div className="space-y-2 mt-2">
                 <Label className="text-sm">Uploaded Files:</Label>
