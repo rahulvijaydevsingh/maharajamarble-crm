@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Camera, CheckCircle2, Loader2, MapPin, RefreshCw, X } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
+import { createAttemptKey, enqueueLeadActionAttemptOffline, recordLeadActionAttempt, sanitizeAttemptError, type LeadAttemptOutcome } from "@/lib/leadActionAttempts";
 import { supabase } from "@/integrations/supabase/client";
 import { resolveCanonicalActivityActorName } from "@/lib/activityAttribution";
 import {
@@ -29,6 +30,7 @@ export interface MobileLogVisitSheetProps {
   onLogged?: () => void;
   blindDrop?: boolean;
   collaborationStatus?: CollaborationStatus | null;
+  entrySource?: "duplicate_gate" | "lead_profile" | "mobile_quick_add";
 }
 
 export function MobileLogVisitSheet({
@@ -41,6 +43,7 @@ export function MobileLogVisitSheet({
   onLogged,
   blindDrop = false,
   collaborationStatus = null,
+  entrySource = "lead_profile",
 }: MobileLogVisitSheetProps) {
   const { user, profile } = useAuth();
   const { toast } = useToast();
@@ -66,6 +69,44 @@ export function MobileLogVisitSheet({
   /** Whether the IST stamp could be burned into the prepared photo. */
   const [watermarkApplied, setWatermarkApplied] = useState(true);
   const watermarkAppliedRef = useRef(true);
+  const attemptKeyRef = useRef<string | null>(null);
+  const attemptLeadIdRef = useRef<string | null>(null);
+  const succeededRef = useRef(false);
+
+  const recordVisitAttempt = (
+    outcome: LeadAttemptOutcome,
+    details: {
+      activityId?: string | null;
+      activityType?: string | null;
+      gpsPlusCode?: string | null;
+      gpsAccuracyM?: number | null;
+      failureCode?: string | null;
+      failureMessage?: string | null;
+      stageDetail?: { watermarkApplied?: boolean; gpsSampleCount?: number };
+    } = {},
+  ) => {
+    if (entityType !== "lead" || !user?.id || !attemptKeyRef.current) return;
+    void recordLeadActionAttempt({
+      userId: user.id,
+      leadId: entityId,
+      attemptKey: attemptKeyRef.current,
+      attemptType: "site_visit",
+      entrySource,
+      outcome,
+      blindDrop,
+      clientTimestamp: new Date().toISOString(),
+      ...details,
+    });
+  };
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && !succeededRef.current && attemptKeyRef.current) {
+      recordVisitAttempt("abandoned");
+      attemptKeyRef.current = null;
+      attemptLeadIdRef.current = null;
+    }
+    onOpenChange(nextOpen);
+  };
 
   const releasePreview = () => {
     if (mountedPreviewUrl.current) revokePreviewUrl(mountedPreviewUrl.current);
@@ -93,6 +134,18 @@ export function MobileLogVisitSheet({
       // must not be updated at all.
       if (!mountedRef.current || requestId !== gpsRequestIdRef.current) return;
       setLocation(result);
+      if (result.ok === true) {
+        recordVisitAttempt("gps_locked", {
+          gpsPlusCode: result.plusCode,
+          gpsAccuracyM: result.bestSample.accuracy,
+          stageDetail: { gpsSampleCount: result.sample2 ? 2 : 1 },
+        });
+      } else if (result.ok === false) {
+        recordVisitAttempt("gps_failed", {
+          failureCode: result.code,
+          failureMessage: result.message,
+        });
+      }
     } finally {
       if (mountedRef.current && requestId === gpsRequestIdRef.current) setIsCapturingGps(false);
     }
@@ -110,6 +163,80 @@ export function MobileLogVisitSheet({
       mountedPreviewUrl.current = null;
     };
   }, []);
+
+  useEffect(() => {
+    if (!open || entityType !== "lead" || !user?.id) {
+      const activeAttemptKey = attemptKeyRef.current;
+      const activeLeadId = attemptLeadIdRef.current;
+      if (activeAttemptKey && activeLeadId && user?.id && entityType === "lead" && !succeededRef.current) {
+        void recordLeadActionAttempt({
+          userId: user.id,
+          leadId: activeLeadId,
+          attemptKey: activeAttemptKey,
+          attemptType: "site_visit",
+          entrySource,
+          outcome: "abandoned",
+          blindDrop,
+          clientTimestamp: new Date().toISOString(),
+        });
+      }
+      attemptKeyRef.current = null;
+      attemptLeadIdRef.current = null;
+      return;
+    }
+
+    const previousAttemptKey = attemptKeyRef.current;
+    const previousLeadId = attemptLeadIdRef.current;
+    const alreadyOpened = previousAttemptKey !== null && previousLeadId === entityId;
+    if (previousAttemptKey && previousLeadId && !alreadyOpened && !succeededRef.current) {
+      void recordLeadActionAttempt({
+        userId: user.id,
+        leadId: previousLeadId,
+        attemptKey: previousAttemptKey,
+        attemptType: "site_visit",
+        entrySource,
+        outcome: "abandoned",
+        blindDrop,
+        clientTimestamp: new Date().toISOString(),
+      });
+    }
+    const attemptKey = alreadyOpened && previousAttemptKey ? previousAttemptKey : createAttemptKey();
+    attemptKeyRef.current = attemptKey;
+    attemptLeadIdRef.current = entityId;
+    if (!alreadyOpened) {
+      succeededRef.current = false;
+      void recordLeadActionAttempt({
+        userId: user.id,
+        leadId: entityId,
+        attemptKey,
+        attemptType: "site_visit",
+        entrySource,
+        outcome: "opened",
+        blindDrop,
+        clientTimestamp: new Date().toISOString(),
+      });
+    }
+
+    const onPageHide = () => {
+      if (attemptKeyRef.current !== attemptKey || succeededRef.current) return;
+      enqueueLeadActionAttemptOffline({
+        userId: user.id,
+        leadId: entityId,
+        attemptKey,
+        attemptType: "site_visit",
+        entrySource,
+        outcome: "abandoned",
+        blindDrop,
+        clientTimestamp: new Date().toISOString(),
+      });
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      // StrictMode re-runs effects in development. Keep the active key across
+      // that simulated cleanup; the next closed-state effect records abandon.
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, [open, entityType, entityId, user?.id, entrySource, blindDrop]);
 
   useEffect(() => {
     if (!open) return;
@@ -145,6 +272,7 @@ export function MobileLogVisitSheet({
       // The fix went stale: automatically re-lock instead of dead-ending, and
       // keep whatever photo is already captured — freshness is enforced again
       // at submit time.
+      recordVisitAttempt("gps_failed", { failureCode: "gps_stale", failureMessage: "GPS lock expired before photo capture." });
       void acquireGps(true);
       setError("GPS lock expired. Refreshing your GPS lock — capture the photo again once it is ready.");
       return;
@@ -158,6 +286,7 @@ export function MobileLogVisitSheet({
       const exif = await readExifGps(rawFile);
       if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
         if (!mountedRef.current || requestId !== photoRequestIdRef.current) return;
+        recordVisitAttempt("gps_failed", { failureCode: "gps_stale", failureMessage: "GPS lock expired while preparing the photo." });
         void acquireGps(true);
         setError("GPS lock expired while preparing the photo. Refreshing your GPS lock — capture the photo again once it is ready.");
         return;
@@ -170,6 +299,7 @@ export function MobileLogVisitSheet({
         if (!mountedRef.current || requestId !== photoRequestIdRef.current) return;
         setWatermarkedPhoto(null);
         releasePreview();
+        recordVisitAttempt("photo_rejected", sanitizeAttemptError(new Error(recency.message || "The photo is too old.")));
         setError(recency.message || "The photo is too old.");
         return;
       }
@@ -193,12 +323,14 @@ export function MobileLogVisitSheet({
       // unmounted while the watermark was being burned in.
       if (!mountedRef.current || requestId !== photoRequestIdRef.current) return;
       if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
+        recordVisitAttempt("gps_failed", { failureCode: "gps_stale", failureMessage: "GPS lock expired while preparing the photo." });
         void acquireGps(true);
         setError("GPS lock expired while preparing the photo. Refreshing your GPS lock — capture the photo again once it is ready.");
         return;
       }
       const watermarked = watermarkResult.file;
       if (watermarked.size > MANUAL_ACTIVITY_MAX_FILE_BYTES) {
+        recordVisitAttempt("photo_rejected", { failureCode: "photo_too_large", failureMessage: "The prepared photo exceeded the 5 MB attachment limit." });
         setError("This photo is larger than 5 MB and could not be compressed on this device. Lower your camera resolution or retake the photo.");
         return;
       }
@@ -211,6 +343,7 @@ export function MobileLogVisitSheet({
       setWatermarkedPhoto(watermarked);
     } catch (photoError) {
       if (!mountedRef.current) return;
+      recordVisitAttempt("photo_rejected", sanitizeAttemptError(photoError));
       setError(photoError instanceof Error ? photoError.message : "The visit photo could not be prepared.");
     }
   };
@@ -226,6 +359,7 @@ export function MobileLogVisitSheet({
     if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
       // Auto re-lock and KEEP the captured photo: the user should not have to
       // recapture their proof just because the submit tap came too late.
+      recordVisitAttempt("gps_failed", { failureCode: "gps_stale", failureMessage: "GPS lock expired before visit submission." });
       void acquireGps(true);
       setError("GPS lock expired. Refreshing your GPS lock — submit again once it is ready.");
       return;
@@ -253,6 +387,7 @@ export function MobileLogVisitSheet({
     try {
       const priorAnchor = await fetchSameDayStaffLocationAnchor(user.id);
       if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
+        recordVisitAttempt("gps_failed", { failureCode: "gps_stale", failureMessage: "GPS lock expired while saving the visit." });
         void acquireGps(true);
         setError("GPS lock expired while saving. Refreshing your GPS lock — submit again once it is ready.");
         return;
@@ -274,6 +409,7 @@ export function MobileLogVisitSheet({
         throw new Error("Your staff profile needs a valid full name before a visit can be logged.");
       }
       if (!isVisitGpsSampleFresh(freshLocation.bestSample)) {
+        recordVisitAttempt("gps_failed", { failureCode: "gps_stale", failureMessage: "GPS lock expired before the visit was saved." });
         void acquireGps(true);
         setError("GPS lock expired before the visit was saved. Refreshing your GPS lock — submit again once it is ready.");
         return;
@@ -284,6 +420,7 @@ export function MobileLogVisitSheet({
       // Declared before both write paths: the blind-drop RPC reports its own
       // fill result, the direct path reports the atomic update below.
       let siteSaved = false;
+      let activityId: string | null = null;
       const visitMetadata = {
         location_audit: audit,
         entity_name: entityName,
@@ -318,13 +455,14 @@ export function MobileLogVisitSheet({
           });
           // The blind-drop RPC owns the same blank-only fill; the toast below
           // reports exactly what it saved instead of guessing.
+          activityId = blindResult.activityId;
           siteSaved = blindResult.plusCodeUpdated;
         } catch (logError) {
           await supabase.storage.from("crm-attachments").remove([filePath]);
           throw logError;
         }
       } else {
-        await submitManualActivity({
+        const manualActivity = await submitManualActivity({
           entityType,
           entityId,
           entityName,
@@ -339,6 +477,7 @@ export function MobileLogVisitSheet({
           profileFullName: profile?.full_name ?? null,
           metadata: visitMetadata,
         });
+        activityId = typeof manualActivity?.id === "string" ? manualActivity.id : null;
       }
 
       if (!blindDrop && (!existingPlusCode || !existingPlusCode.trim()) && audit.audit_severity !== "red") {
@@ -346,18 +485,21 @@ export function MobileLogVisitSheet({
         siteSaved = fill.updated;
       }
 
+      succeededRef.current = true;
+      recordVisitAttempt("succeeded", { activityId, activityType: "site_visit" });
       toast({
         title: "Site visit logged",
         description: siteSaved ? "Visit saved. Site Plus Code saved." : "Visit saved for " + entityName + ".",
       });
       onLogged?.();
       releasePreview();
-      onOpenChange(false);
+      handleOpenChange(false);
     } catch (submitError) {
       const message =
         submitError instanceof Error
           ? submitError.message
           : "The site visit could not be saved.";
+      recordVisitAttempt("submit_failed", sanitizeAttemptError(submitError));
       if (mountedRef.current) {
         setError(message);
       }
@@ -405,7 +547,7 @@ export function MobileLogVisitSheet({
                 });
                 return;
               }
-              onOpenChange(false);
+              handleOpenChange(false);
             }}
             aria-label="Close log visit sheet"
             aria-disabled={isSubmitting}

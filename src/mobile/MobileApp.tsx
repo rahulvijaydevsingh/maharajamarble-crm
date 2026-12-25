@@ -15,6 +15,7 @@ import { completeTaskWithRecurrence } from '@/mobile/lib/taskActions';
 import { logTaskActivity } from '@/mobile/lib/taskActivity';
 import { requireSafeStaffName } from '@/mobile/lib/staffAttribution';
 import { supabase } from '@/integrations/supabase/client';
+import { flushQueuedLeadActionAttempts } from '@/lib/leadActionAttempts';
 
 import { WeakSignalOutboxProvider } from '@/mobile/outbox/WeakSignalOutboxContext';
 import { WorkspaceGate } from '@/mobile/routing/WorkspaceGate';
@@ -205,6 +206,18 @@ const MobileWorkspaceController: React.FC = () => {
   const { toast } = useToast();
   const { user } = useAuth();
   const { getOptionLabel } = useMobileControlPanel();
+
+  useEffect(() => {
+    if (!user?.id || typeof window === "undefined") return;
+    const flushQueue = () => {
+      if (typeof navigator === "undefined" || navigator.onLine) {
+        void flushQueuedLeadActionAttempts(user.id);
+      }
+    };
+    flushQueue();
+    window.addEventListener("online", flushQueue);
+    return () => window.removeEventListener("online", flushQueue);
+  }, [user?.id]);
 
   const { leads } = useLeads();
   const { customers } = useCustomers();

@@ -114,6 +114,7 @@ export function DuplicateLeadActionDialog({ open, onOpenChange, match }: Duplica
         open={activityOpen}
         onOpenChange={setActivityOpen}
         leadId={leadId}
+        entrySource="duplicate_gate"
         blindDrop
         onLogged={() => { setActivityOpen(false); onOpenChange(false); }}
       />}

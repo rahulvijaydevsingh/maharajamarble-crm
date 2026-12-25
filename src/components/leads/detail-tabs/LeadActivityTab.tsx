@@ -4,8 +4,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { 
-  Activity, 
+import {
+  Activity,
   Plus,
   ArrowUp,
   Loader2
@@ -17,7 +17,8 @@ import { useTaskDetailModal } from '@/contexts/TaskDetailModalContext';
 import { ActivityLogFilters } from '@/components/leads/activity/ActivityLogFilters';
 import { ActivityLogItem } from '@/components/leads/activity/ActivityLogItem';
 import { AddManualActivityDialog } from '@/components/leads/activity/AddManualActivityDialog';
-import { 
+import { LeadAttemptsPanel } from '@/components/leads/detail-tabs/LeadAttemptsPanel';
+import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -55,22 +56,31 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
   const { openTask } = useTaskDetailModal();
   const { toast } = useToast();
   const isAdmin = role === 'admin' || role === 'super_admin';
-  
+  const canViewAttempts = isAdmin || role === 'manager';
+
   // State
   const [searchQuery, setSearchQuery] = useState('');
   const [dateGrouping, setDateGrouping] = useState('all');
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [showAddDialog, setShowAddDialog] = useState(false);
+  const [attemptsOpen, setAttemptsOpen] = useState(false);
+  const [attemptsRefreshKey, setAttemptsRefreshKey] = useState(0);
+  const [attemptsCount, setAttemptsCount] = useState(0);
   const [activityToDelete, setActivityToDelete] = useState<ActivityLogEntry | null>(null);
   const [showBackToTop, setShowBackToTop] = useState(false);
-  
+
   // Edit dialog state
   const [activityToEdit, setActivityToEdit] = useState<ActivityLogEntry | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editDescription, setEditDescription] = useState('');
   const [isEditSaving, setIsEditSaving] = useState(false);
-  
+
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setAttemptsOpen(false);
+    setAttemptsCount(0);
+  }, [lead.id]);
 
   // Filter activities
   const filteredActivities = useMemo(() => {
@@ -78,7 +88,7 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
 
     if (searchQuery) {
       const query = searchQuery.toLowerCase();
-      filtered = filtered.filter(a => 
+      filtered = filtered.filter(a =>
         a.title.toLowerCase().includes(query) ||
         a.description?.toLowerCase().includes(query) ||
         a.user_name.toLowerCase().includes(query) ||
@@ -112,16 +122,16 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
     }
 
     const groups: Record<string, ActivityLogEntry[]> = {};
-    
+
     filteredActivities.forEach(activity => {
       const date = new Date(activity.activity_timestamp);
       let key: string;
-      
+
       if (isToday(date)) key = 'Today';
       else if (isYesterday(date)) key = 'Yesterday';
       else if (isThisWeek(date)) key = 'This Week';
       else key = format(date, 'MMMM yyyy');
-      
+
       if (!groups[key]) groups[key] = [];
       groups[key].push(activity);
     });
@@ -213,15 +223,23 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
   return (
     <div className="flex flex-col h-full">
       {/* Header */}
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex items-center justify-between mb-4 gap-2">
         <h3 className="text-lg font-medium">Activity Log</h3>
-        {canAddManualEntry && (
-          <Button size="sm" onClick={() => setShowAddDialog(true)}>
-            <Plus className="h-4 w-4 mr-1" />
-            Add Activity
-          </Button>
-        )}
+        <div className="flex items-center gap-2">
+          {canViewAttempts ? (
+            <Button type="button" variant="outline" size="sm" aria-expanded={attemptsOpen} onClick={() => setAttemptsOpen((value) => !value)}>
+              Attempts ({attemptsCount})
+            </Button>
+          ) : null}
+          {canAddManualEntry && (
+            <Button size="sm" onClick={() => setShowAddDialog(true)}>
+              <Plus className="h-4 w-4 mr-1" />
+              Add Activity
+            </Button>
+          )}
+        </div>
       </div>
+      <LeadAttemptsPanel leadId={lead.id} canViewAttempts={canViewAttempts} showToggle={false} expanded={attemptsOpen} onExpandedChange={setAttemptsOpen} refreshKey={attemptsRefreshKey} onCountChange={setAttemptsCount} />
 
       {/* Filters */}
       <ActivityLogFilters
@@ -234,7 +252,7 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
       />
 
       {/* Activity List */}
-      <div 
+      <div
         ref={scrollContainerRef}
         className="flex-1 overflow-y-auto mt-4 pr-2"
         style={{ maxHeight: 'calc(100vh - 400px)', minHeight: '300px' }}
@@ -328,7 +346,8 @@ export function LeadActivityTab({ lead, onSwitchToTasksTab, onSwitchToRemindersT
         onOpenChange={setShowAddDialog}
         leadId={lead.id}
         blindDrop={false}
-        onLogged={() => { void refetch(); }}
+        entrySource="desktop_activity"
+        onLogged={() => { setAttemptsRefreshKey((value) => value + 1); void refetch(); }}
       />
 
       {/* Delete Confirmation Dialog */}

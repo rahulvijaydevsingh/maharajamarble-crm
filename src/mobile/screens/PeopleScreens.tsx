@@ -2655,6 +2655,7 @@ export const EntityProfilePage: React.FC<{
         entityName={entityName}
         onOpenChange={setAddActivityOpen}
         blindDrop={false}
+        entrySource="lead_profile"
         onSwitchToLogVisit={() => { setAddActivityOpen(false); setLogVisitOpen(true); }}
         onLogged={() => { void refetchActivities(); }}
       />

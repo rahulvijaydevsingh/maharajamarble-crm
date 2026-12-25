@@ -3,6 +3,7 @@ import { CalendarClock, Camera, Check, Loader2, MapPin, Paperclip, X } from "luc
 import { useAuth } from "@/contexts/AuthContext";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
+import { createAttemptKey, recordLeadActionAttempt, sanitizeAttemptError, type LeadAttemptEntrySource, type LeadAttemptOutcome } from "@/lib/leadActionAttempts";
 import { MANUAL_ACTIVITY_TYPES } from "@/constants/activityLogConstants";
 import {
   MANUAL_ACTIVITY_MAX_FILES,
@@ -40,6 +41,7 @@ export interface MobileAddActivitySheetProps {
   onSwitchToLogVisit?: () => void;
   blindDrop?: boolean;
   collaborationStatus?: CollaborationStatus | null;
+  entrySource?: LeadAttemptEntrySource;
 }
 
 export function MobileAddActivitySheet({
@@ -52,6 +54,7 @@ export function MobileAddActivitySheet({
   onSwitchToLogVisit,
   blindDrop = false,
   collaborationStatus = null,
+  entrySource = "mobile_quick_add",
 }: MobileAddActivitySheetProps) {
   const { user, profile } = useAuth();
   const { toast } = useToast();
@@ -103,6 +106,29 @@ export function MobileAddActivitySheet({
   const handleSubmit = async () => {
     if (submitLockRef.current) return;
     const timestamp = new Date(activityDateTime);
+    const attemptKey = entityType === "lead" && user?.id ? createAttemptKey() : null;
+    const recordAttempt = (
+      outcome: LeadAttemptOutcome,
+      details: {
+        activityId?: string | null;
+        failureCode?: string | null;
+        failureMessage?: string | null;
+      } = {},
+    ) => {
+      if (!attemptKey || entityType !== "lead" || !user?.id) return;
+      void recordLeadActionAttempt({
+        userId: user.id,
+        leadId: entityId,
+        attemptKey,
+        attemptType: "manual_activity",
+        entrySource,
+        outcome,
+        activityType,
+        blindDrop,
+        clientTimestamp: new Date().toISOString(),
+        ...details,
+      });
+    };
     const validation = validateManualActivityInput({
       activityType,
       description,
@@ -110,6 +136,7 @@ export function MobileAddActivitySheet({
       attachments,
     });
     if (!validation.valid) {
+      recordAttempt("submit_failed", sanitizeAttemptError(new Error(validation.message || "Check the activity details.")));
       setError(validation.message || "Check the activity details.");
       return;
     }
@@ -117,6 +144,7 @@ export function MobileAddActivitySheet({
     setIsSubmitting(true);
     setError(null);
     try {
+      let activityId: string | null = null;
       if (blindDrop) {
         if (entityType !== "lead" || !user?.id) throw new Error("Sign in to log activity on this lead.");
         const uploaded: CrossOwnerActivityAttachment[] = [];
@@ -128,7 +156,7 @@ export function MobileAddActivitySheet({
             if (uploadError) throw uploadError;
             uploaded.push({ id: crypto.randomUUID(), file_path: filePath, file_name: file.name, mime_type: file.type || "application/octet-stream", file_size: file.size });
           }
-          await logCrossOwnerLeadActivity({
+          const blindResult = await logCrossOwnerLeadActivity({
             leadId: entityId,
             activityType: activityType as "phone_call" | "meeting" | "email_sent" | "custom_note" | "showroom_visit",
             title: selectedActivity?.label || activityType,
@@ -139,12 +167,13 @@ export function MobileAddActivitySheet({
             requestCollab: requestCollaboration,
             requestMessage: requestCollaboration ? requestMessage.trim() || null : null,
           });
+          activityId = blindResult.activityId;
         } catch (uploadOrLogError) {
           if (uploaded.length) await supabase.storage.from("crm-attachments").remove(uploaded.map((attachment) => attachment.file_path));
           throw uploadOrLogError;
         }
       } else {
-        await submitManualActivity({
+        const manualActivity = await submitManualActivity({
           entityType,
           entityId,
           entityName,
@@ -157,13 +186,16 @@ export function MobileAddActivitySheet({
           profileFullName: profile?.full_name ?? null,
           metadata: { manual_entry: true, source: "mobile_activity_sheet" },
         });
+        activityId = typeof manualActivity?.id === "string" ? manualActivity.id : null;
       }
+      recordAttempt("succeeded", { activityId });
       toast({ title: "Activity logged", description: (selectedActivity?.label || "Activity") + " saved for " + entityName + "." });
       onLogged?.();
       setRequestCollaboration(false);
       setRequestMessage("");
       onOpenChange(false);
     } catch (submitError) {
+      recordAttempt("submit_failed", sanitizeAttemptError(submitError));
       setError(submitError instanceof Error ? submitError.message : "The activity could not be saved.");
     } finally {
       submitLockRef.current = false;

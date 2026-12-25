@@ -1285,6 +1285,7 @@ export const QuickAddSheet: React.FC<{
           entityId={logVisitEntity.entityId}
           entityName={logVisitEntity.entityName}
           existingPlusCode={logVisitEntity.existingPlusCode}
+          entrySource="mobile_quick_add"
           onOpenChange={(open) => {
             setLogVisitOpen(open);
             // Dismissing the audited sheet without logging returns to the
