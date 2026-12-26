@@ -29,6 +29,7 @@ import {
 } from '@/mobile/lib/outboxProfessionalRegistration';
 import { buildCrossOwnerAttachmentPath, logCrossOwnerLeadActivity, type CrossOwnerActivityAttachment } from '@/lib/leadCollaboration';
 import { runWithRecoveryLock } from '@/mobile/outbox/recoveryLock';
+import { uploadOfflineLeadAttachments } from '@/mobile/lib/offlineLeadAttachments';
 
 import type { OutboxMutation } from '@/mobile/types/crmTypes';
 import {
@@ -515,18 +516,32 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
             },
           };
 
+          let replayedLead: { id: string };
           if (recoveredLead) {
             // The lead insert landed on the previous attempt, but the app may
             // have stopped before junction linking. Repair it without reinsert.
+            replayedLead = recoveredLead;
             await registerProfessionalLinksForLead(recoveredLead, replayLeadPayload, linkRegistrationDeps);
           } else {
-            await createLeadAndRegisterProfessionalLink(replayLeadPayload, {
+            replayedLead = await createLeadAndRegisterProfessionalLink(replayLeadPayload, {
               addLead: async (newLeadPayload) => addLead(
                 newLeadPayload as unknown as Parameters<typeof addLead>[0],
                 // The outbox reports the failure once, through the drawer.
                 { suppressToast: true },
               ),
               ...linkRegistrationDeps,
+            });
+          }
+          const attachmentUpload = await uploadOfflineLeadAttachments({
+            attachments: payload.offline_attachments,
+            leadId: replayedLead.id,
+            uploadedBy: creatorValue,
+          });
+          if (attachmentUpload.failed > 0) {
+            toast({
+              title: 'Lead saved',
+              description: `Lead saved; ${attachmentUpload.failed} photo(s) failed to upload — attach from the lead profile`,
+              variant: 'destructive',
             });
           }
           return { ok: true };

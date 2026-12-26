@@ -6,141 +6,111 @@ const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
+const RESERVED_STAFF_NAMES = new Set(["system", "staff", "unknown", "__unassigned__", "automation"]);
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function isCanonicalStaffFullName(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const name = value.trim();
+  return Boolean(name && !name.includes("@") && !UUID_PATTERN.test(name) && !RESERVED_STAFF_NAMES.has(name.toLowerCase()));
+}
+function jsonError(message: string, status: number): Response {
+  return new Response(JSON.stringify({ error: message }), {
+    headers: { ...corsHeaders, "Content-Type": "application/json" }, status,
+  });
+}
 
 serve(async (req) => {
-  if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
-  }
-
+  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   try {
     const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
     const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-
     const supabase = createClient(supabaseUrl, supabaseServiceKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
 
-    // Verify admin
+    // Keep the existing admin / super_admin authorization boundary.
     const authHeader = req.headers.get("Authorization");
-    if (!authHeader) {
-      return new Response(JSON.stringify({ error: "No authorization header" }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-        status: 401,
-      });
-    }
-
+    if (!authHeader) return jsonError("No authorization header", 401);
     const token = authHeader.replace("Bearer ", "");
     const { data: { user: requestingUser }, error: authError } = await supabase.auth.getUser(token);
-    if (authError || !requestingUser) {
-      return new Response(JSON.stringify({ error: "Invalid authorization" }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-        status: 401,
-      });
-    }
-
-    const { data: roleRow } = await supabase.from("user_roles").select("role").eq("user_id", requestingUser.id).single();
-    if (roleRow?.role !== "super_admin" && roleRow?.role !== "admin") {
-      return new Response(JSON.stringify({ error: "Only admins can delete staff" }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-        status: 403,
-      });
+    if (authError || !requestingUser) return jsonError("Invalid authorization", 401);
+    const { data: roleRow, error: roleError } = await supabase
+      .from("user_roles").select("role").eq("user_id", requestingUser.id).single();
+    if (roleError || (roleRow?.role !== "super_admin" && roleRow?.role !== "admin")) {
+      return jsonError("Only admins can delete staff", 403);
     }
 
     const body = await req.json();
     const userIdResult = validateUUID(body.user_id, "user_id");
-    if (!userIdResult.success) {
-      return new Response(JSON.stringify({ error: userIdResult.error }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-        status: 400,
-      });
-    }
+    if (!userIdResult.success) return jsonError(userIdResult.error, 400);
     const targetUserId = userIdResult.data!;
-    const transferToEmail = body.transfer_to_email as string;
+    const reassignmentIdResult = validateUUID(body.reassign_to_user_id, "reassign_to_user_id");
+    if (!reassignmentIdResult.success) return jsonError(reassignmentIdResult.error, 400);
+    const reassignToUserId = reassignmentIdResult.data!;
+    if (targetUserId === requestingUser.id) return jsonError("Cannot delete your own account", 400);
+    if (reassignToUserId === targetUserId) return jsonError("Choose a different reassignment target", 400);
 
-    if (!transferToEmail) {
-      return new Response(JSON.stringify({ error: "transfer_to_email is required" }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-        status: 400,
-      });
+    const { data: deletedProfile, error: deletedProfileError } = await supabase
+      .from("profiles").select("full_name, email").eq("id", targetUserId).maybeSingle();
+    if (deletedProfileError) throw deletedProfileError;
+    if (!deletedProfile) return jsonError("Staff user not found", 404);
+    const { data: reassignProfile, error: reassignProfileError } = await supabase
+      .from("profiles").select("full_name, email, is_active").eq("id", reassignToUserId).maybeSingle();
+    if (reassignProfileError) throw reassignProfileError;
+    if (!reassignProfile) return jsonError("Reassignment target not found", 404);
+    const targetFullName = typeof reassignProfile.full_name === "string" ? reassignProfile.full_name.trim() : "";
+    if (!isCanonicalStaffFullName(targetFullName)) {
+      return jsonError("Reassignment target must have a valid canonical profiles.full_name", 400);
     }
+    if (reassignProfile.is_active === false) return jsonError("Reassignment target must be an active staff member", 400);
 
-    // Prevent self-deletion
-    if (targetUserId === requestingUser.id) {
-      return new Response(JSON.stringify({ error: "Cannot delete your own account" }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-        status: 400,
-      });
-    }
+    const deletedFullName = typeof deletedProfile.full_name === "string" ? deletedProfile.full_name.trim() : "";
+    const deletedEmail = typeof deletedProfile.email === "string" ? deletedProfile.email.trim() : "";
+    const deletedLookupValues = Array.from(new Set([deletedFullName, deletedEmail].filter((value) => value.length > 0)));
+    if (deletedLookupValues.length === 0) return jsonError("Deleted staff profile has no searchable identity", 400);
 
-    // Get target user's email for transfer
-    const { data: targetProfile } = await supabase.from("profiles").select("email").eq("id", targetUserId).single();
-    const targetEmail = targetProfile?.email;
-
-    if (!targetEmail) {
-      return new Response(JSON.stringify({ error: "Target user not found" }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" },
-        status: 404,
-      });
-    }
-
-    // Transfer all assigned entities
-    const tables = ["leads", "tasks", "customers", "professionals", "reminders"];
     const transferLog: string[] = [];
-
-    for (const table of tables) {
-      const { data: rows, error: countErr } = await supabase
-        .from(table)
-        .select("id", { count: "exact" })
-        .eq("assigned_to", targetEmail);
-
-      // Update assigned_to
-      const { error: updateErr, count } = await supabase
-        .from(table)
-        .update({ assigned_to: transferToEmail })
-        .eq("assigned_to", targetEmail);
-
-      if (updateErr) {
-        transferLog.push(`Failed to transfer ${table}: ${updateErr.message}`);
-      } else {
-        transferLog.push(`Transferred ${table} records to ${transferToEmail}`);
+    const assignmentTables = ["leads", "customers", "professionals", "tasks", "kit_subscriptions", "kit_touches", "reminders"];
+    for (const table of assignmentTables) {
+      const { error: updateError } = await supabase.from(table)
+        .update({ assigned_to: targetFullName }).in("assigned_to", deletedLookupValues);
+      if (updateError) {
+        transferLog.push(`Failed to transfer ${table}: ${updateError.message}`);
+        throw new Error(`Could not safely transfer assigned records in ${table}: ${updateError.message}`);
       }
+      transferLog.push(`Transferred matching assigned_to records in ${table} to ${targetFullName}`);
     }
 
-    // Also transfer created_by references
-    for (const table of tables) {
-      await supabase
-        .from(table)
-        .update({ created_by: transferToEmail } as any)
-        .eq("created_by", targetEmail);
+    // kit_touches has no created_by column; only the remaining tables support this update.
+    const creatorTables = ["leads", "customers", "professionals", "tasks", "kit_subscriptions", "reminders"];
+    for (const table of creatorTables) {
+      const { error: creatorError } = await supabase.from(table)
+        .update({ created_by: targetFullName } as any).in("created_by", deletedLookupValues);
+      if (creatorError) throw new Error(`Could not safely transfer creator attribution in ${table}: ${creatorError.message}`);
     }
 
-    // Delete user_roles entry
-    await supabase.from("user_roles").delete().eq("user_id", targetUserId);
-
-    // Deactivate profile (soft delete)
-    await supabase.from("profiles").update({ is_active: false }).eq("id", targetUserId);
-
-    // Log to staff_activity_log
-    await supabase.from("staff_activity_log" as any).insert({
+    const { error: roleDeleteError } = await supabase.from("user_roles").delete().eq("user_id", targetUserId);
+    if (roleDeleteError) throw roleDeleteError;
+    const { error: deactivateError } = await supabase.from("profiles").update({ is_active: false }).eq("id", targetUserId);
+    if (deactivateError) throw deactivateError;
+    const { error: activityError } = await supabase.from("staff_activity_log" as any).insert({
       user_id: requestingUser.id,
       user_email: requestingUser.email || "admin",
       action_type: "delete_staff",
-      action_description: `Deleted staff ${targetEmail}, transferred responsibilities to ${transferToEmail}`,
-      metadata: { target_user_id: targetUserId, target_email: targetEmail, transfer_to: transferToEmail, log: transferLog },
+      action_description: `Deleted staff ${deletedEmail || deletedFullName}, transferred responsibilities to ${targetFullName}`,
+      metadata: {
+        target_user_id: targetUserId, target_email: deletedEmail || null, target_full_name: deletedFullName || null,
+        reassign_to_user_id: reassignToUserId, reassign_to_name: targetFullName,
+        lookup_values: deletedLookupValues, log: transferLog,
+      },
     });
-
-    console.log(`Staff ${targetEmail} deleted by ${requestingUser.email}, transferred to ${transferToEmail}`);
-
-    return new Response(
-      JSON.stringify({ success: true, transfer_log: transferLog }),
-      { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200 }
-    );
+    if (activityError) throw activityError;
+    console.log(`Staff ${deletedEmail || deletedFullName} deleted by ${requestingUser.email}, transferred to ${targetFullName}`);
+    return new Response(JSON.stringify({ success: true, reassign_to_name: targetFullName, transfer_log: transferLog }), {
+      headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200,
+    });
   } catch (error: unknown) {
     console.error("Error:", error);
-    const message = error instanceof Error ? error.message : "Unknown error";
-    return new Response(JSON.stringify({ error: message }), {
-      headers: { ...corsHeaders, "Content-Type": "application/json" },
-      status: 500,
-    });
+    return jsonError(error instanceof Error ? error.message : "Unknown error", 500);
   }
 });

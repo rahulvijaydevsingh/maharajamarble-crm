@@ -16,7 +16,8 @@ import { format, parseISO } from 'date-fns';
 import { CalendarIcon, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
-import { buildStaffGroups } from '@/lib/staffSelect';
+import { buildCanonicalStaffGroups, resolveCanonicalStaffOptionName } from '@/lib/staffSelect';
+import { useToast } from '@/hooks/use-toast';
 import { KIT_TOUCH_METHODS, type KitTouch, type KitTouchMethod } from '@/constants/kitConstants';
 
 interface EditTouchDialogProps {
@@ -43,9 +44,10 @@ export function EditTouchDialog({
   const [scheduledDate, setScheduledDate] = useState<Date | undefined>();
   const [scheduledTime, setScheduledTime] = useState<string>('');
   const [assignedTo, setAssignedTo] = useState('');
+  const { toast } = useToast();
 
   const { staffMembers } = useActiveStaff();
-  const staffGroups = buildStaffGroups(staffMembers);
+  const staffGroups = buildCanonicalStaffGroups(staffMembers);
 
   // Initialize form when touch changes
   useEffect(() => {
@@ -53,20 +55,29 @@ export function EditTouchDialog({
       setMethod(touch.method);
       setScheduledDate(parseISO(touch.scheduled_date));
       setScheduledTime(touch.scheduled_time || '');
-      setAssignedTo(touch.assigned_to);
+      setAssignedTo(resolveCanonicalStaffOptionName(staffMembers, touch.assigned_to) ?? '');
     }
-  }, [touch]);
+  }, [touch, staffMembers]);
 
   const handleSubmit = async () => {
     if (!scheduledDate) return;
-    
+    const canonicalAssignee = resolveCanonicalStaffOptionName(staffMembers, assignedTo);
+    if (!canonicalAssignee) {
+      toast({
+        title: 'Unable to verify assignee',
+        description: 'Choose an active staff member with a valid profile full name.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
     await onSave({
       method,
       scheduledDate: format(scheduledDate, 'yyyy-MM-dd'),
       scheduledTime: scheduledTime || undefined,
-      assignedTo,
+      assignedTo: canonicalAssignee,
     });
-    
+
     onOpenChange(false);
   };
 
@@ -140,7 +151,7 @@ export function EditTouchDialog({
                   <SelectGroup key={group.label}>
                     <SelectLabel>{group.label}</SelectLabel>
                     {group.members.map((member) => (
-                      <SelectItem key={member.id} value={member.email || member.id}>
+                      <SelectItem key={member.id} value={member.canonicalFullName}>
                         {member._display}
                       </SelectItem>
                     ))}

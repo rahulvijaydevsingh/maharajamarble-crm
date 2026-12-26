@@ -33,7 +33,8 @@ import { PhoneLink } from '@/components/shared/PhoneLink';
 import { PlusCodeLink } from '@/components/shared/PlusCodeLink';
 import { cn } from '@/lib/utils';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
-import { buildStaffGroups } from '@/lib/staffSelect';
+import { buildCanonicalStaffGroups, resolveCanonicalStaffOptionName } from '@/lib/staffSelect';
+import { useToast } from '@/hooks/use-toast';
 import { getStaffDisplayName } from '@/lib/kitHelpers';
 
 interface KitTouchCardProps {
@@ -87,14 +88,15 @@ export function KitTouchCard({
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [reassignOpen, setReassignOpen] = useState(false);
   const [rescheduleDate, setRescheduleDate] = useState<Date>();
+  const { toast } = useToast();
   const { staffMembers } = useActiveStaff();
-  const staffGroups = buildStaffGroups(staffMembers);
+  const staffGroups = buildCanonicalStaffGroups(staffMembers);
   const displayName = getStaffDisplayName(touch.assigned_to, staffMembers);
   const Icon = KIT_TOUCH_METHOD_ICONS[touch.method];
   const methodColor = KIT_TOUCH_METHOD_COLORS[touch.method];
   const statusColor = KIT_TOUCH_STATUS_COLORS[touch.status];
   const statusLabel = KIT_TOUCH_STATUS_LABELS[touch.status];
-  
+
   const scheduledDate = parseISO(touch.scheduled_date);
   const isOverdue = isPast(scheduledDate) && !isToday(scheduledDate) && touch.status === 'pending';
   const isDueToday = isToday(scheduledDate) && touch.status === 'pending';
@@ -115,8 +117,17 @@ export function KitTouchCard({
   };
 
   const handleReassign = (newAssignee: string) => {
+    const canonicalAssignee = resolveCanonicalStaffOptionName(staffMembers, newAssignee);
+    if (!canonicalAssignee) {
+      toast({
+        title: 'Unable to verify assignee',
+        description: 'Choose an active staff member with a valid profile full name.',
+        variant: 'destructive',
+      });
+      return;
+    }
     if (onReassign) {
-      onReassign(newAssignee);
+      onReassign(canonicalAssignee);
       setReassignOpen(false);
     }
   };
@@ -124,7 +135,7 @@ export function KitTouchCard({
   // Render the method name as a clickable link
   const renderMethodWithLink = () => {
     const methodLabel = touch.method.charAt(0).toUpperCase() + touch.method.slice(1);
-    
+
     if (touch.method === 'call' && entityPhone) {
       return (
         <PhoneLink
@@ -136,10 +147,10 @@ export function KitTouchCard({
     }
     if (touch.method === 'whatsapp' && entityPhone) {
       return (
-        <a 
-          href={getWhatsAppLink(entityPhone)} 
-          target="_blank" 
-          rel="noopener noreferrer" 
+        <a
+          href={getWhatsAppLink(entityPhone)}
+          target="_blank"
+          rel="noopener noreferrer"
           className="font-medium hover:underline text-primary"
         >
           {methodLabel}
@@ -176,7 +187,7 @@ export function KitTouchCard({
   // Render contact links based on method
   const renderContactLinks = () => {
     if (!entityPhone && !entityLocation) return null;
-    
+
     return (
       <div className="flex items-center gap-2 mt-2">
         {touch.method === 'call' && entityPhone && (
@@ -216,7 +227,7 @@ export function KitTouchCard({
       </div>
     );
   };
-  
+
   return (
     <Card className={cn(isOverdue && 'border-destructive/50 bg-destructive/5')}>
       <CardContent className="p-4">
@@ -248,7 +259,7 @@ export function KitTouchCard({
                 {format(scheduledDate, 'MMM d, yyyy')}
                 {touch.scheduled_time && ` at ${touch.scheduled_time}`}
               </div>
-              
+
               {/* Assignee display with reassign option */}
               <div className="flex items-center gap-2 text-xs text-muted-foreground">
                 <User className="h-3 w-3" />
@@ -270,7 +281,7 @@ export function KitTouchCard({
                             <SelectGroup key={group.label}>
                               <SelectLabel>{group.label}</SelectLabel>
                               {group.members.map((member) => (
-                                <SelectItem key={member.id} value={member.email || member.id}>
+                                <SelectItem key={member.id} value={member.canonicalFullName}>
                                   {member._display}
                                 </SelectItem>
                               ))}
@@ -282,10 +293,10 @@ export function KitTouchCard({
                   </Popover>
                 )}
               </div>
-              
+
               {/* Contact links */}
               {renderContactLinks()}
-              
+
               {touch.outcome && (
                 <div className="text-sm">
                   <span className="text-muted-foreground">Outcome:</span>{' '}
@@ -299,7 +310,7 @@ export function KitTouchCard({
               )}
             </div>
           </div>
-          
+
           {touch.status === 'pending' && !isUpcoming && (
             <TooltipProvider delayDuration={300}>
               <div className="flex items-center gap-2 flex-shrink-0">
@@ -317,7 +328,7 @@ export function KitTouchCard({
                   </TooltipTrigger>
                   <TooltipContent>Log touch outcome</TooltipContent>
                 </Tooltip>
-                
+
                 {/* Edit Button */}
                 {onEdit && (
                   <Tooltip>
@@ -329,7 +340,7 @@ export function KitTouchCard({
                     <TooltipContent>Edit touch</TooltipContent>
                   </Tooltip>
                 )}
-                
+
                 {/* Direct Snooze Dropdown */}
                 {onSnooze && (
                   <DropdownMenu>
@@ -352,7 +363,7 @@ export function KitTouchCard({
                     </DropdownMenuContent>
                   </DropdownMenu>
                 )}
-                
+
                 {/* Direct Reschedule Popover */}
                 {onReschedule && (
                   <Tooltip>
@@ -384,7 +395,7 @@ export function KitTouchCard({
                     <TooltipContent>Reschedule</TooltipContent>
                   </Tooltip>
                 )}
-                
+
                 {onSkip && (
                   <Tooltip>
                     <TooltipTrigger asChild>

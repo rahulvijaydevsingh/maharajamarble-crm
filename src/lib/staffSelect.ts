@@ -1,4 +1,5 @@
 import type { ActiveStaffMember } from "@/hooks/useActiveStaff";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
 
 export const roleLabels: Record<string, string> = {
   super_admin: "Super Admin",
@@ -61,4 +62,34 @@ export function buildStaffGroups(staffMembers: ActiveStaffMember[]) {
     label,
     members,
   }));
+}
+
+
+/** Staff selector options whose values are canonical profiles.full_name values. */
+export function buildCanonicalStaffGroups(staffMembers: ActiveStaffMember[]) {
+  const seen = new Set<string>();
+  return buildStaffGroups(staffMembers)
+    .map((group) => ({
+      label: group.label,
+      members: group.members.flatMap((member) => {
+        const canonicalFullName = resolveSafeStaffName(member.name, null);
+        const key = canonicalFullName?.toLocaleLowerCase();
+        if (!canonicalFullName || !key || seen.has(key)) return [];
+        seen.add(key);
+        return [{ ...member, canonicalFullName }];
+      }),
+    }))
+    .filter((group) => group.members.length > 0);
+}
+
+/** Converts current or legacy selector values (name/email/UUID) to full_name. */
+export function resolveCanonicalStaffOptionName(staffMembers: ActiveStaffMember[], value?: string | null): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const normalized = value.trim().toLocaleLowerCase();
+  const matched = staffMembers.find((member) =>
+    [member.name, member.email, member.id].some(
+      (candidate) => typeof candidate === "string" && candidate.trim().toLocaleLowerCase() === normalized,
+    ),
+  );
+  return resolveSafeStaffName(matched?.name ?? value, null);
 }

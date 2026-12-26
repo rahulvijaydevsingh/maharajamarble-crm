@@ -33,7 +33,7 @@ import { isProfessionalDesignation, mapDesignationToProfessionalType, normalizeP
 import { normalizePhone10 } from "@/lib/phone";
 import { buildReferralLinkInsert, getPreservedProfessionalIds } from "@/lib/professionalLeadAssociations";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
-import { resolveToFullName } from "@/lib/staffIdentity";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
 import { useAuth } from "@/contexts/AuthContext";
 import { Lead } from "@/hooks/useLeads";
 import {
@@ -325,11 +325,9 @@ export function EditSmartLeadForm({ lead, onSave, onCancel, onSaved }: EditSmart
     }
 
       const assignedMember = staffMembers.find(m => m.id === assignedTo);
-      const assignedToName = assignedMember?.name || "";
-      if (!assignedToName) throw new Error("Choose an active staff member before saving.");
-      // W8 (NEW-15): INVARIANT-04 — created_by stores the signed-in staff's
-      // full_name (or the "Staff" sentinel); never the user's email address.
-      const staffFullName = resolveToFullName(profile?.full_name, staffMembers, "");
+      const assignedToName = resolveSafeStaffName(assignedMember?.name ?? null, null);
+      if (!assignedToName) throw new Error("Choose an active staff member with a valid profile full name before saving.");
+      const staffFullName = resolveSafeStaffName(profile?.full_name ?? null, null);
       if (!staffFullName) throw new Error("Your staff profile needs a valid full name before saving.");
 
       // Calculate priority

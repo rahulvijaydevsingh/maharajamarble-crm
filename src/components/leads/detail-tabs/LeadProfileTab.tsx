@@ -589,7 +589,21 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                   <MapPin className="h-4 w-4 text-orange-600" />
                 </div>
                 <div>
-                  <div className="text-xs text-muted-foreground">Address / Site Location</div>
+                  <div className="text-xs text-muted-foreground">
+                    Address / Site Location
+                    {lead.location_source && (
+                      <Badge variant="outline" className="ml-2 text-[10px] font-normal">
+                        {({
+                          live_gps_button: 'Live GPS',
+                          live_gps_photo_pick: 'Photo GPS',
+                          manual_plus_code: 'Manual Plus Code',
+                          manual_address: 'Manual Address',
+                          professional_address_prefill: 'Pro Prefill',
+                          unknown_legacy: 'Legacy Location',
+                        } as Record<string, string>)[lead.location_source] ?? 'Location Source'}
+                      </Badge>
+                    )}
+                  </div>
                   <div className="font-medium">{lead.site_location || lead.address}</div>
                 </div>
               </div>

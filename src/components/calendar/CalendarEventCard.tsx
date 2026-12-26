@@ -33,7 +33,8 @@ import { PhoneLink } from "@/components/shared/PhoneLink";
 import { PlusCodeLink } from "@/components/shared/PlusCodeLink";
 import { getWhatsAppLink } from "@/lib/kitHelpers";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
-import { buildStaffGroups } from "@/lib/staffSelect";
+import { buildCanonicalStaffGroups, resolveCanonicalStaffOptionName } from "@/lib/staffSelect";
+import { useToast } from "@/hooks/use-toast";
 
 interface CalendarEventCardProps {
   event: CalendarEvent;
@@ -84,9 +85,10 @@ export function CalendarEventCard({
 }: CalendarEventCardProps) {
   const config = getEventTypeConfig(event.type);
   const isKitTouch = event.source === "kit_touch";
+  const { toast } = useToast();
   const { staffMembers } = useActiveStaff();
-  const staffGroups = buildStaffGroups(staffMembers);
-  
+  const staffGroups = buildCanonicalStaffGroups(staffMembers);
+
   const [rescheduleOpen, setRescheduleOpen] = useState(false);
   const [rescheduleDate, setRescheduleDate] = useState<Date | undefined>();
   const [reassignOpen, setReassignOpen] = useState(false);
@@ -101,8 +103,17 @@ export function CalendarEventCard({
   };
 
   const handleReassign = () => {
-    if (selectedAssignee && onKitReassign) {
-      onKitReassign(event, selectedAssignee);
+    const canonicalAssignee = resolveCanonicalStaffOptionName(staffMembers, selectedAssignee);
+    if (!canonicalAssignee) {
+      toast({
+        title: 'Unable to verify assignee',
+        description: 'Choose an active staff member with a valid profile full name.',
+        variant: 'destructive',
+      });
+      return;
+    }
+    if (onKitReassign) {
+      onKitReassign(event, canonicalAssignee);
       setReassignOpen(false);
       setSelectedAssignee("");
     }
@@ -111,7 +122,7 @@ export function CalendarEventCard({
   // Contact links for KIT touches
   const renderContactLinks = () => {
     if (!isKitTouch) return null;
-    
+
     return (
       <div className="flex items-center gap-2 mt-2">
         {event.touchMethod === 'call' && event.entityPhone && (
@@ -252,14 +263,14 @@ export function CalendarEventCard({
                 <span className={cn("w-2 h-2 rounded-full", config.color)} />
                 <span className="font-medium truncate">{event.title}</span>
               </div>
-              
+
               <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <span className="flex items-center gap-1">
                   <Clock className="h-3 w-3" />
                   {format(event.start, "h:mm a")}
                   {event.end && ` - ${format(event.end, "h:mm a")}`}
                 </span>
-                
+
                 {event.assignedTo && (
                   <span className="flex items-center gap-1">
                     <User className="h-3 w-3" />
@@ -309,7 +320,7 @@ export function CalendarEventCard({
                 )}
                 {(onDelete || !isKitTouch) && <DropdownMenuSeparator />}
                 {onDelete && (
-                  <DropdownMenuItem 
+                  <DropdownMenuItem
                     onClick={(e) => { e.stopPropagation(); onDelete(); }}
                     className="text-destructive"
                   >
@@ -353,7 +364,7 @@ export function CalendarEventCard({
                     <SelectGroup key={group.label}>
                       <SelectLabel>{group.label}</SelectLabel>
                       {group.members.map((member) => (
-                        <SelectItem key={member.id} value={member.email || member.id}>
+                        <SelectItem key={member.id} value={member.canonicalFullName}>
                           {member._display}
                         </SelectItem>
                       ))}
@@ -403,7 +414,7 @@ export function CalendarEventCard({
                   {config.label}
                 </Badge>
               </div>
-              
+
               {event.description && (
                 <p className="text-sm text-muted-foreground mt-1">
                   {event.description}
@@ -423,7 +434,7 @@ export function CalendarEventCard({
                   </span>
                 )}
                 {event.priority && (
-                  <Badge 
+                  <Badge
                     variant={event.priority === "High" ? "destructive" : "secondary"}
                     className="text-xs"
                   >
@@ -476,7 +487,7 @@ export function CalendarEventCard({
                   )}
                   {(onDelete || !isKitTouch) && <DropdownMenuSeparator />}
                   {onDelete && (
-                    <DropdownMenuItem 
+                    <DropdownMenuItem
                       onClick={(e) => { e.stopPropagation(); onDelete(); }}
                       className="text-destructive"
                     >
@@ -522,7 +533,7 @@ export function CalendarEventCard({
                   <SelectGroup key={group.label}>
                     <SelectLabel>{group.label}</SelectLabel>
                     {group.members.map((member) => (
-                      <SelectItem key={member.id} value={member.email || member.id}>
+                      <SelectItem key={member.id} value={member.canonicalFullName}>
                         {member._display}
                       </SelectItem>
                     ))}
