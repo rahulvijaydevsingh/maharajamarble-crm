@@ -37,6 +37,7 @@ export interface Lead {
   site_location: string | null;
   site_photo_url: string | null;
   site_plus_code: string | null;
+  location_source?: string | null;
   created_from_customer_id?: string | null;
   construction_stage: string | null;
   estimated_quantity: number | null;
@@ -65,6 +66,7 @@ export interface LeadInsert {
   site_location?: string | null;
   site_photo_url?: string | null;
   site_plus_code?: string | null;
+  location_source?: string | null;
   created_from_customer_id?: string | null;
   construction_stage?: string | null;
   estimated_quantity?: number | null;

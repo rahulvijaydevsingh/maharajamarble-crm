@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -17,7 +17,8 @@ import { format, addDays } from 'date-fns';
 import { CalendarIcon, Plus, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
-import { buildStaffGroups } from '@/lib/staffSelect';
+import { buildCanonicalStaffGroups, resolveCanonicalStaffOptionName } from '@/lib/staffSelect';
+import { useToast } from '@/hooks/use-toast';
 import { KIT_TOUCH_METHODS, type KitTouchMethod } from '@/constants/kitConstants';
 
 interface AddTouchDialogProps {
@@ -54,18 +55,36 @@ export function AddTouchDialog({
   const [createTask, setCreateTask] = useState(false);
   const [taskTitle, setTaskTitle] = useState('');
   const [createReminder, setCreateReminder] = useState(false);
+  const { toast } = useToast();
 
   const { staffMembers } = useActiveStaff();
-  const staffGroups = buildStaffGroups(staffMembers);
+  const staffGroups = buildCanonicalStaffGroups(staffMembers);
+
+  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      setAssignedTo(resolveCanonicalStaffOptionName(staffMembers, defaultAssignee) ?? '');
+    }
+    wasOpenRef.current = open;
+  }, [open, defaultAssignee, staffMembers]);
 
   const handleSubmit = async () => {
     if (!scheduledDate) return;
+    const canonicalAssignee = resolveCanonicalStaffOptionName(staffMembers, assignedTo);
+    if (!canonicalAssignee) {
+      toast({
+        title: 'Unable to verify assignee',
+        description: 'Choose an active staff member with a valid profile full name.',
+        variant: 'destructive',
+      });
+      return;
+    }
 
     const ok = await onAdd({
       method,
       scheduledDate: format(scheduledDate, 'yyyy-MM-dd'),
       scheduledTime: scheduledTime || undefined,
-      assignedTo,
+      assignedTo: canonicalAssignee,
       createTask,
       taskTitle: createTask ? (taskTitle || `Follow up with ${entityName}`) : undefined,
       createReminder: createTask && createReminder,
@@ -76,7 +95,7 @@ export function AddTouchDialog({
     setMethod('call');
     setScheduledDate(addDays(new Date(), 1));
     setScheduledTime('');
-    setAssignedTo(defaultAssignee);
+    setAssignedTo(resolveCanonicalStaffOptionName(staffMembers, defaultAssignee) ?? '');
     setCreateTask(false);
     setTaskTitle('');
     setCreateReminder(false);
@@ -151,7 +170,7 @@ export function AddTouchDialog({
                   <SelectGroup key={group.label}>
                     <SelectLabel>{group.label}</SelectLabel>
                     {group.members.map((member) => (
-                      <SelectItem key={member.id} value={member.email || member.id}>
+                      <SelectItem key={member.id} value={member.canonicalFullName}>
                         {member._display}
                       </SelectItem>
                     ))}

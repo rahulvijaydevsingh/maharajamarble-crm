@@ -26,6 +26,7 @@ const RESERVED_STAFF_LABELS = new Set([
   "automation",
   "system",
   "staff",
+  "unknown",
   "__unassigned__",
 ]);
 

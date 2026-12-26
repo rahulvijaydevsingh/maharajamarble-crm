@@ -38,6 +38,7 @@ import {
   type ProfessionalLinkRetryMutationInput,
 } from '@/mobile/lib/outboxProfessionalRegistration';
 import { runWithRecoveryLock } from '@/mobile/outbox/recoveryLock';
+import { decodeOfflineLeadAttachment, uploadOfflineLeadAttachments } from '@/mobile/lib/offlineLeadAttachments';
 
 function mutation(index: number, overrides: Partial<OutboxMutation> = {}): OutboxMutation {
   return {
@@ -526,5 +527,48 @@ describe('per-ID duplicate recovery locks', () => {
       throw new Error('upload failed');
     })).rejects.toThrow('upload failed');
     expect(locks.has('mutation-fails')).toBe(false);
+  });
+});
+
+
+describe('offline lead photo replay', () => {
+  it('decodes a serialized base64 data URL back into the original file bytes', async () => {
+    const decoded = decodeOfflineLeadAttachment({
+      name: 'site-photo.jpg', type: 'image/jpeg', data_url: 'data:image/jpeg;base64,SGVsbG8=',
+    });
+    expect(decoded.name).toBe('site-photo.jpg');
+    expect(decoded.type).toBe('image/jpeg');
+    await expect(decoded.blob.text()).resolves.toBe('Hello');
+  });
+
+  it('isolates upload failures after a lead exists and reports counts without throwing', async () => {
+    const attempts: Array<{ entityId: string; fileName: string; uploadedBy: string }> = [];
+    const result = await uploadOfflineLeadAttachments({
+      leadId: 'lead-created-once', uploadedBy: 'Amanpreet Singh',
+      attachments: [
+        { name: 'first.jpg', type: 'image/jpeg', data_url: 'data:image/jpeg;base64,QQ==' },
+        { name: 'second.jpg', type: 'image/jpeg', data_url: 'data:image/jpeg;base64,Qg==' },
+      ],
+      createFile: (blob, name, type) => ({ name, type, size: blob.size } as File),
+      uploadFile: async ({ entityId, file, uploadedBy }) => {
+        attempts.push({ entityId, fileName: file.name, uploadedBy: uploadedBy ?? '' });
+        if (file.name === 'second.jpg') throw new Error('storage unavailable');
+      },
+    });
+    expect(attempts).toEqual([
+      { entityId: 'lead-created-once', fileName: 'first.jpg', uploadedBy: 'Amanpreet Singh' },
+      { entityId: 'lead-created-once', fileName: 'second.jpg', uploadedBy: 'Amanpreet Singh' },
+    ]);
+    expect(result).toEqual({ attempted: 2, uploaded: 1, failed: 1 });
+  });
+
+  it('counts malformed serialized photos as failed instead of failing lead replay', async () => {
+    const result = await uploadOfflineLeadAttachments({
+      leadId: 'lead-created-once', uploadedBy: 'Amanpreet Singh',
+      attachments: [{ name: 'missing-data.jpg', type: 'image/jpeg', data_url: 'not-a-data-url' }],
+      uploadFile: async () => { throw new Error('must not be called'); },
+      createFile: () => { throw new Error('must not be called'); },
+    });
+    expect(result).toEqual({ attempted: 1, uploaded: 0, failed: 1 });
   });
 });

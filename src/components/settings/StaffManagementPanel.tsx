@@ -74,6 +74,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
 import { useHRModule } from "@/contexts/HRModuleContext";
 import { StaffHRSettingsPanel } from "./StaffHRSettingsPanel";
+import { resolveSafeStaffName } from "@/lib/staffAttribution";
 
 type AppRole = "super_admin" | "admin" | "manager" | "sales_user" | "sales_viewer" | "field_agent";
 
@@ -95,9 +96,9 @@ function isPasswordValid(password: string): boolean {
 
 function PasswordRequirements({ password }: { password: string }) {
   if (!password) return <p className="text-xs text-muted-foreground">Min 8 chars, uppercase, lowercase, number, special character</p>;
-  
+
   const isCommon = COMMON_PASSWORDS.includes(password.toLowerCase());
-  
+
   return (
     <div className="space-y-1 mt-1">
       {PASSWORD_REQUIREMENTS.map((req, i) => {
@@ -182,6 +183,7 @@ export function StaffManagementPanel() {
   const [transferTarget, setTransferTarget] = useState("");
   const [responsibilities, setResponsibilities] = useState<Record<string, number>>({});
   const [loadingResponsibilities, setLoadingResponsibilities] = useState(false);
+  const [responsibilityError, setResponsibilityError] = useState<string | null>(null);
 
   // Add form state
   const [addForm, setAddForm] = useState({
@@ -308,22 +310,26 @@ export function StaffManagementPanel() {
     setTransferTarget("");
     setDeleteDialogOpen(true);
     setLoadingResponsibilities(true);
-
-    // Fetch responsibilities
+    setResponsibilityError(null);
     try {
-      const email = staff.email || "";
-      const tables = ["leads", "tasks", "customers", "professionals", "reminders"];
+      const canonicalName = resolveSafeStaffName(staff.full_name ?? null, null);
+      const lookupValues = Array.from(new Set(
+        [canonicalName, staff.email?.trim() || null].filter((value): value is string => Boolean(value)),
+      ));
+      if (lookupValues.length === 0) throw new Error("The selected staff member has no searchable identity.");
+      const tables = ["leads", "customers", "professionals", "tasks", "kit_subscriptions", "kit_touches", "reminders"];
       const counts: Record<string, number> = {};
       for (const table of tables) {
-        const { count } = await supabase
-          .from(table as any)
+        const { count, error } = await supabase.from(table as any)
           .select("id", { count: "exact", head: true })
-          .eq("assigned_to", email);
-        counts[table] = count || 0;
+          .in("assigned_to", lookupValues);
+        if (error) throw error;
+        counts[table] = count ?? 0;
       }
       setResponsibilities(counts);
-    } catch {
+    } catch (error) {
       setResponsibilities({});
+      setResponsibilityError(error instanceof Error ? error.message : "Could not verify staff responsibilities.");
     } finally {
       setLoadingResponsibilities(false);
     }
@@ -331,12 +337,23 @@ export function StaffManagementPanel() {
 
   const handleDeleteStaff = async () => {
     if (!selectedStaff || !transferTarget) return;
+    const transferStaff = staffMembers.find((staff) => staff.id === transferTarget && staff.is_active && staff.id !== selectedStaff.id);
+    const targetFullName = resolveSafeStaffName(transferStaff?.full_name ?? null, null);
+    if (!transferStaff || !targetFullName) {
+      toast({
+        title: "Unable to verify reassignment target",
+        description: "Choose an active staff member with a valid profile full name.",
+        variant: "destructive",
+      });
+      return;
+    }
     setIsDeleteSubmitting(true);
     try {
       const { data: result, error } = await supabase.functions.invoke("delete-staff-user", {
         body: {
           user_id: selectedStaff.id,
-          transfer_to_email: transferTarget,
+          reassign_to_user_id: transferStaff.id,
+          reassign_to_name: targetFullName,
         },
       });
       if (error) {
@@ -346,7 +363,7 @@ export function StaffManagementPanel() {
       }
       if (result?.error) throw new Error(result.error);
 
-      toast({ title: "Staff deleted", description: `Responsibilities transferred to ${transferTarget}` });
+      toast({ title: "Staff deleted", description: `Responsibilities transferred to ${targetFullName}` });
       setDeleteDialogOpen(false);
       setSelectedStaff(null);
       await fetchStaffMembers();
@@ -358,7 +375,10 @@ export function StaffManagementPanel() {
   };
 
   const totalResponsibilities = Object.values(responsibilities).reduce((s, v) => s + v, 0);
-  const activeStaffForTransfer = staffMembers.filter(s => s.is_active && s.id !== selectedStaff?.id);
+  const activeStaffForTransfer = staffMembers
+    .filter((staff) => staff.is_active && staff.id !== selectedStaff?.id)
+    .map((staff) => ({ ...staff, canonicalFullName: resolveSafeStaffName(staff.full_name ?? null, null) }))
+    .filter((staff) => Boolean(staff.canonicalFullName));
 
   const getRoleOption = (role: AppRole | null) => ROLES.find((r) => r.value === role);
 
@@ -394,10 +414,10 @@ export function StaffManagementPanel() {
               />
             </div>
           </div>
-          
+
           <div className="flex flex-wrap items-center gap-2">
             <Filter className="h-4 w-4 text-muted-foreground" />
-            
+
             <Select value={roleFilter} onValueChange={(v) => setRoleFilter(v as AppRole | "all")}>
               <SelectTrigger className="w-[160px] h-9">
                 <SelectValue placeholder="Role" />
@@ -716,6 +736,11 @@ export function StaffManagementPanel() {
                 )}
               </div>
 
+              {responsibilityError && (
+                <p className="text-sm text-destructive" role="alert">
+                  Unable to verify responsibilities: {responsibilityError}. Deletion is blocked until the counts can be verified.
+                </p>
+              )}
               {totalResponsibilities > 0 && (
                 <p className="text-sm text-amber-600">
                   ⚠️ {totalResponsibilities} assigned records must be transferred before deletion.
@@ -724,7 +749,7 @@ export function StaffManagementPanel() {
 
               <DialogFooter>
                 <Button variant="outline" onClick={() => setDeleteDialogOpen(false)}>Cancel</Button>
-                <Button variant="destructive" onClick={() => setDeleteStep(2)}>
+                <Button variant="destructive" onClick={() => setDeleteStep(2)} disabled={loadingResponsibilities || Boolean(responsibilityError)}>
                   Continue to Transfer
                 </Button>
               </DialogFooter>
@@ -739,8 +764,8 @@ export function StaffManagementPanel() {
                   <SelectTrigger><SelectValue placeholder="Select staff member" /></SelectTrigger>
                   <SelectContent>
                     {activeStaffForTransfer.map((s) => (
-                      <SelectItem key={s.id} value={s.email || s.full_name || s.id}>
-                        {s.full_name || s.email} — {ROLES.find(r => r.value === s.role)?.label || s.role}
+                      <SelectItem key={s.id} value={s.id}>
+                        {s.canonicalFullName} — {ROLES.find(r => r.value === s.role)?.label || s.role}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -751,7 +776,7 @@ export function StaffManagementPanel() {
                 <div className="p-3 rounded-md bg-destructive/10 border border-destructive/20 text-sm">
                   <p className="font-medium text-destructive">Confirm Deletion</p>
                   <p className="text-muted-foreground mt-1">
-                    All {totalResponsibilities} records assigned to <strong>{selectedStaff?.full_name}</strong> will be transferred to <strong>{transferTarget}</strong>, and the account will be deactivated permanently.
+                    All {totalResponsibilities} records assigned to <strong>{selectedStaff?.full_name}</strong> will be transferred to <strong>{activeStaffForTransfer.find((staff) => staff.id === transferTarget)?.canonicalFullName}</strong>, and the account will be deactivated permanently.
                   </p>
                 </div>
               )}

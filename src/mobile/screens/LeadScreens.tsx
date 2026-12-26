@@ -630,6 +630,7 @@ export const MobileLeadForm: React.FC<{
 
   const [siteLocation, setSiteLocation] = useState('');
   const [plusCode, setPlusCode] = useState('');
+  const [locationSource, setLocationSource] = useState<'live_gps_button' | 'live_gps_photo_pick' | 'manual_plus_code' | 'manual_address' | 'professional_address_prefill' | 'unknown_legacy' | null>(null);
   const [siteLat, setSiteLat] = useState<number | null>(null);
   const [siteLng, setSiteLng] = useState<number | null>(null);
   const [isLocating, setIsLocating] = useState(false);
@@ -639,6 +640,7 @@ export const MobileLeadForm: React.FC<{
   const [gpsAccuracyM, setGpsAccuracyM] = useState(0);
   const [pendingLocationReview, setPendingLocationReview] = useState<{
     plusCode: string; lat: number; lng: number; accuracyM: number;
+    source: 'live_gps_button' | 'live_gps_photo_pick';
   } | null>(null);
   const [savingLocationReview, setSavingLocationReview] = useState(false);
   const [locationReviewError, setLocationReviewError] = useState<string | null>(null);
@@ -868,6 +870,7 @@ export const MobileLeadForm: React.FC<{
     setProfessionalDropdownOpen(false);
     setSiteLocation('');
     setPlusCodeValue('');
+    setLocationSource(null);
     setPendingLocationReview(null);
     setGpsState('idle');
     setGpsError(null);
@@ -974,6 +977,7 @@ export const MobileLeadForm: React.FC<{
     setProfessionalSearchQuery('');
     setSiteLocation(editingLead.site_location || editingLead.address || '');
     setPlusCodeValue(editingLead.site_plus_code ?? '');
+    setLocationSource((editingLead.location_source as 'live_gps_button' | 'live_gps_photo_pick' | 'manual_plus_code' | 'manual_address' | 'professional_address_prefill' | 'unknown_legacy' | null) ?? null);
     setSiteLat(null);
     setSiteLng(null);
     setMaterialInterests(
@@ -1261,6 +1265,9 @@ export const MobileLeadForm: React.FC<{
     setFirmName(professional.firm_name ?? '');
     if (!siteLocation.trim() && professional.address) {
       setSiteLocation(professional.address);
+      if (locationSource !== 'live_gps_button' && locationSource !== 'live_gps_photo_pick') {
+        setLocationSource('professional_address_prefill');
+      }
     }
     setProfessionalSearchQuery(professional.full_name);
     setProfessionalDropdownOpen(false);
@@ -1306,7 +1313,16 @@ export const MobileLeadForm: React.FC<{
     );
   };
 
-  const captureGpsForCurrentLead = (requestId: number): Promise<MobileGpsCaptureResult> => {
+  const applyLiveGpsLocationSource = (source: 'live_gps_button' | 'live_gps_photo_pick') => {
+    setLocationSource((current) =>
+      source === 'live_gps_button' ? 'live_gps_button' : (current === 'live_gps_button' ? current : 'live_gps_photo_pick'),
+    );
+  };
+
+  const captureGpsForCurrentLead = (
+    requestId: number,
+    source: 'live_gps_button' | 'live_gps_photo_pick',
+  ): Promise<MobileGpsCaptureResult> => {
     setGpsState('locating');
     setGpsError(null);
     setLocationReviewError(null);
@@ -1339,9 +1355,11 @@ export const MobileLeadForm: React.FC<{
           lat: result.lat,
           lng: result.lng,
           accuracyM: result.accuracyM,
+          source,
         });
         // A matching GPS fix verifies the saved value without requiring an overwrite.
         if (isSamePlusCode(plusCodeValueRef.current, result.plusCode)) {
+          applyLiveGpsLocationSource(source);
           applyFieldVisitSourceForLocation();
         }
         return;
@@ -1350,6 +1368,7 @@ export const MobileLeadForm: React.FC<{
       setPlusCodeValue(result.plusCode);
       setSiteLat(result.lat);
       setSiteLng(result.lng);
+      applyLiveGpsLocationSource(source);
       applyFieldVisitSourceForLocation();
     }).catch(() => {
       if (gpsRequestIdRef.current !== requestId || !mountedRef.current) return;
@@ -1367,7 +1386,7 @@ export const MobileLeadForm: React.FC<{
     const requestId = ++gpsRequestIdRef.current;
     inFlightGpsRef.current = null;
     gpsPendingRef.current = false;
-    void captureGpsForCurrentLead(requestId);
+    void captureGpsForCurrentLead(requestId, 'live_gps_button');
   };
 
   const handleConfirmLocationReview = async () => {
@@ -1389,6 +1408,7 @@ export const MobileLeadForm: React.FC<{
         setPlusCodeValue(pending.plusCode);
         applyFieldVisitSourceForLocation();
       }
+      applyLiveGpsLocationSource(pending.source);
       setSiteLat(pending.lat);
       setSiteLng(pending.lng);
       setPendingLocationReview(null);
@@ -1420,7 +1440,7 @@ export const MobileLeadForm: React.FC<{
     inFlightGpsRef.current = null;
     gpsPendingRef.current = false;
     if (isSitePhotoImageFile(rawFile)) {
-      void captureGpsForCurrentLead(requestId);
+      void captureGpsForCurrentLead(requestId, 'live_gps_photo_pick');
     } else {
       setGpsState('idle');
       setGpsError(null);
@@ -1479,7 +1499,13 @@ export const MobileLeadForm: React.FC<{
     inFlightGpsRef.current = null;
     const target = stagedAttachments.find((a) => a.id === id);
     revokeObjectUrl(target?.url);
-    setStagedAttachments((prev) => prev.filter((a) => a.id !== id));
+    const remainingAttachments = stagedAttachments.filter((a) => a.id !== id);
+    setStagedAttachments(remainingAttachments);
+    const remainingPhotos = remainingAttachments.filter((attachment) => attachment.type === 'image');
+    if (remainingPhotos.length === 0 && locationSource === 'live_gps_photo_pick') {
+      setPlusCodeValue('');
+      setLocationSource(null);
+    }
   };
 
   const addAdditionalContact = () => {
@@ -2074,7 +2100,17 @@ export const MobileLeadForm: React.FC<{
       }
     }
 
-      const payload = toLeadInsert(formInput, attributionName, actorName);
+      const rawLocationSource = locationSource
+        ?? (!plusCode.trim() && siteLocation.trim() ? 'manual_address' : null);
+      const resolvedLocationSource =
+        !plusCode.trim() && (rawLocationSource === 'live_gps_button' || rawLocationSource === 'live_gps_photo_pick')
+          ? (siteLocation.trim() ? 'manual_address' : null)
+          : rawLocationSource;
+      if (resolvedLocationSource !== locationSource) setLocationSource(resolvedLocationSource);
+      const payload = {
+        ...toLeadInsert(formInput, attributionName, actorName),
+        location_source: resolvedLocationSource,
+      };
 
       // On Edit only the **changed** fields are written: `created_by` is never
       // touched and an untouched `referred_by` JSONB is left alone.
@@ -2106,6 +2142,10 @@ export const MobileLeadForm: React.FC<{
               actorName,
             )
           : null;
+      const updatePayloadWithLocation =
+        updatePayload && editingLead && resolvedLocationSource !== (editingLead.location_source ?? null)
+          ? { ...updatePayload, location_source: resolvedLocationSource }
+          : updatePayload;
 
       // Offline first: the write is parked on the device and replayed by the
       // outbox as soon as the connection is back. The user is told what
@@ -2126,7 +2166,7 @@ export const MobileLeadForm: React.FC<{
           payload:
             mode === 'create'
               ? { lead: { ...payload, status: 'new' }, offline_attachments: offlineAttachments }
-              : { leadId: editingLead?.id, updates: updatePayload ?? payload },
+              : { leadId: editingLead?.id, updates: updatePayloadWithLocation ?? payload },
         });
         // A refused mutation was never stored — the outbox already showed the
         // destructive "queue full" toast. The form stays open with its draft.
@@ -2152,10 +2192,10 @@ export const MobileLeadForm: React.FC<{
             ...payload,
             status: 'new',
           } as unknown as LeadInsert);
-        } else if (editingLead && updatePayload) {
+        } else if (editingLead && updatePayloadWithLocation) {
           savedLead = await updateLead(
             editingLead.id,
-            updatePayload as unknown as Partial<LeadInsert>,
+            updatePayloadWithLocation as unknown as Partial<LeadInsert>,
           );
         }
       } catch (saveError) {
@@ -2244,6 +2284,10 @@ export const MobileLeadForm: React.FC<{
             source: leadSource,
             priority,
             force_save: forceSave,
+            ...(mode === 'create' ? {
+              location_source: resolvedLocationSource,
+              staged_photo_count: stagedAttachments.filter((attachment) => attachment.type === 'image').length,
+            } : {}),
           },
         });
       } catch (logError) {
@@ -2793,6 +2837,9 @@ export const MobileLeadForm: React.FC<{
               value={siteLocation}
               onChange={(e) => {
                 setSiteLocation(e.target.value);
+                if (locationSource === 'professional_address_prefill') {
+                  setLocationSource(e.target.value.trim() ? 'manual_address' : null);
+                }
                 setErrors((prev) => ({ ...prev, siteLocation: '' }));
               }}
               placeholder="Plot / Villa / Sector, City"
@@ -2827,7 +2874,10 @@ export const MobileLeadForm: React.FC<{
                 id="lead-pluscode"
                 type="text"
                 value={plusCode}
-                onChange={(e) => setPlusCodeValue(e.target.value)}
+                onChange={(e) => {
+                  setPlusCodeValue(e.target.value);
+                  setLocationSource(e.target.value.trim() ? 'manual_plus_code' : null);
+                }}
                 placeholder="e.g., 7JRQWR7M+4C"
                 className="w-full min-h-[48px] px-3.5 rounded-[12px] border border-[#E2E8F0] bg-white text-base font-utility text-[#191C1D]"
               />

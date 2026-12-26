@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
+import { resolveSafeStaffName } from '@/lib/staffAttribution';
 import {
   useBackupJobsChannel,
   type BackupJobRow,
@@ -56,12 +57,16 @@ export function useBackupJobs() {
 
   const createBackupJob = useCallback(
     async (params: { includeModules: BackupModuleKey[]; includeFiles: boolean }) => {
+      const requestedBy = resolveSafeStaffName(profile?.full_name ?? null, null);
+      if (!requestedBy) {
+        throw new Error('A valid profile full name is required to create a backup.');
+      }
       const backupJobs = supabase.from('backup_jobs') as any;
       const { data, error } = await backupJobs
         .insert({
           include_modules: params.includeModules,
           include_files: params.includeFiles,
-          requested_by: profile?.full_name ?? 'Unknown',
+          requested_by: requestedBy,
           status: 'pending',
           progress: {},
           tables_completed: [],
