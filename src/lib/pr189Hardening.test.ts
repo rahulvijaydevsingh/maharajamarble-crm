@@ -58,5 +58,8 @@ describe("PR #189 field-operations and attribution hardening contracts", () => {
     expect(migration).toContain("ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS location_source text;");
     expect(migration).toContain("leads_location_source_check");
     expect(migration).not.toContain("CREATE TRIGGER");
+    expect(migration).toContain("\\nEND;\\n$;");
+    const staffSelect = source("src/lib/staffSelect.ts");
+    expect(staffSelect).toContain("if (!matched) return null;");
   });
 });

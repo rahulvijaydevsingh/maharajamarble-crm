@@ -91,5 +91,6 @@ export function resolveCanonicalStaffOptionName(staffMembers: ActiveStaffMember[
       (candidate) => typeof candidate === "string" && candidate.trim().toLocaleLowerCase() === normalized,
     ),
   );
-  return resolveSafeStaffName(matched?.name ?? value, null);
+  if (!matched) return null;
+  return resolveSafeStaffName(matched.name, null);
 }
