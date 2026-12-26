@@ -11,6 +11,7 @@ import React, {
 import { useAuth } from '@/contexts/AuthContext';
 import { useLeads } from '@/hooks/useLeads';
 import { useTasks } from '@/hooks/useTasks';
+import type { TaskLifecycleInput } from '@/lib/taskLifecycleService';
 import { useReminders } from '@/hooks/useReminders';
 import { useLogActivity } from '@/hooks/useActivityLog';
 import { logToStaffActivity } from '@/lib/staffActivityLogger';
@@ -21,6 +22,7 @@ import { requireSafeStaffName, resolveSafeStaffName } from '@/mobile/lib/staffAt
 import { mapDesignationToProfessionalType } from '@/lib/professionalResolver';
 import { buildReferralLinkInsert } from '@/lib/professionalLeadAssociations';
 import {
+  enqueueProfessionalLinkRetry,
   createLeadAndRegisterProfessionalLink,
   getOutboxProfessionalContacts,
   registerProfessionalLinksForLead,
@@ -180,7 +182,7 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
   const userId = user?.id ?? null;
 
   const { leads, addLead, updateLead } = useLeads();
-  const { updateTask, addTask } = useTasks();
+  const { updateTask, addTask, runTaskLifecycleAction } = useTasks();
   const { addReminder, snoozeReminder, dismissReminder } = useReminders();
   const { logActivity } = useLogActivity();
   const { toast } = useToast();
@@ -489,12 +491,26 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
                 throw new Error(errors.join('; '));
               }
             },
-            onLinkFailure: (error: unknown) => {
+            onLinkFailure: (
+              error: unknown,
+              createdLead: { id: string },
+              failedPayload: Record<string, unknown>,
+            ) => {
               const message = error instanceof Error ? error.message : String(error);
+              const queued = enqueueProfessionalLinkRetry(
+                enqueue,
+                createdLead,
+                failedPayload,
+                creatorValue,
+              );
               toast({
-                title: 'Lead saved; professional link needs attention',
-                description: `The queued lead was created once, but its professional association failed: ${message}. Retry the link from the lead profile; the lead will not be created again.`,
-                variant: 'destructive',
+                title: queued.status === 'full'
+                  ? 'Lead saved; professional link retry was not queued'
+                  : 'Lead saved; professional link retry queued',
+                description: queued.status === 'full'
+                  ? `The professional association failed: ${message}. Reconnect and free space in the offline queue before retrying.`
+                  : `The professional association failed: ${message}. It will retry automatically when the connection is available.`,
+                variant: queued.status === 'full' ? 'destructive' : 'default',
               });
             },
           };
@@ -534,10 +550,159 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
           return { ok: true };
         }
         case 'task_action': {
-          await updateTask(
-            payload.taskId as string,
-            (payload.updates ?? {}) as unknown as Parameters<typeof updateTask>[1],
-          );
+          const lifecycle = toRecord(payload.lifecycleInput);
+          if (typeof payload.action === 'string' && lifecycle.action) {
+            await runTaskLifecycleAction({
+              ...(lifecycle as unknown as TaskLifecycleInput),
+              action: lifecycle.action as TaskLifecycleInput['action'],
+              taskId: String(payload.taskId ?? lifecycle.taskId ?? ''),
+              clientMutationId: mutation.client_mutation_id,
+              source: 'outbox',
+            });
+          } else {
+            await updateTask(
+              payload.taskId as string,
+              (payload.updates ?? {}) as unknown as Parameters<typeof updateTask>[1],
+            );
+          }
+          return { ok: true };
+        }
+        case 'link_lead_professionals': {
+          const leadId = readString(payload.leadId);
+          if (!leadId) throw new Error('The professional-link retry is missing its lead id.');
+          if (!creatorValue) throw new Error(OUTBOX_STAFF_PROFILE_CONFLICT_MESSAGE);
+
+          const contactRecords = Array.isArray(payload.contacts) ? payload.contacts : [];
+          const normalizedContacts = contactRecords.map((entry) => {
+            const contact = toRecord(entry);
+            return {
+              professional_id: readString(contact.professionalId) ?? readString(contact.id),
+              name: readString(contact.name) ?? '',
+              phone: readString(contact.phone) ?? '',
+              alternate_phone: readString(contact.alternatePhone),
+              email: readString(contact.email),
+              firm_name: readString(contact.firmName),
+              designation: readString(contact.designation) ?? readString(contact.role) ?? '',
+              is_professional: true,
+              is_primary_contact: contact.isPrimaryContact === true,
+            };
+          });
+          const primaryContact = normalizedContacts.find((contact) => contact.is_primary_contact);
+          const registrationPayload = {
+            ...(primaryContact ?? {}),
+            additional_contacts: normalizedContacts.filter((contact) => !contact.is_primary_contact),
+          };
+          const candidates = getOutboxProfessionalContacts(registrationPayload);
+          const replayCreator = resolveSafeStaffName(readString(payload.createdBy), null) ?? creatorValue;
+          const assignedTo = resolveSafeStaffName(readString(payload.assignedTo), null) ?? replayCreator;
+          const errors: string[] = [];
+          const linkedRows = new Map<string, {
+            lead_id: string;
+            professional_id: string;
+            is_primary_contact: boolean;
+            contact_designation: string;
+          }>();
+          const phoneToProfessionalId = new Map<string, string>();
+
+          const findActiveProfessional = async (phone10: string): Promise<string | null> => {
+            if (phoneToProfessionalId.has(phone10)) {
+              return phoneToProfessionalId.get(phone10) ?? null;
+            }
+            const lookup = await supabase
+              .from('professionals')
+              .select('id')
+              .eq('status', 'active')
+              .or(`phone.eq.${phone10},alternate_phone.eq.${phone10}`)
+              .limit(2);
+            if (lookup.error) throw lookup.error;
+            if ((lookup.data || []).length > 1) {
+              throw new Error('More than one active professional matches this phone. The link needs manual review.');
+            }
+            const professionalId = lookup.data?.[0]?.id ?? null;
+            if (professionalId) phoneToProfessionalId.set(phone10, professionalId);
+            return professionalId;
+          };
+
+          for (const candidate of candidates) {
+            try {
+              const phone10 = normalizePhone10(candidate.phone);
+              let professionalId = candidate.professionalId;
+              if (!professionalId && phone10) {
+                professionalId = await findActiveProfessional(phone10);
+              }
+
+              if (!professionalId && phone10) {
+                const alternatePhone = normalizePhone10(candidate.alternatePhone);
+                const insert = await supabase
+                  .from('professionals')
+                  .insert({
+                    name: candidate.name || 'Professional',
+                    phone: phone10,
+                    alternate_phone: alternatePhone || null,
+                    email: candidate.email,
+                    firm_name: candidate.firmName,
+                    address: readString(payload.address) ?? readString(payload.siteLocation),
+                    professional_type: mapDesignationToProfessionalType(candidate.designation),
+                    status: 'active',
+                    priority: 3,
+                    assigned_to: assignedTo,
+                    created_by: replayCreator,
+                    site_plus_code: readString(payload.sitePlusCode),
+                    added_via_lead_id: leadId,
+                  })
+                  .select('id')
+                  .single();
+
+                if (insert.error?.code === '23505') {
+                  professionalId = await findActiveProfessional(phone10);
+                  if (!professionalId) {
+                    throw new Error('A duplicate professional phone was detected, but a unique active professional could not be resolved.');
+                  }
+                } else if (insert.error) {
+                  throw insert.error;
+                } else {
+                  professionalId = insert.data?.id ?? null;
+                  if (professionalId) phoneToProfessionalId.set(phone10, professionalId);
+                }
+              }
+
+              if (!professionalId) {
+                throw new Error('The professional record was not returned after registration.');
+              }
+
+              const previous = linkedRows.get(professionalId);
+              if (!previous || (candidate.isPrimaryContact && !previous.is_primary_contact)) {
+                linkedRows.set(professionalId, {
+                  lead_id: leadId,
+                  professional_id: professionalId,
+                  is_primary_contact: candidate.isPrimaryContact,
+                  contact_designation: candidate.designation,
+                });
+              }
+            } catch (error) {
+              errors.push(error instanceof Error ? error.message : String(error));
+            }
+          }
+
+          if (linkedRows.size > 0) {
+            const { error: linkError } = await supabase
+              .from('lead_professionals')
+              .upsert(Array.from(linkedRows.values()), { onConflict: 'lead_id,professional_id' });
+            if (linkError) errors.push(`Group 1 link upsert failed: ${linkError.message}`);
+          }
+
+          const referralLink = buildReferralLinkInsert(leadId, payload.referral);
+          if (referralLink) {
+            const { error: referralError } = await supabase
+              .from('lead_professionals')
+              .upsert([referralLink], {
+                onConflict: 'lead_id,professional_id',
+                ignoreDuplicates: true,
+              });
+            if (referralError) errors.push(`Group 3 referral link failed: ${referralError.message}`);
+          }
+
+          if (errors.length > 0) throw new Error(errors.join('; '));
           return { ok: true };
         }
         case 'log_call': {
@@ -655,7 +820,9 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
       addTask,
       creatorValue,
       dismissReminder,
+      enqueue,
       logActivity,
+      runTaskLifecycleAction,
       snoozeReminder,
       updateLead,
       updateTask,

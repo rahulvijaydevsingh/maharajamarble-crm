@@ -13,15 +13,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { 
-  Edit, 
-  Loader2, 
-  Phone, 
-  Mail, 
-  MapPin, 
-  Building2, 
-  User, 
-  Calendar, 
+import {
+  Edit,
+  Loader2,
+  Phone,
+  Mail,
+  MapPin,
+  Building2,
+  User,
+  Calendar,
   DollarSign,
   Star,
   Clock,
@@ -38,6 +38,8 @@ import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
 import { realtimeRegistry } from '@/lib/realtimeRegistry';
 import { QUOTATION_UNITS } from '@/types/quotation';
 import { getCustomerSourceLabel } from '@/lib/customerSource';
+import { formatEntityFollowUpBadge } from '@/lib/taskLifecycleService';
+import { formatLeadFollowUpDateIst, isLeadFollowUpOverdueIst } from '@/lib/leadFollowUpDisplay';
 
 interface CustomerProfileTabProps {
   customer: Customer;
@@ -143,10 +145,10 @@ export function CustomerProfileTab({ customer, onEdit, onViewActivityLog }: Cust
     customer.lead_id,
     customer.original_lead_id,
   ]);
-  
+
   const statusConfig = CUSTOMER_STATUSES[customer.status] || { label: customer.status, className: 'bg-gray-100 text-gray-700' };
   const priorityConfig = PRIORITY_LEVELS[customer.priority] || { label: 'Normal', color: 'text-gray-600' };
-  
+
   const handleStatusChange = async (newStatus: string) => {
     setUpdatingStatus(true);
     try {
@@ -224,8 +226,8 @@ export function CustomerProfileTab({ customer, onEdit, onViewActivityLog }: Cust
         <Card className="border-0 shadow-sm bg-muted/30">
           <CardContent className="p-4">
             <div className="text-xs text-muted-foreground uppercase tracking-wider mb-2">Status</div>
-            <Select 
-              value={customer.status} 
+            <Select
+              value={customer.status}
               onValueChange={handleStatusChange}
               disabled={updatingStatus}
             >
@@ -421,15 +423,20 @@ export function CustomerProfileTab({ customer, onEdit, onViewActivityLog }: Cust
 
             {/* Follow-up Dates */}
             <Separator />
-            
+
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <div className="text-xs text-muted-foreground flex items-center gap-1 mb-1">
                   <Clock className="h-3 w-3" />
                   Last Follow-up
                 </div>
-                <div className="font-medium text-sm">
-                  {customer.last_follow_up ? formatDate(customer.last_follow_up) : '-'}
+                <div className="font-medium text-sm flex flex-wrap items-center gap-2">
+                  {customer.last_follow_up ? formatLeadFollowUpDateIst(customer.last_follow_up) : '-'}
+                  {formatEntityFollowUpBadge(customer.last_follow_up_type) ? (
+                    <Badge variant="outline" className="text-xs font-normal text-muted-foreground">
+                      {formatEntityFollowUpBadge(customer.last_follow_up_type)}
+                    </Badge>
+                  ) : null}
                 </div>
               </div>
               <div>
@@ -439,13 +446,10 @@ export function CustomerProfileTab({ customer, onEdit, onViewActivityLog }: Cust
                 </div>
                 {(() => {
                   if (!customer.next_follow_up) return <div className="font-medium text-sm">-</div>;
-                  const due = new Date(customer.next_follow_up);
-                  const today = new Date();
-                  today.setHours(0, 0, 0, 0);
-                  const isOverdue = due < today;
+                  const isOverdue = isLeadFollowUpOverdueIst(customer.next_follow_up);
                   return (
                     <div className={`font-medium text-sm ${isOverdue ? 'text-red-600 font-semibold' : ''}`}>
-                      {formatDate(customer.next_follow_up)}
+                      {formatLeadFollowUpDateIst(customer.next_follow_up)}
                       {isOverdue && <span className="ml-1 text-xs">(Overdue)</span>}
                     </div>
                   );
@@ -667,9 +671,9 @@ export function CustomerProfileTab({ customer, onEdit, onViewActivityLog }: Cust
           })()}
 
           {onViewActivityLog && (
-            <Button 
-              variant="link" 
-              className="px-0 text-sm mt-4" 
+            <Button
+              variant="link"
+              className="px-0 text-sm mt-4"
               onClick={onViewActivityLog}
             >
               View Full Activity Log →

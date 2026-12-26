@@ -175,22 +175,21 @@ describe("PR #168 shell-audit rectifications", () => {
     );
   });
 
-  it("keeps the legacy snooze RPC arguments populated for pre-cutover Production", () => {
+  it("delegates snoozeTask to the lifecycle service and maps the user id", () => {
     const source = readFileSync(new URL("../hooks/useTasks.ts", import.meta.url), "utf8");
-    expect(source).toContain("p_user_id: user?.id ?? null");
-    expect(source).toContain("p_user_name: actorFullName");
-    expect(source).toContain("p_lead_id: task.lead_id ?? null");
-    expect(source).toContain("p_related_entity_type: task.related_entity_type ?? null");
-    expect(source).toContain("p_related_entity_id: task.related_entity_id ?? null");
-    expect(source).toContain("p_task_title: task.title");
+    const serviceSource = readFileSync(new URL("../lib/taskLifecycleService.ts", import.meta.url), "utf8");
+    expect(source).toContain("snoozeTaskViaLifecycle as executeSnoozeTaskViaLifecycle");
+    expect(source).toContain("await executeSnoozeTaskViaLifecycle({");
+    expect(source).toContain("userId: user?.id ?? null");
+    expect(serviceSource).toContain("p_user_id: nullableText(input.userId)");
   });
 
-  it("guards terminal task completion and reports non-duplicate recurring creation errors", () => {
+  it("guards terminal task completion and routes completion through the lifecycle RPC", () => {
     const source = readFileSync(new URL("../components/tasks/TaskCompletionDialog.tsx", import.meta.url), "utf8");
     expect(source).toContain("if (!task || isTerminalTaskStatus(task.status)) return;");
-    expect(source).toContain('title: "Recurring task follow-up not created"');
-    expect(source).toContain('variant: "destructive"');
-    expect(source).toContain('error?.code !== "23505"');
+    expect(source).toContain("runTaskLifecycleAction");
+    expect(source).not.toContain("Recurring task follow-up not created");
+    expect(source).not.toContain("createNextRecurringInstance(task.id)");
   });
 
   it("excludes task entity aliases from the Lead/Customer/Professional lookup", () => {

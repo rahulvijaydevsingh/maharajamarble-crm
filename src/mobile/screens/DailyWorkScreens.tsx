@@ -6,10 +6,8 @@
  *
  * Live data only:
  *  - tasks come from `useTasks()` and are mapped with `toMobileTask`,
- *  - the visible task universe is filtered with `isTaskActiveAndNotOrphan`
- *    (the byte-for-byte copy of `src/pages/Tasks.tsx:116-118`), so Customer and
- *    Professional tasks stay visible while deleted-lead orphans, soft-deleted
- *    tasks and cancelled tasks never show up,
+ *  - active queues use the shared Desktop countable-task predicate; completed
+ *    and suspended records are retained separately for history/profile views,
  *  - task types and configured completion outcomes come from the live Control Panel;
  *    completion outcomes fall back to the shared six-option constant while the
  *    configured field has no active values, and `KIT*` task types are excluded,
@@ -116,6 +114,7 @@ import {
   filterTasksByScope,
   getTaskUrgency,
   isTaskActiveAndNotOrphan,
+  isTaskVisibleInHistory,
   isLostLeadRevisitTask,
   isTaskCancelledForBin,
   sortTasksByUrgency,
@@ -123,6 +122,7 @@ import {
   type TaskScope,
 } from '@/mobile/lib/tasks';
 import {
+  buildMobileTaskLifecycleInput,
   buildFollowUpTaskPayload,
   cancelTaskWithCleanup,
   completeTaskWithRecurrence,
@@ -134,6 +134,7 @@ import {
   type TaskActionDeps,
 } from '@/mobile/lib/taskActions';
 import { logTaskActivity } from '@/mobile/lib/taskActivity';
+import { createTaskMutationId } from '@/lib/taskLifecycleService';
 
 import type { Customer as LiveCustomer } from '@/hooks/useCustomers';
 import type { Lead as LiveLead } from '@/hooks/useLeads';
@@ -1337,9 +1338,11 @@ export const WorkPage: React.FC<{
     [mobileTasks, scope, user?.id, user?.email, profile?.id, profile?.full_name, profile?.email],
   );
 
-  /** The orphan-safe universe: deleted-lead orphans and cancelled tasks are out. */
+  /** Active tasks plus separately retained completed/suspended history. */
   const visibleTasks = useMemo(
-    () => scopedTasks.filter((task) => isTaskActiveAndNotOrphan(task)),
+    () => scopedTasks.filter((task) =>
+      isTaskActiveAndNotOrphan(task) || isTaskVisibleInHistory(task)
+    ),
     [scopedTasks],
   );
 
@@ -1527,7 +1530,7 @@ export const TaskDetailSheet: React.FC<{
   onBeginCall?: (target: MobileCallTarget) => void;
   onTaskClosed?: (taskId: string) => void;
 }> = ({ open, taskId, onClose, onNavigate, onOpenCallOutcome, onOpenCompletionSheet, onBeginCall, onTaskClosed }) => {
-  const { tasks, updateTask, createNextRecurringInstance, snoozeTask } = useTasks();
+  const { tasks, updateTask, runTaskLifecycleAction, createNextRecurringInstance, snoozeTask } = useTasks();
   const {
     settings: whatsappSettings,
     slotStatus: whatsappSlotStatus,
@@ -1537,7 +1540,6 @@ export const TaskDetailSheet: React.FC<{
   const { defaultRemindersEnabled } = useSystemSettings();
   const { profile, user } = useAuth();
   const { hasPermission } = usePermissions();
-  const { logActivity } = useLogActivity();
   const { isOnline, enqueue } = useWeakSignalOutbox();
   const { toast } = useToast();
   const control = useControlPanelView();
@@ -1935,56 +1937,6 @@ export const TaskDetailSheet: React.FC<{
     onError: (message: string) => setActionError(message),
   };
 
-  /**
-   * Records the reschedule on the task trail (`task_activity_log` — the table
-   * the desktop completion dialog writes to) and on the entity timeline.
-   */
-  const recordReschedule = async (oldDueDate: string | null, newDueDate: string) => {
-    if (!staffName || ["system", "staff"].includes(staffName.toLowerCase())) {
-      const message = "Your staff profile must have a valid full name before recording a reschedule.";
-      setActionError(message);
-      throw new Error(message);
-    }
-    await logTaskActivity(
-      task.id,
-      'rescheduled',
-      {
-        old_value: { due_date: oldDueDate, due_time: liveTask?.due_time ?? null },
-        new_value: { due_date: newDueDate, due_time: timeStr },
-        reason: rescheduleReason.trim(),
-        reschedule_count: (liveTask?.reschedule_count ?? 0) + 1,
-      },
-      staffName,
-      user?.id ?? null,
-    );
-
-    if (entity.entityType === 'lead' && entity.entityId) {
-      await logActivity({
-        lead_id: entity.entityId,
-        activity_type: 'task_outcome_recorded' as ActivityType,
-        activity_category: 'task',
-        title: `Task Rescheduled: ${task.title} — ${rescheduleReason.trim()}`,
-        description: `Moved to ${newDueDate}`,
-        is_manual: false,
-        metadata: { task_id: task.id, old_due_date: oldDueDate, new_due_date: newDueDate, reason: rescheduleReason.trim() },
-        related_entity_type: 'task',
-        related_entity_id: task.id,
-      });
-    } else if (entity.entityType === 'customer' && entity.entityId) {
-      await logActivity({
-        customer_id: entity.entityId,
-        activity_type: 'task_outcome_recorded' as ActivityType,
-        activity_category: 'task',
-        title: `Task Rescheduled: ${task.title} — ${rescheduleReason.trim()}`,
-        description: `Moved to ${newDueDate}`,
-        is_manual: false,
-        metadata: { task_id: task.id, old_due_date: oldDueDate, new_due_date: newDueDate, reason: rescheduleReason.trim() },
-        related_entity_type: 'task',
-        related_entity_id: task.id,
-      });
-    }
-  };
-
   const handleReschedule = async () => {
     if (!liveTask) return;
     // A reschedule without a date is not a reschedule — the old due date
@@ -2000,25 +1952,21 @@ export const TaskDetailSheet: React.FC<{
     setActionError(null);
     setBusy(true);
     try {
-      const updates: Partial<TaskInsert> & { completed_at?: string | null; snoozed_until?: string | null } = {
-        due_date: dateStr,
-        due_time: timeStr,
-        snoozed_until: null,
-        custom_reminder_at: null,
-        reminder: reminderOn,
-        reschedule_reason: rescheduleReason.trim(),
-        reschedule_count: (liveTask.reschedule_count ?? 0) + 1,
-      };
-      if (liveTask.status === TASK_STATUS_COMPLETED) {
-        updates.status = TASK_STATUS_PENDING;
-        updates.completed_at = null;
-      }
+      const lifecycleInput = buildMobileTaskLifecycleInput({
+        action: 'outcome_reschedule',
+        taskId: task.id,
+        newDueDate: dateStr,
+        newDueTime: timeStr || null,
+        rescheduleReason: rescheduleReason.trim(),
+        rescheduleReminder: { reminder: reminderOn },
+      });
       if (!isOnline) {
         // The device is offline — the write is parked and replayed later.
         const queued = enqueue({
+          clientMutationId: createTaskMutationId('outbox-task'),
           kind: 'task_action',
           label: `Reschedule task · ${task.title}`,
-          payload: { taskId: task.id, updates },
+          payload: { taskId: task.id, action: 'outcome_reschedule', lifecycleInput },
         });
         // A refused mutation was never stored — the update would be lost.
         if (queued.status === 'full') {
@@ -2033,9 +1981,10 @@ export const TaskDetailSheet: React.FC<{
         return;
       }
 
-      // The Postgres task trigger owns the task-scoped reminder lifecycle.
-      await updateTask(task.id, updates);
-      await recordReschedule(liveTask.due_date ?? null, dateStr);
+      await runTaskLifecycleAction({
+        ...lifecycleInput,
+        clientMutationId: createTaskMutationId('mobile-task'),
+      });
       onClose();
     } catch (error) {
       // The sheet stays open so the user can retry.
@@ -2054,12 +2003,25 @@ export const TaskDetailSheet: React.FC<{
     setActionError(null);
     setBusy(true);
     const updates = status === TASK_STATUS_PENDING ? { status, completed_at: null } : { status };
+    const lifecycleAction = status === TASK_STATUS_CANCELLED
+      ? 'cancel'
+      : status === TASK_STATUS_COMPLETED
+        ? 'complete'
+        : status === TASK_STATUS_PENDING && isTerminalTaskStatus(liveTask.status)
+          ? 'reopen'
+          : null;
+    const lifecycleInput = lifecycleAction
+      ? buildMobileTaskLifecycleInput({ action: lifecycleAction, taskId: task.id })
+      : null;
     try {
       if (!isOnline) {
         const queued = enqueue({
+          clientMutationId: createTaskMutationId('outbox-task'),
           kind: 'task_action',
           label: `Update task · ${task.title}`,
-          payload: { taskId: task.id, updates },
+          payload: lifecycleInput
+            ? { taskId: task.id, action: lifecycleAction, lifecycleInput }
+            : { taskId: task.id, updates },
         });
         // A refused mutation was never stored — the update would be lost.
         if (queued.status === 'full') {
@@ -2074,18 +2036,11 @@ export const TaskDetailSheet: React.FC<{
         return;
       }
 
-      if (status === TASK_STATUS_COMPLETED) {
-        const result = await completeTaskWithRecurrence(
-          { id: task.id, is_recurring: task.is_recurring, status: task.status },
-          taskActionDeps,
-        );
-        if (!result.ok) return;
-      } else if (status === TASK_STATUS_CANCELLED) {
-        const result = await cancelTaskWithCleanup(
-          { id: task.id, is_recurring: task.is_recurring, status: task.status },
-          taskActionDeps,
-        );
-        if (!result.ok) return;
+      if (lifecycleInput) {
+        await runTaskLifecycleAction({
+          ...lifecycleInput,
+          clientMutationId: createTaskMutationId('mobile-task'),
+        });
       } else {
         await updateTask(task.id, updates);
       }
@@ -2524,8 +2479,10 @@ export const CallOutcomeSheet: React.FC<{
     handoff: PendingTaskCompletionHandoff,
   ) => void;
 }> = ({ open, mode = 'call', openedAfterCall, target, onDismiss, onBeginCall, onTaskClosed, onLeadLifecycleAction }) => {
+  const { toast } = useToast();
   const { leads } = useLeads();
-  const { tasks, updateTask, createNextRecurringInstance, addTask } = useTasks();
+  const { tasks, updateTask, runTaskLifecycleAction, createNextRecurringInstance, addTask } = useTasks();
+  const { isOnline, enqueue } = useWeakSignalOutbox();
   const { options: activeStaffOptions } = useActiveStaffOptions();
   const { logActivity } = useLogActivity();
   const { defaultRemindersEnabled } = useSystemSettings();
@@ -2841,6 +2798,65 @@ export const CallOutcomeSheet: React.FC<{
         : shouldCreateFollowUp
           ? { due_date: dateStr, due_time: timeStr, task_type: followUpTaskType, assigned_to: followUpAssignee }
           : null;
+
+      // The lifecycle RPC owns task state, outcome activity, entity activity
+      // and optional child creation in one idempotent transaction.
+      if (target.taskId && canEditTasks && taskAction !== 'keep_open' && !shouldHandoffTaskCompletion) {
+        const action = taskAction === 'reschedule' ? 'outcome_reschedule' : taskAction;
+        const lifecycleInput = buildMobileTaskLifecycleInput({
+          action,
+          taskId: target.taskId,
+          completionStatus,
+          completionOutcome: outcome,
+          outcomeNotes: noteText,
+          newDueDate: taskAction === 'reschedule' ? dateStr : null,
+          newDueTime: taskAction === 'reschedule' ? timeStr : null,
+          rescheduleReason: taskAction === 'reschedule' ? rescheduleReason.trim() : null,
+          rescheduleReminder: taskAction === 'reschedule' ? { reminder: reminderAlarm } : null,
+          nextActionType: taskAction,
+          nextActionPayload,
+          followUp: shouldCreateFollowUp ? {
+            title: followUpTitle.trim(),
+            type: followUpTaskType,
+            assignedTo: followUpAssignee,
+            dueDate: dateStr,
+            dueTime: timeStr,
+            reminder: reminderAlarm,
+          } : null,
+          createNextRecurring: true,
+        });
+        if (!isOnline) {
+          const queued = enqueue({
+            clientMutationId: createTaskMutationId('outbox-task'),
+            kind: 'task_action',
+            label: `Save task outcome · ${liveTask?.title ?? target.entityName}`,
+            payload: { taskId: target.taskId, action, lifecycleInput },
+          });
+          if (queued.status === 'full') {
+            setSaveError('The offline queue is full. Reconnect and sync before adding more.');
+            return;
+          }
+          toast({
+            title: 'Saved offline',
+            description: 'The task outcome is stored on this device and will sync automatically.',
+          });
+          if (taskAction === 'complete' || taskAction === 'cancel') onTaskClosed?.(target.taskId);
+          onDismiss();
+          return;
+        }
+
+        await runTaskLifecycleAction({
+          ...lifecycleInput,
+          clientMutationId: createTaskMutationId('mobile-task'),
+        });
+        if (taskAction === 'complete' || taskAction === 'cancel') onTaskClosed?.(target.taskId);
+        toast({
+          title: taskAction === 'cancel' ? 'Task cancelled' : taskAction === 'reschedule' ? 'Task rescheduled' : 'Task completed',
+          description: shouldCreateFollowUp ? 'Follow-up task created.' : undefined,
+        });
+        onDismiss();
+        return;
+      }
 
       // 1 — write the outcome onto the live task. A retry never repeats a
       //     step that already succeeded.

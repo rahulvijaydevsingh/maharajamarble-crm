@@ -11,7 +11,7 @@ import {
   partitionDesktopTasks,
   type PartitionableTask,
 } from "@/lib/taskPartition";
-import { isTaskActiveAndNotOrphan } from "@/mobile/lib/tasks";
+import { isTaskActiveAndNotOrphan, isTaskVisibleInHistory } from "@/mobile/lib/tasks";
 
 interface TestTask extends PartitionableTask {
   id: string;
@@ -175,6 +175,19 @@ function makeLeadProbeTask(overrides: Partial<LeadProbeTask> = {}): LeadProbeTas
 }
 
 describe("shared Lead/Professional/Customer task partition", () => {
+  it("excludes Completed and Suspended from active work while preserving history", () => {
+    for (const status of ["Completed", "Suspended"]) {
+      const task = makeLeadProbeTask({
+        related_entity_type: "professional",
+        status,
+        completed_at: status === "Completed" ? "2026-12-04T08:00:00.000Z" : null,
+      });
+      expect(isCountableActiveTask(task, probeNow)).toBe(false);
+      expect(isTaskActiveAndNotOrphan(task as unknown as Parameters<typeof isTaskActiveAndNotOrphan>[0])).toBe(false);
+      expect(isTaskVisibleInHistory(task as unknown as Parameters<typeof isTaskVisibleInHistory>[0])).toBe(true);
+    }
+  });
+
   it("keeps a Taliwan-style Professional revisit linked to a lost lead active and countable", () => {
     const task = makeLeadProbeTask({
       title: "Taliwan",
@@ -470,7 +483,8 @@ describe("terminal orphan and lost-lead revisit regressions", () => {
       is_deleted: false,
     } as Parameters<typeof isTaskActiveAndNotOrphan>[0];
     const openOrphan = { ...completedOrphan, status: "Pending" };
-    expect(isTaskActiveAndNotOrphan(completedOrphan)).toBe(true);
+    expect(isTaskActiveAndNotOrphan(completedOrphan)).toBe(false);
+    expect(isTaskVisibleInHistory(completedOrphan)).toBe(true);
     expect(isTaskActiveAndNotOrphan(openOrphan)).toBe(false);
   });
 });

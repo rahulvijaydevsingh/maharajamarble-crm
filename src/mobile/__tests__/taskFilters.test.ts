@@ -5,6 +5,7 @@ import {
   filterCancelledTasks,
   getTaskUrgency,
   isTaskActiveAndNotOrphan,
+  isTaskVisibleInHistory,
   isTaskCancelledForBin,
   sortTasksByUrgency,
   taskEntityKind,
@@ -94,6 +95,21 @@ describe('orphan-safe task filter', () => {
       is_deleted: true,
     };
     expect(isTaskActiveAndNotOrphan(task)).toBe(false);
+  });
+
+  it.each(['Completed', 'Suspended'])('excludes %s from active queues but keeps history rows', (status) => {
+    const task: CrmTask = {
+      ...BASE,
+      id: `terminal-${status.toLowerCase()}`,
+      status,
+      lead_id: null,
+      lead: null,
+      customer_id: 'cust-1',
+      professional_id: null,
+    };
+    expect(isTaskActiveAndNotOrphan(task)).toBe(false);
+    expect(isTaskVisibleInHistory(task)).toBe(true);
+    expect(filterActiveTasks([task])).toEqual([]);
   });
 
   it('excludes a cancelled task', () => {

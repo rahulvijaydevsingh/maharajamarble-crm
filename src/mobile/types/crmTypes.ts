@@ -162,6 +162,8 @@ export interface Customer {
   updated_by: string;
   created_at: string;
   updated_at: string;
+  last_follow_up?: string | null;
+  last_follow_up_type?: string | null;
   notes?: string | null;
   additional_contacts: AdditionalContact[];
   attachments: LeadAttachment[];
@@ -188,6 +190,8 @@ export interface Professional {
   updated_by: string;
   created_at: string;
   updated_at: string;
+  last_follow_up?: string | null;
+  last_follow_up_type?: string | null;
   notes?: string | null;
 }
 
@@ -283,6 +287,7 @@ export type OutboxMutationKind =
   | 'update_lead'
   | 'create_task'
   | 'task_action'
+  | 'link_lead_professionals'
   | 'log_call'
   | 'add_note'
   | 'add_reminder'

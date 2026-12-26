@@ -31,6 +31,8 @@ import { cn } from "@/lib/utils";
 import { format } from "date-fns";
 import { Calendar as CalendarIcon, Loader2, ChevronDown, ChevronUp, Bell } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
+import { useTasks } from "@/hooks/useTasks";
+import { createTaskMutationId } from "@/lib/taskLifecycleService";
 import { useTaskCompletionTemplates } from "@/hooks/useTaskCompletionTemplates";
 import { useSystemSettings } from "@/hooks/useSystemSettings";
 import { useAuth } from "@/contexts/AuthContext";
@@ -55,6 +57,17 @@ type NextActionType = "follow_up" | "reschedule" | "convert_to_deal";
 
 // The successful outcome is the first entry of the shared outcome vocabulary.
 const SUCCESSFUL_OUTCOME = OUTCOME_OPTIONS[0];
+
+// datetime-local values are IST wall-clock time; send an explicit +05:30 offset.
+function toIstOffsetIso(value: string | null | undefined): string | null {
+  const trimmed = (value ?? "").trim();
+  if (!trimmed) return null;
+  if (/Z$/i.test(trimmed) || /[+-]\d{2}:?\d{2}$/.test(trimmed)) return trimmed;
+  const withSeconds = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)
+    ? `${trimmed}:00`
+    : trimmed;
+  return `${withSeconds}+05:30`;
+}
 
 const BUSINESS_HOUR_SLOTS = (() => {
   const slots: { label: string; value: string }[] = [];
@@ -109,6 +122,7 @@ export function TaskCompletionDialog({
   previewNextRecurringDueDate,
 }: TaskCompletionDialogProps) {
   const { toast } = useToast();
+  const { runTaskLifecycleAction } = useTasks();
   const { user, profile } = useAuth();
   const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null) ?? "";
   const { defaultRemindersEnabled } = useSystemSettings();
@@ -522,7 +536,109 @@ export function TaskCompletionDialog({
             ? { due_date: format(nextDate, "yyyy-MM-dd"), due_time: nextTime || null }
             : null;
 
-      // Build update payload
+      // Lifecycle state, outcome, audit rows and optional child creation are
+      // committed by one server-side RPC. Keep the legacy non-lifecycle
+      // outcome-only / deal-handoff path below for tasks intentionally left open.
+      if (closeTask || nextAction === "reschedule" || nextAction === "follow_up") {
+        const action = nextAction === "reschedule" ? "outcome_reschedule" : "complete";
+        const result = await runTaskLifecycleAction({
+          action,
+          taskId: task.id,
+          clientMutationId: createTaskMutationId("desktop-task"),
+          source: "desktop",
+          completionStatus: completion_status,
+          completionOutcome: outcome,
+          outcomeNotes: notes.trim(),
+          newDueDate: nextAction === "reschedule" && nextDate
+            ? format(nextDate, "yyyy-MM-dd")
+            : null,
+          newDueTime: nextAction === "reschedule" ? nextTime || null : null,
+          rescheduleReason: nextAction === "reschedule" ? rescheduleReason.trim() : null,
+          rescheduleReminder: nextAction === "reschedule" ? {
+            reminder: reminderOffsetHours !== "",
+            reminderTime: reminderOffsetHours && reminderOffsetHours !== "custom"
+              ? String(parseInt(reminderOffsetHours, 10) * 60)
+              : null,
+            reminderOffsetHours: reminderOffsetHours && reminderOffsetHours !== "custom"
+              ? parseInt(reminderOffsetHours, 10)
+              : null,
+            customReminderAt: reminderOffsetHours === "custom" ? toIstOffsetIso(customReminderAt) : null,
+          } : null,
+          nextActionType: nextAction || null,
+          nextActionPayload: next_action_payload,
+          dealReady: nextAction === "convert_to_deal",
+          followUp: nextAction === "follow_up" ? {
+            title: followUpFormData.title.trim() || `Follow-up: ${task.title}`,
+            type: followUpFormData.type,
+            priority: followUpFormData.priority,
+            assignedTo: followUpFormData.assignedTo || task.assigned_to,
+            dueDate: format(followUpFormData.dueDate, "yyyy-MM-dd"),
+            dueTime: followUpFormData.dueTime || null,
+            description: followUpFormData.description.trim() || notes.trim() || null,
+            reminder: reminderOffsetHours !== "",
+            reminderTime: reminderOffsetHours && reminderOffsetHours !== "custom"
+              ? String(parseInt(reminderOffsetHours, 10) * 60)
+              : followUpFormData.reminderTime,
+            reminderOffsetHours: reminderOffsetHours && reminderOffsetHours !== "custom"
+              ? parseInt(reminderOffsetHours, 10)
+              : null,
+            customReminderAt: reminderOffsetHours === "custom" ? toIstOffsetIso(customReminderAt) : null,
+            isStarred: followUpFormData.isStarred,
+            isRecurring: followUpRecurrence.isRecurring,
+            recurrenceFrequency: followUpRecurrence.isRecurring ? followUpRecurrence.frequency : null,
+            recurrenceInterval: followUpRecurrence.interval,
+            recurrenceDaysOfWeek: followUpRecurrence.daysOfWeek.length > 0
+              ? followUpRecurrence.daysOfWeek
+              : null,
+            recurrenceDayOfMonth: followUpRecurrence.dayOfMonth,
+            recurrenceResetFromCompletion: followUpRecurrence.resetFromCompletion,
+            recurrenceEndType: followUpRecurrence.endType,
+            recurrenceEndDate: followUpRecurrence.endDate
+              ? format(followUpRecurrence.endDate, "yyyy-MM-dd")
+              : null,
+            recurrenceOccurrencesLimit: followUpRecurrence.occurrencesLimit,
+          } : null,
+          createNextRecurring: true,
+        });
+
+        if (result.child_task_id && followUpSubtasks.length > 0) {
+          const subtasksToInsert = followUpSubtasks.map((subtask, index) => ({
+            task_id: result.child_task_id,
+            title: subtask.title,
+            sort_order: index,
+          }));
+          const { error: subtaskError } = await supabase
+            .from("task_subtasks")
+            .insert(subtasksToInsert);
+          if (subtaskError) {
+            toast({
+              title: "Follow-up created; subtasks need attention",
+              description: subtaskError.message,
+              variant: "destructive",
+            });
+          }
+        }
+
+        toast({
+        title: closeTask ? "Task closed" : "Outcome saved",
+        description:
+          nextAction === "convert_to_deal"
+            ? "Marked as ready to convert to deal."
+            : nextAction === "reschedule"
+              ? "Task rescheduled."
+              : nextAction === "follow_up"
+                ? "Follow-up task created."
+                : closeTask
+                  ? "Task has been closed."
+                  : "Outcome recorded, task stays open.",
+      });
+
+        onOpenChange(false);
+        return;
+      }
+
+      // The task intentionally stays open and is not rescheduled or followed up
+      // with a child task: record the outcome and optional deal-ready handoff.
       const taskUpdate: Record<string, any> = {
         completion_outcome: outcome,
         completion_notes: notes.trim(),
@@ -531,19 +647,9 @@ export function TaskCompletionDialog({
         last_attempt_at: nowIso,
         next_action_type: nextAction || null,
         next_action_payload,
+        deal_ready: nextAction === "convert_to_deal" ? true : task.deal_ready ?? false,
+        deal_ready_at: nextAction === "convert_to_deal" ? nowIso : task.deal_ready_at ?? null,
       };
-
-      if (closeTask) {
-        taskUpdate.status = "Completed";
-        taskUpdate.closed_at = nowIso;
-        taskUpdate.closed_by = user?.id || null;
-        taskUpdate.deal_ready = nextAction === "convert_to_deal" ? true : task.deal_ready ?? false;
-        taskUpdate.deal_ready_at = nextAction === "convert_to_deal" ? nowIso : task.deal_ready_at ?? null;
-      } else {
-        // Keep current status, only update outcome fields
-        taskUpdate.deal_ready = nextAction === "convert_to_deal" ? true : task.deal_ready ?? false;
-        taskUpdate.deal_ready_at = nextAction === "convert_to_deal" ? nowIso : task.deal_ready_at ?? null;
-      }
 
       // 1) Update the task
       await updateTask(task.id, taskUpdate);
@@ -556,225 +662,38 @@ export function TaskCompletionDialog({
         attempt_count: attemptCount,
       });
 
-      // 3) If closing, log closed event
-      if (closeTask) {
-        await logTaskActivity(task.id, "closed", {
-          closed_by: user?.id,
-          closed_at: nowIso,
-          outcome,
-        });
-      }
-
-      // 4a) Reschedule: update SAME task's due date
-      if (nextAction === "reschedule") {
-        const nextDueDate = format(nextDate!, "yyyy-MM-dd");
-        const oldDueDate = task.due_date;
-        const oldDueTime = task.due_time;
-
-        await updateTask(task.id, {
-          due_date: nextDueDate,
-          due_time: nextTime || null,
-          snoozed_until: null,
-          reschedule_count: (task.reschedule_count ?? 0) + 1,
-          reschedule_reason: rescheduleReason.trim(),
-          reminder: reminderOffsetHours !== "",
-          reminder_time: reminderOffsetHours && reminderOffsetHours !== "custom"
-            ? String(parseInt(reminderOffsetHours, 10) * 60)
-            : task.reminder_time,
-          reminder_offset_hours: (reminderOffsetHours && reminderOffsetHours !== "custom") ? parseInt(reminderOffsetHours, 10) : null,
-          custom_reminder_at: reminderOffsetHours === "custom" ? customReminderAt || null : null,
-        });
-
-        await logTaskActivity(task.id, "rescheduled", {
-          old_value: { due_date: oldDueDate, due_time: oldDueTime },
-          new_value: { due_date: nextDueDate, due_time: nextTime || null },
-          reason: rescheduleReason.trim(),
-          reschedule_count: (task.reschedule_count ?? 0) + 1,
-        });
-
-        // Log to lead timeline
-        if (task.lead_id) {
-          await logLeadActivity(
-            task.lead_id,
-            `Task Rescheduled: ${task.title} — ${rescheduleReason.trim()}`,
-            { task_id: task.id, old_due_date: oldDueDate, new_due_date: nextDueDate, reason: rescheduleReason.trim() },
-            task.id
-          );
-        }
-
-        // Log to staff activity
-        try {
-          if (user) {
-            await logToStaffActivity("task_rescheduled", user.email || "", user.id, `Rescheduled task: ${task.title} to ${nextDueDate}`, "task", task.id);
-          }
-        } catch (_) {
-          // Staff activity log is non-critical — failure is acceptable
-        }
-      }
-
-      // 4b) Follow-up: create NEW task
-      if (nextAction === "follow_up") {
-        const nextTask: any = {
-          title: followUpFormData.title.trim() ||
-                 `Follow-up: ${task.title}`,
-          type: followUpFormData.type,
-          priority: followUpFormData.priority,
-          assigned_to: followUpFormData.assignedTo ||
-                       task.assigned_to,
-          due_date: format(followUpFormData.dueDate, "yyyy-MM-dd"),
-          due_time: followUpFormData.dueTime || null,
-          status: "Pending",
-          description: followUpFormData.description.trim() || null,
-          reminder: reminderOffsetHours !== "",
-          reminder_time: reminderOffsetHours && reminderOffsetHours !== "custom"
-            ? String(parseInt(reminderOffsetHours, 10) * 60)
-            : followUpFormData.reminderTime,
-          is_starred: followUpFormData.isStarred,
-          is_recurring: followUpRecurrence.isRecurring,
-          recurrence_frequency: followUpRecurrence.isRecurring
-            ? followUpRecurrence.frequency : null,
-          recurrence_interval: followUpRecurrence.interval,
-          recurrence_days_of_week:
-            followUpRecurrence.daysOfWeek.length > 0
-              ? followUpRecurrence.daysOfWeek : null,
-          recurrence_day_of_month:
-            followUpRecurrence.dayOfMonth,
-          recurrence_reset_from_completion:
-            followUpRecurrence.resetFromCompletion,
-          recurrence_end_type: followUpRecurrence.endType,
-          recurrence_end_date: followUpRecurrence.endDate
-            ? format(followUpRecurrence.endDate, "yyyy-MM-dd") : null,
-          recurrence_occurrences_limit:
-            followUpRecurrence.occurrencesLimit,
-          parent_task_id: task.id,
-          lead_id: task.lead_id || null,
-          related_entity_type: task.related_entity_type || null,
-          related_entity_id: task.related_entity_id || null,
-          reminder_offset_hours: (reminderOffsetHours && reminderOffsetHours !== "custom") ? parseInt(reminderOffsetHours, 10) : null,
-          custom_reminder_at: reminderOffsetHours === "custom" ? customReminderAt || null : null,
-          original_due_date: format(followUpFormData.dueDate, "yyyy-MM-dd"),
-        };
-
-        const newTask = await addTask(nextTask);
-
-        if (newTask) {
-          // Insert subtasks if any
-          if (followUpSubtasks.length > 0) {
-            const subtasksToInsert = followUpSubtasks.map((s, i) => ({
-              task_id: newTask.id,
-              title: s.title,
-              sort_order: i,
-            }));
-            await supabase.from("task_subtasks").insert(subtasksToInsert);
-          }
-
-          await logTaskActivity(task.id, "follow_up_created", {
-            new_task_id: newTask.id,
-            new_task_title: newTask.title,
-            due_date: newTask.due_date,
-          });
-
-          // Log follow-up creation to lead timeline
-          if (task.lead_id) {
-            try {
-              await supabase.from("activity_log").insert({
-                lead_id: task.lead_id,
-                activity_type: "task_created",
-                activity_category: "task",
-                user_id: user?.id || null,
-                user_name: actorFullName,
-                title: `Follow-up Task Created: ${newTask.title}`,
-                metadata: {
-                  task_id: newTask.id,
-                  parent_task_id: task.id,
-                  parent_task_title: task.title,
-                  due_date: newTask.due_date,
-                  assigned_to: newTask.assigned_to,
-                } as any,
-                related_entity_type: "task",
-                related_entity_id: newTask.id,
-                is_manual: false,
-                is_editable: false,
-              });
-            } catch (e: any) { console.error('[TaskCompletionDialog/handleSubmit/follow_up] Failed to log follow-up creation to activity_log:', e?.message || e); }
-          }
-        }
-
-        // Auto-close parent task when follow-up is created (even if closeTask wasn't checked)
-        if (!closeTask) {
-          await updateTask(task.id, {
-            status: "Completed",
-            completed_at: new Date().toISOString(),
-            closed_at: new Date().toISOString(),
-            closed_by: user?.id,
-            completion_notes: notes.trim() || `Follow-up created: ${followUpFormData.title.trim() || `Follow-up: ${task.title}`}`,
-          });
-          await logTaskActivity(task.id, "closed", {
-            closed_by: user?.id,
-            reason: "Auto-closed: follow-up task created",
-          });
-        }
-      }
-
-      // 4c) Recurring auto-continuation: if task is recurring AND being closed AND no follow-up was
-      // chosen, silently spawn the next occurrence. The follow-up path is skipped here because it
-      // pre-fills its own recurrence copied from this task (user can turn it off via Customise),
-      // so we'd otherwise double-create.
-
-      if (
-        task.is_recurring &&
-        closeTask &&
-        nextAction !== "follow_up" &&
-        createNextRecurringInstance
-      ) {
-        try {
-          const next = await createNextRecurringInstance(task.id);
-          if (next) {
-            toast({ title: "Next recurring task created", description: `Due ${next.due_date}` });
-          }
-        } catch (error: any) {
-          if (error?.code !== "23505") {
-            toast({
-              title: "Recurring task follow-up not created",
-              description: error?.message || "The task was completed, but the next recurring occurrence could not be created.",
-              variant: "destructive",
-            });
-          }
-        }
-      }
-
       // 5) Log to lead activity_log if lead_id exists
       if (task.lead_id) {
-        const title = closeTask
-          ? `Task Closed: ${task.title} — ${outcome}`
-          : `Task Outcome: ${task.title} — ${outcome}`;
-        await logLeadActivity(task.lead_id, title, { task_id: task.id, outcome, closed: closeTask }, task.id);
+        await logLeadActivity(
+          task.lead_id,
+          `Task Outcome: ${task.title} — ${outcome}`,
+          { task_id: task.id, outcome, closed: false },
+          task.id,
+        );
       }
 
       // 6) Log to staff_activity_log
       try {
         if (user) {
-          const desc = closeTask
-            ? `Closed task: ${task.title} (${outcome})`
-            : `Recorded outcome for task: ${task.title} (${outcome})`;
-          await logToStaffActivity(closeTask ? "task_closed" : "task_outcome_recorded", user.email || "", user.id, desc, "task", task.id);
+          await logToStaffActivity(
+            "task_outcome_recorded",
+            user.email || "",
+            user.id,
+            `Recorded outcome for task: ${task.title} (${outcome})`,
+            "task",
+            task.id,
+          );
         }
       } catch (_) {
         // Staff activity log is non-critical — failure is acceptable
       }
 
       toast({
-        title: closeTask ? "Task closed" : "Outcome saved",
+        title: "Outcome saved",
         description:
           nextAction === "convert_to_deal"
             ? "Marked as ready to convert to deal."
-            : nextAction === "reschedule"
-              ? "Task rescheduled."
-              : nextAction === "follow_up"
-                ? "Follow-up task created."
-                : closeTask
-                  ? "Task has been closed."
-                  : "Outcome recorded, task stays open.",
+            : "Outcome recorded, task stays open.",
       });
 
       onOpenChange(false);

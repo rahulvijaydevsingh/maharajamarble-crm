@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
-import { addDays, addWeeks, addMonths, addYears } from "date-fns";
 import { calculateTaskStatus, TaskStatus } from "@/lib/taskStatusService";
 import { useLogActivity } from "@/hooks/useActivityLog";
 import { useAuth } from "@/contexts/AuthContext";
@@ -29,6 +28,11 @@ import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { buildNextRecurringTaskPayload } from "@/lib/taskRecurrence";
 import { runSnoozeReminderFallback } from "@/lib/taskSnooze";
 import { notifyTaskReassignmentBatch } from "@/lib/leadCollaboration";
+import {
+  executeTaskLifecycleAction,
+  snoozeTaskViaLifecycle as executeSnoozeTaskViaLifecycle,
+  type TaskLifecycleInput,
+} from "@/lib/taskLifecycleService";
 
 const recurringInstanceInFlight = new Set<string>();
 
@@ -171,72 +175,101 @@ type TasksContextValue = ReturnType<typeof useTasksStore>;
 
 const TasksContext = createContext<TasksContextValue | undefined>(undefined);
 
-// Helper function to calculate next due date based on recurrence settings
+// Matches the SQL lifecycle engine weekday vocabulary (ISO 1=Monday ... 7=Sunday).
+const RECURRENCE_WEEKDAY_TO_ISO: Record<string, number> = {
+  monday: 1, mon: 1, "1": 1,
+  tuesday: 2, tue: 2, tues: 2, "2": 2,
+  wednesday: 3, wed: 3, "3": 3,
+  thursday: 4, thu: 4, thur: 4, thurs: 4, "4": 4,
+  friday: 5, fri: 5, "5": 5,
+  saturday: 6, sat: 6, "6": 6,
+  sunday: 7, sun: 7, "0": 7, "7": 7,
+};
+
+function parseDateOnlyUtc(dateStr: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec((dateStr ?? "").trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatUtcDateOnly(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function isoWeekdayUtc(date: Date): number {
+  const day = date.getUTCDay();
+  return day === 0 ? 7 : day;
+}
+
+// Helper function to calculate next due date based on recurrence settings.
+// Weekly selection and monthly month-end clamping mirror execute_task_lifecycle_action.
 function calculateNextDueDate(
   baseDateStr: string,
   frequency: string,
   interval: number,
-  daysOfWeek?: string[] | null
+  daysOfWeek?: string[] | null,
+  dayOfMonth?: number | null
 ): string {
-  const baseDate = new Date(baseDateStr);
+  const baseDate = parseDateOnlyUtc(baseDateStr);
+  if (!baseDate) return baseDateStr;
+  const safeInterval = Math.max(Math.trunc(Number(interval) || 1), 1);
+  const DAY_MS = 86_400_000;
 
   switch (frequency) {
     case "daily":
-      return addDays(baseDate, interval).toISOString().split("T")[0];
-    case "weekly":
-      return addWeeks(baseDate, interval).toISOString().split("T")[0];
-    case "monthly":
-      return addMonths(baseDate, interval).toISOString().split("T")[0];
-    case "yearly":
-      return addYears(baseDate, interval).toISOString().split("T")[0];
+      return formatUtcDateOnly(new Date(baseDate.getTime() + safeInterval * DAY_MS));
+    case "weekly": {
+      const selectedWeekdays = (daysOfWeek ?? [])
+        .map((day) => RECURRENCE_WEEKDAY_TO_ISO[String(day ?? "").trim().toLowerCase()])
+        .filter((day): day is number => typeof day === "number");
+      const baseWeekday = isoWeekdayUtc(baseDate);
+      const nextWeekday = selectedWeekdays
+        .filter((day) => day > baseWeekday)
+        .sort((left, right) => left - right)[0];
+      if (nextWeekday !== undefined) {
+        return formatUtcDateOnly(new Date(baseDate.getTime() + (nextWeekday - baseWeekday) * DAY_MS));
+      }
+      if (selectedWeekdays.length > 0) {
+        const firstWeekday = Math.min(...selectedWeekdays);
+        const mondayOfBaseWeek = new Date(baseDate.getTime() - (baseWeekday - 1) * DAY_MS);
+        return formatUtcDateOnly(new Date(
+          mondayOfBaseWeek.getTime() + (safeInterval * 7 + (firstWeekday - 1)) * DAY_MS,
+        ));
+      }
+      return formatUtcDateOnly(new Date(baseDate.getTime() + safeInterval * 7 * DAY_MS));
+    }
+    case "monthly": {
+      const targetMonthStart = new Date(
+        Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth() + safeInterval, 1),
+      );
+      const daysInTargetMonth = new Date(
+        Date.UTC(targetMonthStart.getUTCFullYear(), targetMonthStart.getUTCMonth() + 1, 0),
+      ).getUTCDate();
+      const requestedDay = dayOfMonth != null && Number.isFinite(Number(dayOfMonth))
+        ? Math.trunc(Number(dayOfMonth))
+        : baseDate.getUTCDate();
+      const clampedDay = Math.min(Math.max(requestedDay, 1), daysInTargetMonth);
+      return formatUtcDateOnly(new Date(
+        Date.UTC(targetMonthStart.getUTCFullYear(), targetMonthStart.getUTCMonth(), clampedDay),
+      ));
+    }
+    case "yearly": {
+      const targetYear = baseDate.getUTCFullYear() + safeInterval;
+      const targetMonth = baseDate.getUTCMonth();
+      const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+      const clampedDay = Math.min(baseDate.getUTCDate(), daysInTargetMonth);
+      return formatUtcDateOnly(new Date(Date.UTC(targetYear, targetMonth, clampedDay)));
+    }
     default:
       return baseDateStr;
   }
 }
 
-/**
- * Customer-side equivalent of task-derived follow-up sync. Customers track tasks via
- * related_entity_type='customer' AND related_entity_id=<customer_id>.
- * The DB trigger is the source of truth; this gives immediate optimistic UI.
- */
-const syncCustomerFollowUpDates = async (customerId: string) => {
-  if (!customerId) return;
-
-  try {
-    const { data: taskFollowup } = await supabase
-      .from('tasks')
-      .select('completed_at')
-      .eq('related_entity_type', 'customer')
-      .eq('related_entity_id', customerId)
-      .eq('status', 'Completed')
-      .order('completed_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    const { data: nextTask } = await supabase
-      .from('tasks')
-      .select('due_date')
-      .eq('related_entity_type', 'customer')
-      .eq('related_entity_id', customerId)
-      .in('status', ['Pending', 'In Progress'])
-      .order('due_date', { ascending: true })
-      .limit(1)
-      .maybeSingle();
-
-    const lastFollowUp = taskFollowup?.completed_at || null;
-    const nextFollowUp = nextTask?.due_date || null;
-
-    await supabase
-      .from('customers')
-      .update({
-        last_follow_up: lastFollowUp,
-        next_follow_up: nextFollowUp,
-      })
-      .eq('id', customerId);
-  } catch (error) {
-    console.error(`[syncCustomerFollowUpDates] Failed for customer ${customerId}:`, error);
-  }
-};
 
 /**
  * Compute the fire timestamp for a task reminder from its fields.
@@ -586,10 +619,6 @@ function useTasksStore() {
       if (data.related_entity_type === 'lead' && data.related_entity_id && data.related_entity_id !== data.lead_id) {
         void refreshLeadsByIds([data.related_entity_id]);
       }
-      // Sync follow-up dates for linked customer
-      if (data.related_entity_type === 'customer' && data.related_entity_id) {
-        void syncCustomerFollowUpDates(data.related_entity_id);
-      }
       // The Postgres task trigger is the sole writer for task reminders.
 
       return data;
@@ -637,6 +666,39 @@ function useTasksStore() {
       }
     } catch (_) {
       // Silent — never block the parent task operation
+    }
+  };
+
+  /**
+   * Mirrors a completed task onto its linked KIT touch.
+   * KIT sync is non-critical — a failure never blocks the task write.
+   */
+  const syncCompletedKitTouch = async (
+    taskId: string,
+    actorFullName: string,
+    completion?: { outcome?: string | null; notes?: string | null },
+  ) => {
+    void actorFullName;
+    try {
+      const { data: linkedTouch } = await supabase
+        .from('kit_touches')
+        .select('id')
+        .eq('linked_task_id', taskId)
+        .maybeSingle();
+
+      if (linkedTouch) {
+        await supabase
+          .from('kit_touches')
+          .update({
+            status: 'completed',
+            outcome: completion?.outcome || 'completed_via_task',
+            outcome_notes: completion?.notes || null,
+            completed_at: new Date().toISOString(),
+          })
+          .eq('id', linkedTouch.id);
+      }
+    } catch (_kitErr) {
+      // KIT sync is non-critical — do not throw
     }
   };
 
@@ -766,33 +828,12 @@ function useTasksStore() {
       if (data.related_entity_type === 'lead' && data.related_entity_id && data.related_entity_id !== data.lead_id) {
         void refreshLeadsByIds([data.related_entity_id]);
       }
-      // Sync follow-up dates for linked customer
-      if (data.related_entity_type === 'customer' && data.related_entity_id) {
-        void syncCustomerFollowUpDates(data.related_entity_id);
-      }
       // The Postgres task trigger is the sole writer for task reminders.
       if (updates.status === 'Completed') {
-        try {
-          const { data: linkedTouch } = await supabase
-            .from('kit_touches')
-            .select('id')
-            .eq('linked_task_id', id)
-            .maybeSingle();
-
-          if (linkedTouch) {
-            await supabase
-              .from('kit_touches')
-              .update({
-                status: 'completed',
-                outcome: (updates as TaskCompletionUpdates).completion_outcome || 'completed_via_task',
-                outcome_notes: (updates as TaskCompletionUpdates).completion_notes || null,
-                completed_at: new Date().toISOString(),
-              })
-              .eq('id', linkedTouch.id);
-          }
-        } catch (_kitErr) {
-          // KIT sync is non-critical — do not throw
-        }
+        await syncCompletedKitTouch(id, actorFullName, {
+          outcome: (updates as TaskCompletionUpdates).completion_outcome ?? null,
+          notes: (updates as TaskCompletionUpdates).completion_notes ?? null,
+        });
       }
 
       // KIT ↔ Task sync: reschedule (due_date changed) syncs to linked kit_touch
@@ -1036,19 +1077,14 @@ function useTasksStore() {
       // non-blocking catch-up writes after all chunks finish.
       const failedIdSet = new Set(batchResult.failedTaskIds);
       const affectedLeadIds = new Set<string>();
-      const affectedCustomerIds = new Set<string>();
       for (const { task } of changedEntries) {
         if (failedIdSet.has(task.id)) continue;
         if (task.lead_id) affectedLeadIds.add(task.lead_id);
         if (isEntityTypeMatch(task.related_entity_type, "lead") && task.related_entity_id) {
           affectedLeadIds.add(task.related_entity_id);
         }
-        if (isEntityTypeMatch(task.related_entity_type, "customer") && task.related_entity_id) {
-          affectedCustomerIds.add(task.related_entity_id);
-        }
       }
       void refreshLeadsByIds(Array.from(affectedLeadIds));
-      for (const customerId of affectedCustomerIds) void syncCustomerFollowUpDates(customerId);
 
       // Realtime events from this batch are suppressed until this single
       // refresh completes, avoiding one full-table fetch per updated task.
@@ -1115,7 +1151,8 @@ function useTasksStore() {
       baseDate,
       task.recurrence_frequency || "daily",
       task.recurrence_interval || 1,
-      task.recurrence_days_of_week
+      task.recurrence_days_of_week,
+      task.recurrence_day_of_month
     );
   };
 
@@ -1179,6 +1216,42 @@ function useTasksStore() {
   };
 
 
+  const runTaskLifecycleAction = async (input: TaskLifecycleInput) => {
+    const result = await executeTaskLifecycleAction(input);
+    const serverTask = result.task as unknown as Task;
+    setTasks((previous) => previous.map((current) => current.id === serverTask.id
+      ? {
+          ...current,
+          ...serverTask,
+          lead: current.lead,
+          calculatedStatus: calculateTaskStatus(serverTask),
+        }
+      : current
+    ));
+
+    if (result.child_task_id) {
+      await fetchTasks();
+    }
+
+    if (input.action === "complete") {
+      const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null) ?? "";
+      await syncCompletedKitTouch(serverTask.id, actorFullName, {
+        outcome: serverTask.completion_outcome ?? null,
+        notes: serverTask.completion_notes ?? null,
+      });
+    }
+
+    // Linked leads always refresh, even when a child task was created.
+    const leadIds = new Set<string>();
+    if (serverTask.lead_id) leadIds.add(serverTask.lead_id);
+    if (isEntityTypeMatch(serverTask.related_entity_type, "lead") && serverTask.related_entity_id) {
+      leadIds.add(serverTask.related_entity_id);
+    }
+    if (leadIds.size > 0) void refreshLeadsByIds(Array.from(leadIds));
+
+    return result;
+  };
+
   const snoozeTask = async (
     id: string,
     hoursToAdd: number,
@@ -1207,23 +1280,21 @@ function useTasksStore() {
       }
       const { dueDate, dueTime } = formatIstDateAndTime(snoozedUntil);
 
-      // Keep the full legacy argument shape while old tabs are open. SQL v2
-      // ignores all client context/date fields and derives them server-side.
-      const { data: updatedRow, error: rpcError } = await supabase.rpc("snooze_task", {
-        p_task_id: id,
-        p_snoozed_until: snoozedUntil.toISOString(),
-        p_due_date: dueDate,
-        p_due_time: dueTime,
-        p_hours_added: hoursToAdd,
-        p_user_id: user?.id ?? null,
-        p_user_name: actorFullName,
-        p_lead_id: task.lead_id ?? null,
-        p_related_entity_type: task.related_entity_type ?? null,
-        p_related_entity_id: task.related_entity_id ?? null,
-        p_task_title: task.title,
-      });
+      // The compatibility service owns the existing snooze_task RPC contract.
+      const updatedRow = await executeSnoozeTaskViaLifecycle({
+        taskId: id,
+        snoozedUntil: snoozedUntil.toISOString(),
+        dueDate,
+        dueTime,
+        hoursAdded: hoursToAdd,
+        userId: user?.id ?? null,
+        userName: actorFullName,
+        leadId: task.lead_id ?? null,
+        relatedEntityType: task.related_entity_type ?? null,
+        relatedEntityId: task.related_entity_id ?? null,
+        taskTitle: task.title,
+      }) as Record<string, unknown> | null;
 
-      if (rpcError) throw rpcError;
       if (!updatedRow) throw new Error("The snooze operation returned no updated task.");
 
       if (updatedRow) {
@@ -1283,9 +1354,6 @@ function useTasksStore() {
       if (task.lead_id) void refreshLeadsByIds([task.lead_id]);
       if (task.related_entity_type === "lead" && task.related_entity_id && task.related_entity_id !== task.lead_id) {
         void refreshLeadsByIds([task.related_entity_id]);
-      }
-      if (task.related_entity_type === "customer" && task.related_entity_id) {
-        void syncCustomerFollowUpDates(task.related_entity_id);
       }
 
       toast({ title: "Task snoozed" });
@@ -1364,10 +1432,6 @@ function useTasksStore() {
       if (taskToDelete?.lead_id) void refreshLeadsByIds([taskToDelete.lead_id]);
       if (taskToDelete?.related_entity_type === 'lead' && taskToDelete?.related_entity_id && taskToDelete?.related_entity_id !== taskToDelete?.lead_id) {
         void refreshLeadsByIds([taskToDelete.related_entity_id]);
-      }
-      // Sync follow-up dates for linked customer
-      if (taskToDelete?.related_entity_type === 'customer' && taskToDelete?.related_entity_id) {
-        void syncCustomerFollowUpDates(taskToDelete.related_entity_id);
       }
       // The soft-delete trigger dismisses all task-linked reminders.
 
@@ -1483,6 +1547,7 @@ function useTasksStore() {
     loading,
     addTask,
     updateTask,
+    runTaskLifecycleAction,
     bulkRescheduleTasks,
     deleteTask,
     restoreTask,
