@@ -39,6 +39,7 @@ import { realtimeRegistry } from '@/lib/realtimeRegistry';
 import { QUOTATION_UNITS } from '@/types/quotation';
 import { getCustomerSourceLabel } from '@/lib/customerSource';
 import { formatEntityFollowUpBadge } from '@/lib/taskLifecycleService';
+import { formatLeadFollowUpDateIst, isLeadFollowUpOverdueIst } from '@/lib/leadFollowUpDisplay';
 
 interface CustomerProfileTabProps {
   customer: Customer;
@@ -430,7 +431,7 @@ export function CustomerProfileTab({ customer, onEdit, onViewActivityLog }: Cust
                   Last Follow-up
                 </div>
                 <div className="font-medium text-sm flex flex-wrap items-center gap-2">
-                  {customer.last_follow_up ? formatDate(customer.last_follow_up) : '-'}
+                  {customer.last_follow_up ? formatLeadFollowUpDateIst(customer.last_follow_up) : '-'}
                   {formatEntityFollowUpBadge(customer.last_follow_up_type) ? (
                     <Badge variant="outline" className="text-xs font-normal text-muted-foreground">
                       {formatEntityFollowUpBadge(customer.last_follow_up_type)}
@@ -445,13 +446,10 @@ export function CustomerProfileTab({ customer, onEdit, onViewActivityLog }: Cust
                 </div>
                 {(() => {
                   if (!customer.next_follow_up) return <div className="font-medium text-sm">-</div>;
-                  const due = new Date(customer.next_follow_up);
-                  const today = new Date();
-                  today.setHours(0, 0, 0, 0);
-                  const isOverdue = due < today;
+                  const isOverdue = isLeadFollowUpOverdueIst(customer.next_follow_up);
                   return (
                     <div className={`font-medium text-sm ${isOverdue ? 'text-red-600 font-semibold' : ''}`}>
-                      {formatDate(customer.next_follow_up)}
+                      {formatLeadFollowUpDateIst(customer.next_follow_up)}
                       {isOverdue && <span className="ml-1 text-xs">(Overdue)</span>}
                     </div>
                   );

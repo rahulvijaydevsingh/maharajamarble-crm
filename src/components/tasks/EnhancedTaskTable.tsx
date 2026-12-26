@@ -97,6 +97,7 @@ import { useNavigate } from "react-router-dom";
 import { useTasks, Task } from "@/hooks/useTasks";
 import { calculateTaskStatus } from "@/lib/taskStatusService";
 import { isActiveBoardTask, isLostLeadTask, isLostLeadRevisitTask, isRecycleBinTask } from "@/lib/taskPartition";
+import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { notifyTaskReassignmentBatch } from "@/lib/leadCollaboration";
 import { TASK_STATUSES } from "@/constants/taskConstants";
 import { useLeads, Lead } from "@/hooks/useLeads";
@@ -977,11 +978,14 @@ export function EnhancedTaskTable({
         await Promise.all(selectedTasks.map((taskId) => {
         const selectedTask = tasks.find((item) => item.id === taskId);
         if (bulkActionType === "status" && bulkActionValue === "Cancelled") return runTaskLifecycleAction({ action: "cancel", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
-        if (bulkActionType === "status" && bulkActionValue === "Pending" && selectedTask?.status === "Completed") return runTaskLifecycleAction({ action: "reopen", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
+        if (bulkActionType === "status" && bulkActionValue === "Pending" && Boolean(selectedTask && isTerminalTaskStatus(selectedTask.status))) return runTaskLifecycleAction({ action: "reopen", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
         if (bulkActionType === "status") return updateTask(taskId, { status: bulkActionValue });
         if (bulkActionType === "priority") return updateTask(taskId, { priority: bulkActionValue });
         if (bulkActionType === "type") return updateTask(taskId, { type: bulkActionValue });
-        if (bulkActionType === "complete") return updateTask(taskId, { status: "Completed", completed_at: nowIso });
+        if (bulkActionType === "complete") {
+          if (selectedTask && isTerminalTaskStatus(selectedTask.status)) return Promise.resolve();
+          return runTaskLifecycleAction({ action: "complete", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
+        }
         if (bulkActionType === "incomplete") return runTaskLifecycleAction({ action: "reopen", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
         if (bulkActionType === "star") return updateTask(taskId, { is_starred: true });
         if (bulkActionType === "unstar") return updateTask(taskId, { is_starred: false });
@@ -1035,9 +1039,17 @@ export function EnhancedTaskTable({
       return;
     }
     try {
-      const nowIso = new Date().toISOString();
       await Promise.all(selectedTasks.map((taskId) => {
-        if (type === "complete") return updateTask(taskId, { status: "Completed", completed_at: nowIso });
+        if (type === "complete") {
+          const selectedTask = tasks.find((item) => item.id === taskId);
+          if (selectedTask && isTerminalTaskStatus(selectedTask.status)) return Promise.resolve();
+          return runTaskLifecycleAction({
+            action: "complete",
+            taskId,
+            clientMutationId: createTaskMutationId("desktop-task"),
+            source: "desktop",
+          });
+        }
         if (type === "incomplete") return runTaskLifecycleAction({
           action: "reopen",
           taskId,

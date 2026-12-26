@@ -39,7 +39,11 @@ CREATE OR REPLACE FUNCTION public.execute_task_lifecycle_action(
   p_reschedule_reason text DEFAULT NULL,
   p_follow_up jsonb DEFAULT NULL,
   p_source text DEFAULT 'desktop',
-  p_create_next_recurring boolean DEFAULT true
+  p_create_next_recurring boolean DEFAULT true,
+  p_reschedule_reminder jsonb DEFAULT NULL,
+  p_next_action_type text DEFAULT NULL,
+  p_next_action_payload jsonb DEFAULT NULL,
+  p_deal_ready boolean DEFAULT false
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -75,6 +79,14 @@ DECLARE
   v_day_of_month integer;
   v_assignee_request text;
   v_assignee text;
+  v_linked_lead_id uuid;
+  v_reminder_offset integer;
+  v_custom_reminder_raw text;
+  v_custom_reminder_at timestamptz;
+  v_recurrence_interval integer;
+  v_recurrence_day_of_month integer;
+  v_recurrence_end_date date;
+  v_recurrence_occurrences_limit integer;
 BEGIN
   IF v_uid IS NULL THEN
     RAISE EXCEPTION 'Authentication required' USING ERRCODE = '42501';
@@ -166,10 +178,19 @@ BEGIN
     UPDATE public.tasks
        SET status = 'Completed',
            completed_at = COALESCE(v_task.completed_at, now()),
+           closed_at = COALESCE(v_task.closed_at, now()),
+           closed_by = COALESCE(v_task.closed_by, v_uid),
            snoozed_until = NULL,
            completion_status = COALESCE(p_completion_status, v_task.completion_status),
            completion_outcome = COALESCE(p_completion_outcome, v_task.completion_outcome),
            completion_notes = COALESCE(p_outcome_notes, v_task.completion_notes),
+           next_action_type = COALESCE(NULLIF(btrim(p_next_action_type), ''), v_task.next_action_type),
+           next_action_payload = COALESCE(p_next_action_payload, v_task.next_action_payload),
+           deal_ready = CASE WHEN p_deal_ready IS TRUE THEN true ELSE v_task.deal_ready END,
+           deal_ready_at = CASE
+             WHEN p_deal_ready IS TRUE THEN COALESCE(v_task.deal_ready_at, now())
+             ELSE v_task.deal_ready_at
+           END,
            last_attempt_at = now(),
            attempt_count = COALESCE(v_task.attempt_count, 0)
              + CASE
@@ -194,6 +215,65 @@ BEGIN
 
       IF NULLIF(btrim(p_follow_up->>'title'), '') IS NULL THEN
         RAISE EXCEPTION 'follow_up.title is required' USING ERRCODE = '22023';
+      END IF;
+
+      v_reminder_offset := NULL;
+      IF jsonb_typeof(p_follow_up->'reminder_offset_hours') = 'number' THEN
+        BEGIN
+          v_reminder_offset := (p_follow_up->>'reminder_offset_hours')::integer;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE EXCEPTION 'follow_up.reminder_offset_hours must be an integer' USING ERRCODE = '22023';
+        END;
+      END IF;
+
+      v_custom_reminder_at := NULL;
+      v_custom_reminder_raw := NULLIF(btrim(p_follow_up->>'custom_reminder_at'), '');
+      IF v_custom_reminder_raw IS NOT NULL THEN
+        BEGIN
+          IF v_custom_reminder_raw ~ '(Z|[+-][0-9]{2}:?[0-9]{2})$' THEN
+            v_custom_reminder_at := v_custom_reminder_raw::timestamptz;
+          ELSE
+            v_custom_reminder_at := (v_custom_reminder_raw::timestamp AT TIME ZONE 'Asia/Kolkata');
+          END IF;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE EXCEPTION 'follow_up.custom_reminder_at must be a valid timestamp' USING ERRCODE = '22023';
+        END;
+      END IF;
+
+      v_recurrence_interval := 1;
+      IF jsonb_typeof(p_follow_up->'recurrence_interval') = 'number' THEN
+        BEGIN
+          v_recurrence_interval := GREATEST((p_follow_up->>'recurrence_interval')::integer, 1);
+        EXCEPTION WHEN OTHERS THEN
+          RAISE EXCEPTION 'follow_up.recurrence_interval must be an integer' USING ERRCODE = '22023';
+        END;
+      END IF;
+
+      v_recurrence_day_of_month := NULL;
+      IF jsonb_typeof(p_follow_up->'recurrence_day_of_month') = 'number' THEN
+        BEGIN
+          v_recurrence_day_of_month := (p_follow_up->>'recurrence_day_of_month')::integer;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE EXCEPTION 'follow_up.recurrence_day_of_month must be an integer' USING ERRCODE = '22023';
+        END;
+      END IF;
+
+      v_recurrence_end_date := NULL;
+      IF NULLIF(btrim(p_follow_up->>'recurrence_end_date'), '') IS NOT NULL THEN
+        BEGIN
+          v_recurrence_end_date := btrim(p_follow_up->>'recurrence_end_date')::date;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE EXCEPTION 'follow_up.recurrence_end_date must be a valid date' USING ERRCODE = '22023';
+        END;
+      END IF;
+
+      v_recurrence_occurrences_limit := NULL;
+      IF jsonb_typeof(p_follow_up->'recurrence_occurrences_limit') = 'number' THEN
+        BEGIN
+          v_recurrence_occurrences_limit := (p_follow_up->>'recurrence_occurrences_limit')::integer;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE EXCEPTION 'follow_up.recurrence_occurrences_limit must be an integer' USING ERRCODE = '22023';
+        END;
       END IF;
 
       v_assignee_request := COALESCE(
@@ -246,16 +326,8 @@ BEGIN
           ELSE false
         END,
         NULLIF(btrim(p_follow_up->>'reminder_time'), ''),
-        CASE
-          WHEN jsonb_typeof(p_follow_up->'reminder_offset_hours') = 'number'
-            THEN (p_follow_up->>'reminder_offset_hours')::integer
-          ELSE v_task.reminder_offset_hours
-        END,
-        CASE
-          WHEN NULLIF(btrim(p_follow_up->>'custom_reminder_at'), '') IS NOT NULL
-            THEN (p_follow_up->>'custom_reminder_at')::timestamptz
-          ELSE NULL
-        END,
+        v_reminder_offset,
+        v_custom_reminder_at,
         v_actor_name,
         v_actor_name,
         CASE
@@ -273,36 +345,23 @@ BEGIN
           THEN NULLIF(btrim(p_follow_up->>'recurrence_frequency'), '')
           ELSE NULL
         END,
-        CASE
-          WHEN jsonb_typeof(p_follow_up->'recurrence_interval') = 'number'
-            THEN GREATEST((p_follow_up->>'recurrence_interval')::integer, 1)
-          ELSE 1
-        END,
+        v_recurrence_interval,
         CASE WHEN jsonb_typeof(p_follow_up->'recurrence_days_of_week') = 'array'
           THEN ARRAY(SELECT jsonb_array_elements_text(p_follow_up->'recurrence_days_of_week'))
           ELSE NULL
         END,
-        CASE WHEN jsonb_typeof(p_follow_up->'recurrence_day_of_month') = 'number'
-          THEN (p_follow_up->>'recurrence_day_of_month')::integer
-          ELSE NULL
-        END,
+        v_recurrence_day_of_month,
         NULL,
         CASE WHEN jsonb_typeof(p_follow_up->'recurrence_reset_from_completion') = 'boolean'
           THEN (p_follow_up->'recurrence_reset_from_completion')::boolean
           ELSE false
         END,
         COALESCE(NULLIF(btrim(p_follow_up->>'recurrence_end_type'), ''), 'never'),
-        NULLIF(btrim(p_follow_up->>'recurrence_end_date'), '')::date,
-        CASE WHEN jsonb_typeof(p_follow_up->'recurrence_occurrences_limit') = 'number'
-          THEN (p_follow_up->>'recurrence_occurrences_limit')::integer
-          ELSE NULL
-        END,
-        CASE WHEN jsonb_typeof(p_follow_up->'is_recurring') = 'boolean'
-                    AND (p_follow_up->'is_recurring')::boolean THEN 1
-          ELSE 0
-        END,
+        v_recurrence_end_date,
+        v_recurrence_occurrences_limit,
+        0,
         v_task.id,
-        v_task.due_date
+        v_child_due_date
       )
       RETURNING id INTO v_child_task_id;
 
@@ -471,11 +530,57 @@ BEGIN
     END IF;
 
   ELSIF p_action = 'outcome_reschedule' THEN
+    v_reminder_offset := NULL;
+    v_custom_reminder_at := NULL;
+    IF p_reschedule_reminder IS NOT NULL THEN
+      IF jsonb_typeof(p_reschedule_reminder) <> 'object' THEN
+        RAISE EXCEPTION 'reschedule_reminder must be a JSON object' USING ERRCODE = '22023';
+      END IF;
+
+      IF jsonb_typeof(p_reschedule_reminder->'reminder_offset_hours') = 'number' THEN
+        BEGIN
+          v_reminder_offset := (p_reschedule_reminder->>'reminder_offset_hours')::integer;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE EXCEPTION 'reschedule_reminder.reminder_offset_hours must be an integer' USING ERRCODE = '22023';
+        END;
+      END IF;
+
+      v_custom_reminder_raw := NULLIF(btrim(p_reschedule_reminder->>'custom_reminder_at'), '');
+      IF v_custom_reminder_raw IS NOT NULL THEN
+        BEGIN
+          IF v_custom_reminder_raw ~ '(Z|[+-][0-9]{2}:?[0-9]{2})$' THEN
+            v_custom_reminder_at := v_custom_reminder_raw::timestamptz;
+          ELSE
+            v_custom_reminder_at := (v_custom_reminder_raw::timestamp AT TIME ZONE 'Asia/Kolkata');
+          END IF;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE EXCEPTION 'reschedule_reminder.custom_reminder_at must be a valid timestamp' USING ERRCODE = '22023';
+        END;
+      END IF;
+    END IF;
+
     UPDATE public.tasks
        SET due_date = p_new_due_date,
            due_time = COALESCE(NULLIF(btrim(p_new_due_time), ''), v_task.due_time),
            snoozed_until = NULL,
-           custom_reminder_at = NULL,
+           reminder = CASE
+             WHEN p_reschedule_reminder IS NOT NULL
+                  AND jsonb_typeof(p_reschedule_reminder->'reminder') = 'boolean'
+               THEN (p_reschedule_reminder->'reminder')::boolean
+             ELSE v_task.reminder
+           END,
+           reminder_time = CASE
+             WHEN p_reschedule_reminder IS NOT NULL
+               THEN COALESCE(NULLIF(btrim(p_reschedule_reminder->>'reminder_time'), ''), v_task.reminder_time)
+             ELSE v_task.reminder_time
+           END,
+           reminder_offset_hours = CASE
+             WHEN p_reschedule_reminder IS NOT NULL THEN v_reminder_offset
+             ELSE v_task.reminder_offset_hours
+           END,
+           custom_reminder_at = v_custom_reminder_at,
+           next_action_type = COALESCE(NULLIF(btrim(p_next_action_type), ''), v_task.next_action_type),
+           next_action_payload = COALESCE(p_next_action_payload, v_task.next_action_payload),
            completion_status = COALESCE(p_completion_status, v_task.completion_status),
            completion_outcome = COALESCE(p_completion_outcome, v_task.completion_outcome),
            completion_notes = COALESCE(p_outcome_notes, v_task.completion_notes),
@@ -527,6 +632,25 @@ BEGIN
            updated_by = v_actor_name
      WHERE id = v_task.id
      RETURNING * INTO v_updated_task;
+  END IF;
+
+  IF p_action IN ('complete', 'outcome_reschedule') THEN
+    v_linked_lead_id := COALESCE(
+      v_task.lead_id,
+      CASE
+        WHEN lower(COALESCE(v_task.related_entity_type, '')) IN ('lead', 'leads')
+          THEN v_task.related_entity_id
+        ELSE NULL
+      END
+    );
+
+    IF v_linked_lead_id IS NOT NULL THEN
+      UPDATE public.leads
+         SET status = 'in-progress'
+       WHERE id = v_linked_lead_id
+         AND deleted_at IS NULL
+         AND lower(btrim(COALESCE(status, ''))) = 'new';
+    END IF;
   END IF;
 
   v_event_metadata := jsonb_build_object(
@@ -677,10 +801,10 @@ END;
 $function$;
 
 REVOKE ALL ON FUNCTION public.execute_task_lifecycle_action(
-  text, uuid, text, text, text, text, date, text, text, jsonb, text, boolean
+  text, uuid, text, text, text, text, date, text, text, jsonb, text, boolean, jsonb, text, jsonb, boolean
 ) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.execute_task_lifecycle_action(
-  text, uuid, text, text, text, text, date, text, text, jsonb, text, boolean
+  text, uuid, text, text, text, text, date, text, text, jsonb, text, boolean, jsonb, text, jsonb, boolean
 ) TO authenticated, service_role;
 
 ALTER TABLE public.customers
@@ -691,25 +815,17 @@ ALTER TABLE public.professionals
 
 DO $entity_constraints$
 BEGIN
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'customers_last_follow_up_type_check'
-      AND conrelid = 'public.customers'::regclass
-  ) THEN
-    ALTER TABLE public.customers
-      ADD CONSTRAINT customers_last_follow_up_type_check
-      CHECK (last_follow_up_type IS NULL OR last_follow_up_type IN ('outcome', 'snooze', 'activity'));
-  END IF;
+  ALTER TABLE public.customers
+    DROP CONSTRAINT IF EXISTS customers_last_follow_up_type_check;
+  ALTER TABLE public.customers
+    ADD CONSTRAINT customers_last_follow_up_type_check
+    CHECK (last_follow_up_type IS NULL OR last_follow_up_type IN ('activity', 'outcome', 'completed', 'rescheduled', 'snoozed'));
 
-  IF NOT EXISTS (
-    SELECT 1 FROM pg_constraint
-    WHERE conname = 'professionals_last_follow_up_type_check'
-      AND conrelid = 'public.professionals'::regclass
-  ) THEN
-    ALTER TABLE public.professionals
-      ADD CONSTRAINT professionals_last_follow_up_type_check
-      CHECK (last_follow_up_type IS NULL OR last_follow_up_type IN ('outcome', 'snooze', 'activity'));
-  END IF;
+  ALTER TABLE public.professionals
+    DROP CONSTRAINT IF EXISTS professionals_last_follow_up_type_check;
+  ALTER TABLE public.professionals
+    ADD CONSTRAINT professionals_last_follow_up_type_check
+    CHECK (last_follow_up_type IS NULL OR last_follow_up_type IN ('activity', 'outcome', 'completed', 'rescheduled', 'snoozed'));
 END;
 $entity_constraints$;
 
@@ -759,7 +875,7 @@ BEGIN
             (lower(COALESCE(al.related_entity_type, '')) IN ('customer', 'customers') AND al.related_entity_id = p_customer_id))
        AND lower(al.activity_type) IN ('task_outcome_recorded', 'task_completed', 'task_rescheduled')
     UNION ALL
-    SELECT al.activity_timestamp, 'snooze'::text, 2
+    SELECT al.activity_timestamp, 'snoozed'::text, 2
       FROM public.activity_log AS al
      WHERE (al.customer_id = p_customer_id OR
             (lower(COALESCE(al.related_entity_type, '')) IN ('customer', 'customers') AND al.related_entity_id = p_customer_id))
@@ -780,7 +896,7 @@ BEGIN
        AND lower(COALESCE(t.related_entity_type, '')) IN ('customer', 'customers')
        AND t.related_entity_id = p_customer_id
     UNION ALL
-    SELECT tsh.created_at, 'snooze'::text, 2
+    SELECT tsh.created_at, 'snoozed'::text, 2
       FROM public.task_snooze_history AS tsh
       JOIN public.tasks AS t ON t.id = tsh.task_id
      WHERE t.is_deleted IS FALSE AND t.deleted_at IS NULL
@@ -792,7 +908,7 @@ BEGIN
   LIMIT 1;
 
   IF p_sync_next IS TRUE THEN
-    SELECT min(t.due_date)::timestamp AT TIME ZONE 'Asia/Kolkata'
+    SELECT min(t.due_date)::timestamp AT TIME ZONE 'UTC'
       INTO v_next_ts
       FROM public.tasks AS t
      WHERE lower(COALESCE(t.related_entity_type, '')) IN ('customer', 'customers')
@@ -868,7 +984,7 @@ BEGIN
        AND al.related_entity_id = p_professional_id
        AND lower(al.activity_type) IN ('task_outcome_recorded', 'task_completed', 'task_rescheduled')
     UNION ALL
-    SELECT al.activity_timestamp, 'snooze'::text, 2
+    SELECT al.activity_timestamp, 'snoozed'::text, 2
       FROM public.activity_log AS al
      WHERE lower(COALESCE(al.related_entity_type, '')) IN ('professional', 'professionals')
        AND al.related_entity_id = p_professional_id
@@ -889,7 +1005,7 @@ BEGIN
        AND lower(COALESCE(t.related_entity_type, '')) IN ('professional', 'professionals')
        AND t.related_entity_id = p_professional_id
     UNION ALL
-    SELECT tsh.created_at, 'snooze'::text, 2
+    SELECT tsh.created_at, 'snoozed'::text, 2
       FROM public.task_snooze_history AS tsh
       JOIN public.tasks AS t ON t.id = tsh.task_id
      WHERE t.is_deleted IS FALSE AND t.deleted_at IS NULL
@@ -901,7 +1017,7 @@ BEGIN
   LIMIT 1;
 
   IF p_sync_next IS TRUE THEN
-    SELECT min(t.due_date)::timestamp AT TIME ZONE 'Asia/Kolkata'
+    SELECT min(t.due_date)::timestamp AT TIME ZONE 'UTC'
       INTO v_next_ts
       FROM public.tasks AS t
      WHERE lower(COALESCE(t.related_entity_type, '')) IN ('professional', 'professionals')

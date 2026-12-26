@@ -25,6 +25,7 @@ import {
 } from '@/lib/kanbanGrouping';
 import { resolveToFullName } from '@/lib/staffIdentity';
 import { isEntityTypeMatch } from '@/lib/entityType';
+import { isTerminalTaskStatus } from '@/lib/taskTerminal';
 
 interface TaskKanbanViewProps {
   tasks: Task[];
@@ -199,7 +200,7 @@ export function TaskKanbanView({ tasks, onTaskUpdate, onTaskLifecycleAction, onE
       return;
     }
 
-    if (groupBy === "status" && draggedTask.computedStatus === "Completed" && result.status === "Pending" && onTaskLifecycleAction) {
+    if (groupBy === "status" && isTerminalTaskStatus(draggedTask.status) && result.status === "Pending" && onTaskLifecycleAction) {
       await onTaskLifecycleAction(draggedTask.id, "reopen");
     } else {
       onTaskUpdate(draggedTask.id, result as Partial<Task>);

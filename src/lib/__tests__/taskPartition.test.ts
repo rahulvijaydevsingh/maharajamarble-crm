@@ -183,8 +183,8 @@ describe("shared Lead/Professional/Customer task partition", () => {
         completed_at: status === "Completed" ? "2026-12-04T08:00:00.000Z" : null,
       });
       expect(isCountableActiveTask(task, probeNow)).toBe(false);
-      expect(isTaskActiveAndNotOrphan(task as Parameters<typeof isTaskActiveAndNotOrphan>[0])).toBe(false);
-      expect(isTaskVisibleInHistory(task as Parameters<typeof isTaskVisibleInHistory>[0])).toBe(true);
+      expect(isTaskActiveAndNotOrphan(task as unknown as Parameters<typeof isTaskActiveAndNotOrphan>[0])).toBe(false);
+      expect(isTaskVisibleInHistory(task as unknown as Parameters<typeof isTaskVisibleInHistory>[0])).toBe(true);
     }
   });
 

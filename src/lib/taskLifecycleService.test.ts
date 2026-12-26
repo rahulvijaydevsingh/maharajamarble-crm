@@ -82,6 +82,15 @@ describe("executeTaskLifecycleAction", () => {
       },
       source: "outbox",
       createNextRecurring: false,
+      rescheduleReminder: {
+        reminder: true,
+        reminderTime: "60",
+        reminderOffsetHours: 1,
+        customReminderAt: "2026-12-30T09:30:00+05:30",
+      },
+      nextActionType: "reschedule",
+      nextActionPayload: { due_date: "2026-12-30" },
+      dealReady: true,
     };
 
     await executeTaskLifecycleAction(input);
@@ -121,6 +130,15 @@ describe("executeTaskLifecycleAction", () => {
       },
       p_source: "outbox",
       p_create_next_recurring: false,
+      p_reschedule_reminder: {
+        reminder: true,
+        reminder_time: "60",
+        reminder_offset_hours: 1,
+        custom_reminder_at: "2026-12-30T09:30:00+05:30",
+      },
+      p_next_action_type: "reschedule",
+      p_next_action_payload: { due_date: "2026-12-30" },
+      p_deal_ready: true,
     });
   });
 
@@ -184,10 +202,21 @@ describe("buildDeterministicLinkMutationId", () => {
     expect(first).toBe(second);
     expect(first).toMatch(/^link-professionals:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   });
+
+  it("distinguishes different referral ids when no professional contacts exist", () => {
+    const first = buildDeterministicLinkMutationId("lead-1", [], "professional-1");
+    const second = buildDeterministicLinkMutationId("lead-1", [], "professional-2");
+    const withoutReferral = buildDeterministicLinkMutationId("lead-1", []);
+
+    expect(first).not.toBe(second);
+    expect(first).not.toBe(withoutReferral);
+    expect(buildDeterministicLinkMutationId("lead-1", [], "  Professional-1  ")).toBe(first);
+  });
 });
 
 describe("formatEntityFollowUpBadge", () => {
-  it("shows only snooze as a badge", () => {
+  it("shows snoozed and legacy snooze as a badge", () => {
+    expect(formatEntityFollowUpBadge("snoozed")).toBe("Snoozed");
     expect(formatEntityFollowUpBadge("snooze")).toBe("Snoozed");
     expect(formatEntityFollowUpBadge("outcome")).toBeNull();
     expect(formatEntityFollowUpBadge("activity")).toBeNull();

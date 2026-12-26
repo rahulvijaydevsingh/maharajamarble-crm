@@ -154,6 +154,12 @@ export function isCountableActiveTask(
 ): boolean {
   if (!task || task.is_deleted === true) return false;
 
+  // Raw terminal statuses are always excluded, before the computed status can mask them.
+  if (isTerminalTaskStatus(task.status)) return false;
+
+  // A Lead-owned task with a missing joined lead row is an orphan, never active work.
+  if (isLeadOwnedTask(task) && task.lead_id != null && task.lead === null) return false;
+
   const computedStatus = calculateTaskStatus(task, now);
   if (isTerminalTaskStatus(computedStatus)) return false;
 

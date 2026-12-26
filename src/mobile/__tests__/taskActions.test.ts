@@ -325,7 +325,7 @@ describe('Desktop and Mobile completion parity', () => {
 
     expect(useTasksSource).not.toContain('syncCustomerFollowUpDates');
     expect(useTasksSource).toContain('runTaskLifecycleAction');
-    expect(desktopSource).toContain('executeTaskLifecycleAction');
+    expect(desktopSource).toContain('runTaskLifecycleAction');
     expect(mobileSource).toContain('runTaskLifecycleAction({');
     expect(mobileSource).toContain("createTaskMutationId('outbox-task')");
     expect(outboxSource).toContain('clientMutationId: mutation.client_mutation_id');
@@ -363,7 +363,7 @@ describe('Desktop and Mobile completion parity', () => {
     expect(mobileSource).not.toContain("functions.invoke('run-automations'");
     expect(mobileSource).not.toContain('addReminder(');
     expect(mobileSource).not.toContain('deleteReminder(');
-    expect(mobileSource).toContain('The Postgres task trigger owns the task-scoped reminder lifecycle');
+    expect(mobileSource).toContain("action: 'outcome_reschedule'");
     expect(mobileSource).toContain('completion_status: completionStatus');
     expect(mobileSource).toContain('attempt_count: attemptCount');
     expect(mobileSource).toContain('updates.closed_at = nowIso');

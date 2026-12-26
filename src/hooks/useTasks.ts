@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
-import { addDays, addWeeks, addMonths, addYears } from "date-fns";
 import { calculateTaskStatus, TaskStatus } from "@/lib/taskStatusService";
 import { useLogActivity } from "@/hooks/useActivityLog";
 import { useAuth } from "@/contexts/AuthContext";
@@ -176,24 +175,96 @@ type TasksContextValue = ReturnType<typeof useTasksStore>;
 
 const TasksContext = createContext<TasksContextValue | undefined>(undefined);
 
-// Helper function to calculate next due date based on recurrence settings
+// Matches the SQL lifecycle engine weekday vocabulary (ISO 1=Monday ... 7=Sunday).
+const RECURRENCE_WEEKDAY_TO_ISO: Record<string, number> = {
+  monday: 1, mon: 1, "1": 1,
+  tuesday: 2, tue: 2, tues: 2, "2": 2,
+  wednesday: 3, wed: 3, "3": 3,
+  thursday: 4, thu: 4, thur: 4, thurs: 4, "4": 4,
+  friday: 5, fri: 5, "5": 5,
+  saturday: 6, sat: 6, "6": 6,
+  sunday: 7, sun: 7, "0": 7, "7": 7,
+};
+
+function parseDateOnlyUtc(dateStr: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec((dateStr ?? "").trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return null;
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function formatUtcDateOnly(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function isoWeekdayUtc(date: Date): number {
+  const day = date.getUTCDay();
+  return day === 0 ? 7 : day;
+}
+
+// Helper function to calculate next due date based on recurrence settings.
+// Weekly selection and monthly month-end clamping mirror execute_task_lifecycle_action.
 function calculateNextDueDate(
   baseDateStr: string,
   frequency: string,
   interval: number,
-  daysOfWeek?: string[] | null
+  daysOfWeek?: string[] | null,
+  dayOfMonth?: number | null
 ): string {
-  const baseDate = new Date(baseDateStr);
+  const baseDate = parseDateOnlyUtc(baseDateStr);
+  if (!baseDate) return baseDateStr;
+  const safeInterval = Math.max(Math.trunc(Number(interval) || 1), 1);
+  const DAY_MS = 86_400_000;
 
   switch (frequency) {
     case "daily":
-      return addDays(baseDate, interval).toISOString().split("T")[0];
-    case "weekly":
-      return addWeeks(baseDate, interval).toISOString().split("T")[0];
-    case "monthly":
-      return addMonths(baseDate, interval).toISOString().split("T")[0];
-    case "yearly":
-      return addYears(baseDate, interval).toISOString().split("T")[0];
+      return formatUtcDateOnly(new Date(baseDate.getTime() + safeInterval * DAY_MS));
+    case "weekly": {
+      const selectedWeekdays = (daysOfWeek ?? [])
+        .map((day) => RECURRENCE_WEEKDAY_TO_ISO[String(day ?? "").trim().toLowerCase()])
+        .filter((day): day is number => typeof day === "number");
+      const baseWeekday = isoWeekdayUtc(baseDate);
+      const nextWeekday = selectedWeekdays
+        .filter((day) => day > baseWeekday)
+        .sort((left, right) => left - right)[0];
+      if (nextWeekday !== undefined) {
+        return formatUtcDateOnly(new Date(baseDate.getTime() + (nextWeekday - baseWeekday) * DAY_MS));
+      }
+      if (selectedWeekdays.length > 0) {
+        const firstWeekday = Math.min(...selectedWeekdays);
+        const mondayOfBaseWeek = new Date(baseDate.getTime() - (baseWeekday - 1) * DAY_MS);
+        return formatUtcDateOnly(new Date(
+          mondayOfBaseWeek.getTime() + (safeInterval * 7 + (firstWeekday - 1)) * DAY_MS,
+        ));
+      }
+      return formatUtcDateOnly(new Date(baseDate.getTime() + safeInterval * 7 * DAY_MS));
+    }
+    case "monthly": {
+      const targetMonthStart = new Date(
+        Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth() + safeInterval, 1),
+      );
+      const daysInTargetMonth = new Date(
+        Date.UTC(targetMonthStart.getUTCFullYear(), targetMonthStart.getUTCMonth() + 1, 0),
+      ).getUTCDate();
+      const requestedDay = dayOfMonth != null && Number.isFinite(Number(dayOfMonth))
+        ? Math.trunc(Number(dayOfMonth))
+        : baseDate.getUTCDate();
+      const clampedDay = Math.min(Math.max(requestedDay, 1), daysInTargetMonth);
+      return formatUtcDateOnly(new Date(
+        Date.UTC(targetMonthStart.getUTCFullYear(), targetMonthStart.getUTCMonth(), clampedDay),
+      ));
+    }
+    case "yearly": {
+      const targetYear = baseDate.getUTCFullYear() + safeInterval;
+      const targetMonth = baseDate.getUTCMonth();
+      const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+      const clampedDay = Math.min(baseDate.getUTCDate(), daysInTargetMonth);
+      return formatUtcDateOnly(new Date(Date.UTC(targetYear, targetMonth, clampedDay)));
+    }
     default:
       return baseDateStr;
   }
@@ -598,6 +669,39 @@ function useTasksStore() {
     }
   };
 
+  /**
+   * Mirrors a completed task onto its linked KIT touch.
+   * KIT sync is non-critical — a failure never blocks the task write.
+   */
+  const syncCompletedKitTouch = async (
+    taskId: string,
+    actorFullName: string,
+    completion?: { outcome?: string | null; notes?: string | null },
+  ) => {
+    void actorFullName;
+    try {
+      const { data: linkedTouch } = await supabase
+        .from('kit_touches')
+        .select('id')
+        .eq('linked_task_id', taskId)
+        .maybeSingle();
+
+      if (linkedTouch) {
+        await supabase
+          .from('kit_touches')
+          .update({
+            status: 'completed',
+            outcome: completion?.outcome || 'completed_via_task',
+            outcome_notes: completion?.notes || null,
+            completed_at: new Date().toISOString(),
+          })
+          .eq('id', linkedTouch.id);
+      }
+    } catch (_kitErr) {
+      // KIT sync is non-critical — do not throw
+    }
+  };
+
   const updateTask = async (id: string, updates: Partial<TaskInsert> & { completed_at?: string | null; snoozed_until?: string | null }, options?: { skipReassignNotification?: boolean }) => {
     try {
       const prevTask = tasks.find((t) => t.id === id) || null;
@@ -726,27 +830,10 @@ function useTasksStore() {
       }
       // The Postgres task trigger is the sole writer for task reminders.
       if (updates.status === 'Completed') {
-        try {
-          const { data: linkedTouch } = await supabase
-            .from('kit_touches')
-            .select('id')
-            .eq('linked_task_id', id)
-            .maybeSingle();
-
-          if (linkedTouch) {
-            await supabase
-              .from('kit_touches')
-              .update({
-                status: 'completed',
-                outcome: (updates as TaskCompletionUpdates).completion_outcome || 'completed_via_task',
-                outcome_notes: (updates as TaskCompletionUpdates).completion_notes || null,
-                completed_at: new Date().toISOString(),
-              })
-              .eq('id', linkedTouch.id);
-          }
-        } catch (_kitErr) {
-          // KIT sync is non-critical — do not throw
-        }
+        await syncCompletedKitTouch(id, actorFullName, {
+          outcome: (updates as TaskCompletionUpdates).completion_outcome ?? null,
+          notes: (updates as TaskCompletionUpdates).completion_notes ?? null,
+        });
       }
 
       // KIT ↔ Task sync: reschedule (due_date changed) syncs to linked kit_touch
@@ -996,8 +1083,6 @@ function useTasksStore() {
         if (isEntityTypeMatch(task.related_entity_type, "lead") && task.related_entity_id) {
           affectedLeadIds.add(task.related_entity_id);
         }
-        if (isEntityTypeMatch(task.related_entity_type, "customer") && task.related_entity_id) {
-        }
       }
       void refreshLeadsByIds(Array.from(affectedLeadIds));
 
@@ -1066,7 +1151,8 @@ function useTasksStore() {
       baseDate,
       task.recurrence_frequency || "daily",
       task.recurrence_interval || 1,
-      task.recurrence_days_of_week
+      task.recurrence_days_of_week,
+      task.recurrence_day_of_month
     );
   };
 
@@ -1145,9 +1231,23 @@ function useTasksStore() {
 
     if (result.child_task_id) {
       await fetchTasks();
-    } else if (serverTask.lead_id) {
-      void refreshLeadsByIds([serverTask.lead_id]);
     }
+
+    if (input.action === "complete") {
+      const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null) ?? "";
+      await syncCompletedKitTouch(serverTask.id, actorFullName, {
+        outcome: serverTask.completion_outcome ?? null,
+        notes: serverTask.completion_notes ?? null,
+      });
+    }
+
+    // Linked leads always refresh, even when a child task was created.
+    const leadIds = new Set<string>();
+    if (serverTask.lead_id) leadIds.add(serverTask.lead_id);
+    if (isEntityTypeMatch(serverTask.related_entity_type, "lead") && serverTask.related_entity_id) {
+      leadIds.add(serverTask.related_entity_id);
+    }
+    if (leadIds.size > 0) void refreshLeadsByIds(Array.from(leadIds));
 
     return result;
   };

@@ -127,6 +127,10 @@ export function buildProfessionalLinkRetryMutation(
     designation: candidate.designation,
     isPrimaryContact: candidate.isPrimaryContact,
   }));
+  const referredByRecord = asRecord(payload.referred_by);
+  const referredById = typeof referredByRecord?.id === "string" && referredByRecord.id.trim()
+    ? referredByRecord.id.trim()
+    : null;
   return {
     clientMutationId: buildDeterministicLinkMutationId(
       lead.id,
@@ -135,6 +139,7 @@ export function buildProfessionalLinkRetryMutation(
         phone: contact.phone,
         role: contact.role,
       })),
+      referredById,
     ),
     kind: "link_lead_professionals",
     label: "Retry professional links",

@@ -101,7 +101,11 @@ describe("offline queued professional lead replay", () => {
     expect(result).toEqual({ id: "lead-2" });
     expect(addLead).toHaveBeenCalledTimes(1);
     expect(registerProfessionalLink).toHaveBeenCalledTimes(1);
-    expect(onLinkFailure).toHaveBeenCalledWith(linkError);
+    expect(onLinkFailure).toHaveBeenCalledWith(linkError, { id: "lead-2" }, {
+      name: "B. Architect",
+      designation: "architect",
+      phone: "9876543210",
+    });
   });
 
   it("repairs professional links for a recovered lead without calling addLead again", async () => {

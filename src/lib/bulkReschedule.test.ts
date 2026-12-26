@@ -449,6 +449,6 @@ describe("source-level bulk reschedule UX locks (PR #164)", () => {
     expect(bulkBlock).toContain("scheduled_time: plan.newDueTime");
     expect(bulkBlock).toContain("refreshLeadsByIds");
     expect(bulkBlock).not.toContain("syncLeadFollowUpDates");
-    expect(bulkBlock).toContain("syncCustomerFollowUpDates");
+    expect(bulkBlock).not.toContain("syncCustomerFollowUpDates");
   });
 });

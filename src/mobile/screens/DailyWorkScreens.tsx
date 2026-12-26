@@ -2003,26 +2003,20 @@ export const TaskDetailSheet: React.FC<{
     setActionError(null);
     setBusy(true);
     try {
-      const updates: Partial<TaskInsert> & { completed_at?: string | null; snoozed_until?: string | null } = {
-        due_date: dateStr,
-        due_time: timeStr,
-        snoozed_until: null,
-        custom_reminder_at: null,
-        reminder: reminderOn,
-        reschedule_reason: rescheduleReason.trim(),
-        reschedule_count: (liveTask.reschedule_count ?? 0) + 1,
-      };
-      if (liveTask.status === TASK_STATUS_COMPLETED) {
-        updates.status = TASK_STATUS_PENDING;
-        updates.completed_at = null;
-      }
+      const lifecycleInput = buildMobileTaskLifecycleInput({
+        action: 'outcome_reschedule',
+        taskId: task.id,
+        newDueDate: dateStr,
+        newDueTime: timeStr || null,
+        rescheduleReason: rescheduleReason.trim(),
+      });
       if (!isOnline) {
         // The device is offline — the write is parked and replayed later.
         const queued = enqueue({
           clientMutationId: createTaskMutationId('outbox-task'),
           kind: 'task_action',
           label: `Reschedule task · ${task.title}`,
-          payload: { taskId: task.id, updates },
+          payload: { taskId: task.id, action: 'outcome_reschedule', lifecycleInput },
         });
         // A refused mutation was never stored — the update would be lost.
         if (queued.status === 'full') {
@@ -2037,8 +2031,10 @@ export const TaskDetailSheet: React.FC<{
         return;
       }
 
-      // The Postgres task trigger owns the task-scoped reminder lifecycle.
-      await updateTask(task.id, updates);
+      await runTaskLifecycleAction({
+        ...lifecycleInput,
+        clientMutationId: createTaskMutationId('mobile-task'),
+      });
       await recordReschedule(liveTask.due_date ?? null, dateStr);
       onClose();
     } catch (error) {
@@ -2062,7 +2058,7 @@ export const TaskDetailSheet: React.FC<{
       ? 'cancel'
       : status === TASK_STATUS_COMPLETED
         ? 'complete'
-        : status === TASK_STATUS_PENDING && liveTask.status === TASK_STATUS_COMPLETED
+        : status === TASK_STATUS_PENDING && isTerminalTaskStatus(liveTask.status)
           ? 'reopen'
           : null;
     const lifecycleInput = lifecycleAction
@@ -2534,6 +2530,7 @@ export const CallOutcomeSheet: React.FC<{
     handoff: PendingTaskCompletionHandoff,
   ) => void;
 }> = ({ open, mode = 'call', openedAfterCall, target, onDismiss, onBeginCall, onTaskClosed, onLeadLifecycleAction }) => {
+  const { toast } = useToast();
   const { leads } = useLeads();
   const { tasks, updateTask, runTaskLifecycleAction, createNextRecurringInstance, addTask } = useTasks();
   const { isOnline, enqueue } = useWeakSignalOutbox();
@@ -2866,6 +2863,9 @@ export const CallOutcomeSheet: React.FC<{
           newDueDate: taskAction === 'reschedule' ? dateStr : null,
           newDueTime: taskAction === 'reschedule' ? timeStr : null,
           rescheduleReason: taskAction === 'reschedule' ? rescheduleReason.trim() : null,
+          rescheduleReminder: taskAction === 'reschedule' ? { reminder: reminderAlarm } : null,
+          nextActionType: taskAction,
+          nextActionPayload,
           followUp: shouldCreateFollowUp ? {
             title: followUpTitle.trim(),
             type: followUpTaskType,

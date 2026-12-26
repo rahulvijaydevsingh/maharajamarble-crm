@@ -32,6 +32,13 @@ export interface TaskLifecycleFollowUpInput {
   recurrenceOccurrencesLimit?: number | null;
 }
 
+export interface TaskLifecycleRescheduleReminderInput {
+  reminder?: boolean;
+  reminderTime?: string | null;
+  reminderOffsetHours?: number | null;
+  customReminderAt?: string | null;
+}
+
 export interface TaskLifecycleInput {
   action: TaskLifecycleAction;
   taskId: string;
@@ -45,6 +52,10 @@ export interface TaskLifecycleInput {
   followUp?: TaskLifecycleFollowUpInput | null;
   source?: TaskLifecycleSource;
   createNextRecurring?: boolean;
+  rescheduleReminder?: TaskLifecycleRescheduleReminderInput | null;
+  nextActionType?: string | null;
+  nextActionPayload?: Record<string, unknown> | null;
+  dealReady?: boolean;
 }
 
 export interface TaskLifecycleResult {
@@ -147,6 +158,19 @@ function toFollowUpRpcValue(
   };
 }
 
+function toRescheduleReminderRpcValue(
+  value: TaskLifecycleRescheduleReminderInput | null | undefined,
+): Record<string, unknown> | null {
+  if (!value) return null;
+
+  return {
+    reminder: value.reminder ?? false,
+    reminder_time: nullableText(value.reminderTime),
+    reminder_offset_hours: value.reminderOffsetHours ?? null,
+    custom_reminder_at: nullableText(value.customReminderAt),
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -201,6 +225,7 @@ function hash32(value: string, seed: number): number {
 export function buildDeterministicLinkMutationId(
   leadId: string,
   contacts: readonly { id?: string | null; phone?: string | null; role?: string | null }[],
+  referralId?: string | null,
 ): string {
   const normalizedContacts = contacts
     .map((contact) => [
@@ -210,7 +235,9 @@ export function buildDeterministicLinkMutationId(
     ].join("|"))
     .sort();
 
-  const canonical = leadId.trim().toLowerCase() + "||" + normalizedContacts.join("||");
+  const trimmedReferralId = referralId?.trim().toLowerCase() ?? "";
+  const canonical = leadId.trim().toLowerCase() + "||" + normalizedContacts.join("||")
+    + (trimmedReferralId ? "||ref:" + trimmedReferralId : "");
   const seeds = [2166136261, 2246822519, 3266489917, 668265263];
   const hex = seeds
     .map((seed) => hash32(canonical, seed).toString(16).padStart(8, "0"))
@@ -255,6 +282,10 @@ function toLifecycleRpcArgs(input: TaskLifecycleInput): Record<string, unknown> 
     p_follow_up: toFollowUpRpcValue(input.followUp),
     p_source: input.source ?? "desktop",
     p_create_next_recurring: input.followUp ? false : (input.createNextRecurring ?? true),
+    p_reschedule_reminder: toRescheduleReminderRpcValue(input.rescheduleReminder),
+    p_next_action_type: nullableText(input.nextActionType),
+    p_next_action_payload: input.nextActionPayload ?? null,
+    p_deal_ready: input.dealReady ?? false,
   };
 }
 
@@ -309,5 +340,5 @@ export async function snoozeTaskViaLifecycle(
 export function formatEntityFollowUpBadge(
   lastFollowUpType: string | null | undefined,
 ): "Snoozed" | null {
-  return lastFollowUpType === "snooze" ? "Snoozed" : null;
+  return lastFollowUpType === "snoozed" || lastFollowUpType === "snooze" ? "Snoozed" : null;
 }
