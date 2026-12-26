@@ -25,4 +25,4 @@ BEGIN
       );
   END IF;
 END;
-$;
+$$;

@@ -16,13 +16,19 @@ describe("PR #189 field-operations and attribution hardening contracts", () => {
   });
   it("tracks location provenance and clears a photo-derived location after the last photo is removed", () => {
     const mobile = source("src/mobile/screens/LeadScreens.tsx");
-    expect(mobile).toContain("setLocationSource('live_gps_button')");
-    expect(mobile).toContain("setLocationSource((current) => current === 'live_gps_button' ? current : 'live_gps_photo_pick')");
+    expect(mobile).not.toContain("setLocationSource('live_gps_button');");
+    expect(mobile).toContain("captureGpsForCurrentLead(requestId, 'live_gps_button')");
+    expect(mobile).toContain("captureGpsForCurrentLead(requestId, 'live_gps_photo_pick')");
+    expect(mobile).toContain("source === 'live_gps_button' ? 'live_gps_button' : (current === 'live_gps_button' ? current : 'live_gps_photo_pick')");
+    expect(mobile).toContain("applyLiveGpsLocationSource(pending.source)");
+    expect(mobile).toContain("!plusCode.trim() && (rawLocationSource === 'live_gps_button' || rawLocationSource === 'live_gps_photo_pick')");
     expect(mobile).toContain("remainingPhotos.length === 0 && locationSource === 'live_gps_photo_pick'");
     expect(mobile).toContain("setPlusCodeValue('')");
     expect(mobile).toContain("location_source: resolvedLocationSource");
+    expect(mobile).toContain("updatePayloadWithLocation");
     expect(mobile).toContain("staged_photo_count: stagedAttachments.filter((attachment) => attachment.type === 'image').length");
     expect(mobile).toContain("setLocationSource(e.target.value.trim() ? 'manual_plus_code' : null)");
+    expect(mobile).toContain("setLocationSource(e.target.value.trim() ? 'manual_address' : null)");
   });
   it("keeps all six backlog fixes on canonical full_name selectors and writers", () => {
     for (const path of [
@@ -36,7 +42,10 @@ describe("PR #189 field-operations and attribution hardening contracts", () => {
     }
     const backups = source("src/hooks/useBackupJobs.ts");
     expect(backups).toContain("resolveSafeStaffName(profile?.full_name ?? null, null)");
-    expect(backups).toContain("variant: 'destructive'");
+    expect(backups).not.toContain("useToast");
+    expect(backups).not.toContain("variant: 'destructive'");
+    const backupPanel = source("src/components/settings/BackupRestorePanel.tsx");
+    expect(backupPanel).toContain('toast({ title: "Could not start backup", description: msg, variant: "destructive" });');
     const smartLead = source("src/components/leads/EditSmartLeadForm.tsx");
     expect(smartLead).toContain("resolveSafeStaffName(assignedMember?.name ?? null, null)");
     expect(smartLead).toContain("assigned_to: assignedToName");
@@ -51,14 +60,17 @@ describe("PR #189 field-operations and attribution hardening contracts", () => {
     expect(edge).not.toContain("assigned_to: transferToEmail");
     expect(edge).toContain('if (targetUserId === requestingUser.id)');
     expect(edge).toContain('roleRow?.role !== "super_admin" && roleRow?.role !== "admin"');
+    expect(edge).toContain('if (adminProfile?.is_active !== true) return jsonError("Inactive admin account", 403);');
+    expect(edge).toContain('if (reassignProfile.is_active !== true)');
+    expect(edge).toContain('Another active staff member shares this full name; rename one profile before deleting.');
   });
   it("keeps migration DDL forward-only and out of generated Supabase types", () => {
     const migration = source("supabase/migrations/20261226120000_lead_location_source_provenance.sql");
     expect(migration.startsWith("SET LOCAL lock_timeout = '5s';")).toBe(true);
-    expect(migration).toContain("ALTER TABLE public.leads ADD COLUMN IF NOT EXISTS location_source text;");
+    expect(migration).toMatch(/ALTER TABLE public\.leads\s+ADD COLUMN IF NOT EXISTS location_source text;/);
     expect(migration).toContain("leads_location_source_check");
     expect(migration).not.toContain("CREATE TRIGGER");
-    expect(migration).toContain("\\nEND;\\n$;");
+    expect(migration).toContain("\nEND;\n$$;");
     const staffSelect = source("src/lib/staffSelect.ts");
     expect(staffSelect).toContain("if (!matched) return null;");
   });

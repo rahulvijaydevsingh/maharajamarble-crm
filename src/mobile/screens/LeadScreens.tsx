@@ -640,6 +640,7 @@ export const MobileLeadForm: React.FC<{
   const [gpsAccuracyM, setGpsAccuracyM] = useState(0);
   const [pendingLocationReview, setPendingLocationReview] = useState<{
     plusCode: string; lat: number; lng: number; accuracyM: number;
+    source: 'live_gps_button' | 'live_gps_photo_pick';
   } | null>(null);
   const [savingLocationReview, setSavingLocationReview] = useState(false);
   const [locationReviewError, setLocationReviewError] = useState<string | null>(null);
@@ -1312,7 +1313,16 @@ export const MobileLeadForm: React.FC<{
     );
   };
 
-  const captureGpsForCurrentLead = (requestId: number): Promise<MobileGpsCaptureResult> => {
+  const applyLiveGpsLocationSource = (source: 'live_gps_button' | 'live_gps_photo_pick') => {
+    setLocationSource((current) =>
+      source === 'live_gps_button' ? 'live_gps_button' : (current === 'live_gps_button' ? current : 'live_gps_photo_pick'),
+    );
+  };
+
+  const captureGpsForCurrentLead = (
+    requestId: number,
+    source: 'live_gps_button' | 'live_gps_photo_pick',
+  ): Promise<MobileGpsCaptureResult> => {
     setGpsState('locating');
     setGpsError(null);
     setLocationReviewError(null);
@@ -1345,9 +1355,11 @@ export const MobileLeadForm: React.FC<{
           lat: result.lat,
           lng: result.lng,
           accuracyM: result.accuracyM,
+          source,
         });
         // A matching GPS fix verifies the saved value without requiring an overwrite.
         if (isSamePlusCode(plusCodeValueRef.current, result.plusCode)) {
+          applyLiveGpsLocationSource(source);
           applyFieldVisitSourceForLocation();
         }
         return;
@@ -1356,6 +1368,7 @@ export const MobileLeadForm: React.FC<{
       setPlusCodeValue(result.plusCode);
       setSiteLat(result.lat);
       setSiteLng(result.lng);
+      applyLiveGpsLocationSource(source);
       applyFieldVisitSourceForLocation();
     }).catch(() => {
       if (gpsRequestIdRef.current !== requestId || !mountedRef.current) return;
@@ -1370,11 +1383,10 @@ export const MobileLeadForm: React.FC<{
   };
 
   const handleUseCurrentLocation = () => {
-    setLocationSource('live_gps_button');
     const requestId = ++gpsRequestIdRef.current;
     inFlightGpsRef.current = null;
     gpsPendingRef.current = false;
-    void captureGpsForCurrentLead(requestId);
+    void captureGpsForCurrentLead(requestId, 'live_gps_button');
   };
 
   const handleConfirmLocationReview = async () => {
@@ -1396,6 +1408,7 @@ export const MobileLeadForm: React.FC<{
         setPlusCodeValue(pending.plusCode);
         applyFieldVisitSourceForLocation();
       }
+      applyLiveGpsLocationSource(pending.source);
       setSiteLat(pending.lat);
       setSiteLng(pending.lng);
       setPendingLocationReview(null);
@@ -1427,8 +1440,7 @@ export const MobileLeadForm: React.FC<{
     inFlightGpsRef.current = null;
     gpsPendingRef.current = false;
     if (isSitePhotoImageFile(rawFile)) {
-      setLocationSource((current) => current === 'live_gps_button' ? current : 'live_gps_photo_pick');
-      void captureGpsForCurrentLead(requestId);
+      void captureGpsForCurrentLead(requestId, 'live_gps_photo_pick');
     } else {
       setGpsState('idle');
       setGpsError(null);
@@ -2088,8 +2100,12 @@ export const MobileLeadForm: React.FC<{
       }
     }
 
-      const resolvedLocationSource = locationSource
+      const rawLocationSource = locationSource
         ?? (!plusCode.trim() && siteLocation.trim() ? 'manual_address' : null);
+      const resolvedLocationSource =
+        !plusCode.trim() && (rawLocationSource === 'live_gps_button' || rawLocationSource === 'live_gps_photo_pick')
+          ? (siteLocation.trim() ? 'manual_address' : null)
+          : rawLocationSource;
       if (resolvedLocationSource !== locationSource) setLocationSource(resolvedLocationSource);
       const payload = {
         ...toLeadInsert(formInput, attributionName, actorName),
@@ -2126,6 +2142,10 @@ export const MobileLeadForm: React.FC<{
               actorName,
             )
           : null;
+      const updatePayloadWithLocation =
+        updatePayload && editingLead && resolvedLocationSource !== (editingLead.location_source ?? null)
+          ? { ...updatePayload, location_source: resolvedLocationSource }
+          : updatePayload;
 
       // Offline first: the write is parked on the device and replayed by the
       // outbox as soon as the connection is back. The user is told what
@@ -2146,7 +2166,7 @@ export const MobileLeadForm: React.FC<{
           payload:
             mode === 'create'
               ? { lead: { ...payload, status: 'new' }, offline_attachments: offlineAttachments }
-              : { leadId: editingLead?.id, updates: updatePayload ?? payload },
+              : { leadId: editingLead?.id, updates: updatePayloadWithLocation ?? payload },
         });
         // A refused mutation was never stored — the outbox already showed the
         // destructive "queue full" toast. The form stays open with its draft.
@@ -2172,10 +2192,10 @@ export const MobileLeadForm: React.FC<{
             ...payload,
             status: 'new',
           } as unknown as LeadInsert);
-        } else if (editingLead && updatePayload) {
+        } else if (editingLead && updatePayloadWithLocation) {
           savedLead = await updateLead(
             editingLead.id,
-            updatePayload as unknown as Partial<LeadInsert>,
+            updatePayloadWithLocation as unknown as Partial<LeadInsert>,
           );
         }
       } catch (saveError) {
@@ -2817,6 +2837,9 @@ export const MobileLeadForm: React.FC<{
               value={siteLocation}
               onChange={(e) => {
                 setSiteLocation(e.target.value);
+                if (locationSource === 'professional_address_prefill') {
+                  setLocationSource(e.target.value.trim() ? 'manual_address' : null);
+                }
                 setErrors((prev) => ({ ...prev, siteLocation: '' }));
               }}
               placeholder="Plot / Villa / Sector, City"

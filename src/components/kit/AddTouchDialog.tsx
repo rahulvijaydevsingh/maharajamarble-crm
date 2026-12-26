@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -60,12 +60,13 @@ export function AddTouchDialog({
   const { staffMembers } = useActiveStaff();
   const staffGroups = buildCanonicalStaffGroups(staffMembers);
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
-    setAssignedTo((current) =>
-      resolveCanonicalStaffOptionName(staffMembers, current || defaultAssignee) ?? '',
-    );
-  }, [defaultAssignee, open, staffMembers]);
+    if (open && !wasOpenRef.current) {
+      setAssignedTo(resolveCanonicalStaffOptionName(staffMembers, defaultAssignee) ?? '');
+    }
+    wasOpenRef.current = open;
+  }, [open, defaultAssignee, staffMembers]);
 
   const handleSubmit = async () => {
     if (!scheduledDate) return;
@@ -94,7 +95,8 @@ export function AddTouchDialog({
     setMethod('call');
     setScheduledDate(addDays(new Date(), 1));
     setScheduledTime('');
-    setAssignedTo(resolveCanonicalStaffOptionName(staffMembers, defaultAssignee) ?? '');    setCreateTask(false);
+    setAssignedTo(resolveCanonicalStaffOptionName(staffMembers, defaultAssignee) ?? '');
+    setCreateTask(false);
     setTaskTitle('');
     setCreateReminder(false);
     onOpenChange(false);

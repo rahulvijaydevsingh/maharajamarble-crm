@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -48,16 +48,28 @@ export function EditTouchDialog({
 
   const { staffMembers } = useActiveStaff();
   const staffGroups = buildCanonicalStaffGroups(staffMembers);
+  const assigneeTouchedRef = useRef(false);
 
-  // Initialize form when touch changes
+  // Initialize the form only when the edited touch changes, never on a
+  // background staff refresh.
   useEffect(() => {
-    if (touch) {
-      setMethod(touch.method);
-      setScheduledDate(parseISO(touch.scheduled_date));
-      setScheduledTime(touch.scheduled_time || '');
-      setAssignedTo(resolveCanonicalStaffOptionName(staffMembers, touch.assigned_to) ?? '');
-    }
-  }, [touch, staffMembers]);
+    if (!touch) return;
+    setMethod(touch.method);
+    setScheduledDate(parseISO(touch.scheduled_date));
+    setScheduledTime(touch.scheduled_time || '');
+    setAssignedTo(touch.assigned_to ?? '');
+    assigneeTouchedRef.current = false;
+  }, [touch]);
+
+  // Normalize the assignee selector value without touching other fields.
+  useEffect(() => {
+    if (!touch) return;
+    setAssignedTo((current) => {
+      const resolved = resolveCanonicalStaffOptionName(staffMembers, current);
+      if (resolved) return resolved;
+      return assigneeTouchedRef.current ? current : '';
+    });
+  }, [touch?.id, staffMembers]);
 
   const handleSubmit = async () => {
     if (!scheduledDate) return;
@@ -142,7 +154,13 @@ export function EditTouchDialog({
 
           <div className="space-y-2">
             <Label>Assigned To</Label>
-            <Select value={assignedTo} onValueChange={setAssignedTo}>
+            <Select
+              value={assignedTo}
+              onValueChange={(value) => {
+                assigneeTouchedRef.current = true;
+                setAssignedTo(value);
+              }}
+            >
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>

@@ -351,7 +351,13 @@ export function CalendarEventCard({
         </Popover>
 
         {/* Reassign Popover */}
-        <Popover open={reassignOpen} onOpenChange={setReassignOpen}>
+        <Popover
+          open={reassignOpen}
+          onOpenChange={(nextOpen) => {
+            setReassignOpen(nextOpen);
+            if (!nextOpen) setSelectedAssignee("");
+          }}
+        >
           <PopoverContent className="w-64" align="start">
             <div className="space-y-2">
               <Label className="text-sm font-medium">Reassign To</Label>
@@ -520,7 +526,13 @@ export function CalendarEventCard({
       </Popover>
 
       {/* Reassign Popover */}
-      <Popover open={reassignOpen} onOpenChange={setReassignOpen}>
+      <Popover
+        open={reassignOpen}
+        onOpenChange={(nextOpen) => {
+          setReassignOpen(nextOpen);
+          if (!nextOpen) setSelectedAssignee("");
+        }}
+      >
         <PopoverContent className="w-64" align="start">
           <div className="space-y-2">
             <Label className="text-sm font-medium">Reassign To</Label>

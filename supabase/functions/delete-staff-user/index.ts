@@ -39,6 +39,10 @@ serve(async (req) => {
     if (roleError || (roleRow?.role !== "super_admin" && roleRow?.role !== "admin")) {
       return jsonError("Only admins can delete staff", 403);
     }
+    const { data: adminProfile, error: adminProfileError } = await supabase
+      .from("profiles").select("is_active").eq("id", requestingUser.id).maybeSingle();
+    if (adminProfileError) throw adminProfileError;
+    if (adminProfile?.is_active !== true) return jsonError("Inactive admin account", 403);
 
     const body = await req.json();
     const userIdResult = validateUUID(body.user_id, "user_id");
@@ -62,12 +66,25 @@ serve(async (req) => {
     if (!isCanonicalStaffFullName(targetFullName)) {
       return jsonError("Reassignment target must have a valid canonical profiles.full_name", 400);
     }
-    if (reassignProfile.is_active === false) return jsonError("Reassignment target must be an active staff member", 400);
+    if (reassignProfile.is_active !== true) return jsonError("Reassignment target must be an active staff member", 400);
 
     const deletedFullName = typeof deletedProfile.full_name === "string" ? deletedProfile.full_name.trim() : "";
     const deletedEmail = typeof deletedProfile.email === "string" ? deletedProfile.email.trim() : "";
     const deletedLookupValues = Array.from(new Set([deletedFullName, deletedEmail].filter((value) => value.length > 0)));
     if (deletedLookupValues.length === 0) return jsonError("Deleted staff profile has no searchable identity", 400);
+
+    if (deletedFullName.length > 0) {
+      const normalizedDeletedName = deletedFullName.toLowerCase();
+      const { data: otherActiveProfiles, error: otherActiveProfilesError } = await supabase
+        .from("profiles").select("id, full_name").eq("is_active", true).neq("id", targetUserId);
+      if (otherActiveProfilesError) throw otherActiveProfilesError;
+      const nameCollision = (otherActiveProfiles ?? []).some((profile: { full_name: string | null }) =>
+        typeof profile.full_name === "string" && profile.full_name.trim().toLowerCase() === normalizedDeletedName
+      );
+      if (nameCollision) {
+        return jsonError("Another active staff member shares this full name; rename one profile before deleting.", 409);
+      }
+    }
 
     const transferLog: string[] = [];
     const assignmentTables = ["leads", "customers", "professionals", "tasks", "kit_subscriptions", "kit_touches", "reminders"];
