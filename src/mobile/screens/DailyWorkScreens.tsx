@@ -1540,7 +1540,6 @@ export const TaskDetailSheet: React.FC<{
   const { defaultRemindersEnabled } = useSystemSettings();
   const { profile, user } = useAuth();
   const { hasPermission } = usePermissions();
-  const { logActivity } = useLogActivity();
   const { isOnline, enqueue } = useWeakSignalOutbox();
   const { toast } = useToast();
   const control = useControlPanelView();
@@ -1938,56 +1937,6 @@ export const TaskDetailSheet: React.FC<{
     onError: (message: string) => setActionError(message),
   };
 
-  /**
-   * Records the reschedule on the task trail (`task_activity_log` — the table
-   * the desktop completion dialog writes to) and on the entity timeline.
-   */
-  const recordReschedule = async (oldDueDate: string | null, newDueDate: string) => {
-    if (!staffName || ["system", "staff"].includes(staffName.toLowerCase())) {
-      const message = "Your staff profile must have a valid full name before recording a reschedule.";
-      setActionError(message);
-      throw new Error(message);
-    }
-    await logTaskActivity(
-      task.id,
-      'rescheduled',
-      {
-        old_value: { due_date: oldDueDate, due_time: liveTask?.due_time ?? null },
-        new_value: { due_date: newDueDate, due_time: timeStr },
-        reason: rescheduleReason.trim(),
-        reschedule_count: (liveTask?.reschedule_count ?? 0) + 1,
-      },
-      staffName,
-      user?.id ?? null,
-    );
-
-    if (entity.entityType === 'lead' && entity.entityId) {
-      await logActivity({
-        lead_id: entity.entityId,
-        activity_type: 'task_outcome_recorded' as ActivityType,
-        activity_category: 'task',
-        title: `Task Rescheduled: ${task.title} — ${rescheduleReason.trim()}`,
-        description: `Moved to ${newDueDate}`,
-        is_manual: false,
-        metadata: { task_id: task.id, old_due_date: oldDueDate, new_due_date: newDueDate, reason: rescheduleReason.trim() },
-        related_entity_type: 'task',
-        related_entity_id: task.id,
-      });
-    } else if (entity.entityType === 'customer' && entity.entityId) {
-      await logActivity({
-        customer_id: entity.entityId,
-        activity_type: 'task_outcome_recorded' as ActivityType,
-        activity_category: 'task',
-        title: `Task Rescheduled: ${task.title} — ${rescheduleReason.trim()}`,
-        description: `Moved to ${newDueDate}`,
-        is_manual: false,
-        metadata: { task_id: task.id, old_due_date: oldDueDate, new_due_date: newDueDate, reason: rescheduleReason.trim() },
-        related_entity_type: 'task',
-        related_entity_id: task.id,
-      });
-    }
-  };
-
   const handleReschedule = async () => {
     if (!liveTask) return;
     // A reschedule without a date is not a reschedule — the old due date
@@ -2009,6 +1958,7 @@ export const TaskDetailSheet: React.FC<{
         newDueDate: dateStr,
         newDueTime: timeStr || null,
         rescheduleReason: rescheduleReason.trim(),
+        rescheduleReminder: { reminder: reminderOn },
       });
       if (!isOnline) {
         // The device is offline — the write is parked and replayed later.
@@ -2035,7 +1985,6 @@ export const TaskDetailSheet: React.FC<{
         ...lifecycleInput,
         clientMutationId: createTaskMutationId('mobile-task'),
       });
-      await recordReschedule(liveTask.due_date ?? null, dateStr);
       onClose();
     } catch (error) {
       // The sheet stays open so the user can retry.
