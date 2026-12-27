@@ -427,6 +427,25 @@ describe("window-mode detail views render without a Radix Dialog", () => {
     ).toBeTruthy();
   });
 
+  it("stays in detail view when archived even with initialMode edit", () => {
+    render(
+      <MemoryRouter>
+        <LeadDetailView
+          lead={fixtures.lead as never}
+          open
+          onOpenChange={vi.fn()}
+          renderMode="window"
+          initialMode="edit"
+          isArchived={true}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByRole("heading", { name: "Lead Details: Asha Mehta" }),
+    ).toBeTruthy();
+  });
+
   it("renders CustomerDetailView with an accessible window-mode heading", () => {
     render(
       <MemoryRouter>

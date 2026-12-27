@@ -277,10 +277,10 @@ export function LeadDetailView({
       return;
     }
     if (currentLead && !initialEditHandledRef.current) {
-      initialEditHandledRef.current = true;
       // Archived leads and unauthorized roles must never be auto-entered
       // into Edit mode by an initialMode="edit" deep link.
       if (isArchived || !canManageLeadFields) return;
+      initialEditHandledRef.current = true;
       setIsEditing(true);
     }
   }, [currentLead, initialMode, isArchived, canManageLeadFields]);

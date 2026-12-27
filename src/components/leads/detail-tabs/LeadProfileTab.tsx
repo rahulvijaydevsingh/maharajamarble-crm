@@ -41,6 +41,7 @@ import { isProfessionalDesignation } from '@/lib/professionalResolver';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useDesktopWindow } from '@/contexts/DesktopWindowContext';
+import { openProfileWindowOrFallback } from '@/components/desktop-windows/profileWindowFallback';
 import { useLeadCollaboration } from '@/hooks/useLeadCollaboration';
 import { LeadCollaborationBanner } from '@/components/leads/LeadCollaborationBanner';
 import { LeadCollaboratorsSection } from '@/components/leads/LeadCollaboratorsSection';
@@ -754,11 +755,15 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                             <button
                               type="button"
                               onClick={() =>
-                                openProfileWindow({
-                                  entityType: 'professional',
-                                  entityId: professional.id,
-                                  title: professional.name || undefined,
-                                })
+                                openProfileWindowOrFallback(
+                                  openProfileWindow,
+                                  {
+                                    entityType: 'professional',
+                                    entityId: professional.id,
+                                    title: professional.name || undefined,
+                                  },
+                                  `/professionals?view=${professional.id}`,
+                                )
                               }
                               className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-primary hover:underline"
                             >

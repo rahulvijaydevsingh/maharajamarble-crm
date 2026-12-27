@@ -66,18 +66,17 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   const isSubmittingRef = useRef(false);
   // Sequence number of open/focus events captured when this form opened. Any
   // later window event means the user asked for a profile window on top of us.
-  const openedAtSeqRef = useRef(0);
-  const wasOpenRef = useRef(false);
-
-  useEffect(() => {
-    if (open && !wasOpenRef.current) {
-      openedAtSeqRef.current = windowOpenSeq;
-    }
-    wasOpenRef.current = open;
-  }, [open, windowOpenSeq]);
+  // Derived synchronously from `open` so a render is triggered when the value
+  // changes (mutating a ref would leave Render 1 trapped behind windows).
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [openedAtSeq, setOpenedAtSeq] = useState(windowOpenSeq);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) setOpenedAtSeq(windowOpenSeq);
+  }
 
   const yieldToFloatingWindows =
-    hasOpenFloatingWindows && windowOpenSeq > openedAtSeqRef.current;
+    hasOpenFloatingWindows && windowOpenSeq > openedAtSeq;
 
   const professionalTypeValues = useMemo(() => {
     const values = getFieldOptions("professionals", "professional_type").map(o => o.value);

@@ -47,6 +47,7 @@ import { useEntityPhoneDuplicateCheck } from "@/hooks/useEntityPhoneDuplicateChe
 import { useProfessionals } from "@/hooks/useProfessionals";
 import { isProfessionalDesignation, normalizePhone } from "@/lib/professionalResolver";
 import { useDesktopWindow } from "@/contexts/DesktopWindowContext";
+import { openProfileWindowOrFallback } from "@/components/desktop-windows/profileWindowFallback";
 
 export interface ContactPerson {
   id: string;
@@ -457,11 +458,15 @@ export function ContactDetailsSection({
                           className="h-7 text-xs text-blue-700 hover:text-blue-900"
                           onClick={() => {
                             if (contact.professional_id) {
-                              openProfileWindow({
-                                entityType: "professional",
-                                entityId: contact.professional_id,
-                                title: linkedProf?.name || contact.name || undefined,
-                              });
+                              openProfileWindowOrFallback(
+                                openProfileWindow,
+                                {
+                                  entityType: "professional",
+                                  entityId: contact.professional_id,
+                                  title: linkedProf?.name || contact.name || undefined,
+                                },
+                                `/professionals?view=${contact.professional_id}`,
+                              );
                             }
                           }}
                         >
@@ -619,12 +624,16 @@ export function ContactDetailsSection({
             const existingRecord = duplicateResults[selectedDuplicateKey]?.existingRecord;
             const leadId = existingRecord?.id;
             if (leadId) {
-              openProfileWindow({
-                entityType: "lead",
-                entityId: leadId,
-                title: existingRecord?.name || undefined,
-                mode: "view",
-              });
+              openProfileWindowOrFallback(
+                openProfileWindow,
+                {
+                  entityType: "lead",
+                  entityId: leadId,
+                  title: existingRecord?.name || undefined,
+                  mode: "view",
+                },
+                `/leads?view=${leadId}`,
+              );
             }
             handleCloseDuplicateModal();
           }}
@@ -632,12 +641,16 @@ export function ContactDetailsSection({
             const existingRecord = duplicateResults[selectedDuplicateKey]?.existingRecord;
             const leadId = existingRecord?.id;
             if (leadId) {
-              openProfileWindow({
-                entityType: "lead",
-                entityId: leadId,
-                title: existingRecord?.name || undefined,
-                mode: "edit",
-              });
+              openProfileWindowOrFallback(
+                openProfileWindow,
+                {
+                  entityType: "lead",
+                  entityId: leadId,
+                  title: existingRecord?.name || undefined,
+                  mode: "edit",
+                },
+                `/leads?edit=${leadId}`,
+              );
             }
             handleCloseDuplicateModal();
           }}

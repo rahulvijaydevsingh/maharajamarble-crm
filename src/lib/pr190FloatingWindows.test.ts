@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 const ROOT = process.cwd();
 
@@ -47,7 +47,7 @@ describe("PR #190 floating window wiring contracts", () => {
     let totalCalls = 0;
     for (const [file, expectedCalls] of expectations) {
       const source = readSource(file);
-      const calls = source.match(/openProfileWindow\(/g) ?? [];
+      const calls = source.match(/openProfileWindowOrFallback\(/g) ?? [];
       expect(calls.length, file).toBeGreaterThanOrEqual(expectedCalls);
       totalCalls += expectedCalls;
 
@@ -67,7 +67,7 @@ describe("PR #190 floating window wiring contracts", () => {
     expect(source).toContain("useDesktopWindow");
     expect(source).toContain("hasOpenFloatingWindows");
     expect(source).toContain("windowOpenSeq");
-    expect(source).toContain("openedAtSeqRef");
+    expect(source).toContain("setOpenedAtSeq");
     expect(source).toContain("yieldToFloatingWindows");
     expect(source).toContain("modal={!yieldToFloatingWindows}");
     expect(source).toContain("z-[85]");
@@ -193,5 +193,60 @@ describe("PR #190 window-mode closing fixes", () => {
     const source = readSource("src/components/leads/LeadDetailView.tsx");
 
     expect(source).toContain("if (isArchived || !canManageLeadFields) return;");
+  });
+});
+
+describe("PR #190 closing fixes", () => {
+  it("openProfileWindowOrFallback falls back only on invalid", async () => {
+    const { openProfileWindowOrFallback } = await import(
+      "@/components/desktop-windows/profileWindowFallback"
+    );
+    const openFallback = vi.fn();
+    const baseResult = { windows: [], status: "opened" as const, windowId: "w1" };
+
+    // opened
+    openProfileWindowOrFallback(() => ({ ...baseResult, status: "opened" }), { entityType: "lead", entityId: "1" }, "/leads?view=1", openFallback);
+    // focused
+    openProfileWindowOrFallback(() => ({ ...baseResult, status: "focused" }), { entityType: "lead", entityId: "1" }, "/leads?view=1", openFallback);
+    // limit_reached
+    openProfileWindowOrFallback(() => ({ ...baseResult, status: "limit_reached" }), { entityType: "lead", entityId: "1" }, "/leads?view=1", openFallback);
+    expect(openFallback).not.toHaveBeenCalled();
+
+    // invalid
+    openProfileWindowOrFallback(() => ({ ...baseResult, status: "invalid" }), { entityType: "lead", entityId: "1" }, "/leads?view=1", openFallback);
+    expect(openFallback).toHaveBeenCalledTimes(1);
+    expect(openFallback).toHaveBeenCalledWith("/leads?view=1");
+  });
+
+  it("DesktopProfileWindowBody enforces soft-delete guards", () => {
+    const source = readSource("src/components/desktop-windows/DesktopProfileWindowBody.tsx");
+    expect(source).toContain('.is("deleted_at", null)');
+    expect(source).toContain('.neq("status", "deleted")');
+    expect(source).toContain('.eq("is_deleted", false)');
+  });
+
+  it("reminder tabs pass z-[100] overlay classes", () => {
+    const lead = readSource("src/components/leads/detail-tabs/LeadRemindersTab.tsx");
+    const customer = readSource("src/components/customers/detail-tabs/CustomerRemindersTab.tsx");
+    expect(lead).toContain('contentClassName="z-[100]"');
+    expect(lead).toContain('overlayClassName="z-[100]"');
+    expect(customer).toContain('contentClassName="z-[100]"');
+    expect(customer).toContain('overlayClassName="z-[100]"');
+  });
+
+  it("PlusCodeLink invokes onClick before await logActivity", () => {
+    const source = readSource("src/components/shared/PlusCodeLink.tsx");
+    const onClickIdx = source.indexOf("onClick?.(e);");
+    const awaitIdx = source.indexOf("await logActivity(");
+    expect(onClickIdx).toBeGreaterThan(-1);
+    expect(awaitIdx).toBeGreaterThan(onClickIdx);
+  });
+
+  it("LeadDetailView guards before burning the ref", () => {
+    const source = readSource("src/components/leads/LeadDetailView.tsx");
+    const guardIdx = source.indexOf("if (isArchived || !canManageLeadFields) return;");
+    const refIdx = source.indexOf("initialEditHandledRef.current = true;");
+    expect(guardIdx).toBeGreaterThan(-1);
+    expect(refIdx).toBeGreaterThan(guardIdx);
   });
 });

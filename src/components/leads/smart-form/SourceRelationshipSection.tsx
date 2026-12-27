@@ -44,6 +44,7 @@ import { useProfessionals } from "@/hooks/useProfessionals";
 import { usePhoneDuplicateCheck, DuplicateCheckResult } from "@/hooks/usePhoneDuplicateCheck";
 import { DuplicateLeadModal } from "@/components/leads/DuplicateLeadModal";
 import { useDesktopWindow } from "@/contexts/DesktopWindowContext";
+import { openProfileWindowOrFallback } from "@/components/desktop-windows/profileWindowFallback";
 
 interface SourceRelationshipSectionProps {
   leadSource: LeadSource;
@@ -582,24 +583,32 @@ export function SourceRelationshipSection({
           duplicateResult={leadDupResult}
           onViewExisting={() => {
             if (leadDupResult.existingRecord?.id) {
-              openProfileWindow({
-                entityType: "lead",
-                entityId: leadDupResult.existingRecord.id,
-                title: leadDupResult.existingRecord.name || undefined,
-                mode: "view",
-              });
+              openProfileWindowOrFallback(
+                openProfileWindow,
+                {
+                  entityType: "lead",
+                  entityId: leadDupResult.existingRecord.id,
+                  title: leadDupResult.existingRecord.name || undefined,
+                  mode: "view",
+                },
+                `/leads?view=${leadDupResult.existingRecord.id}`,
+              );
             }
             setLeadDupModalOpen(false);
             resetQuickAdd();
           }}
           onAddToExisting={() => {
             if (leadDupResult.existingRecord?.id) {
-              openProfileWindow({
-                entityType: "lead",
-                entityId: leadDupResult.existingRecord.id,
-                title: leadDupResult.existingRecord.name || undefined,
-                mode: "edit",
-              });
+              openProfileWindowOrFallback(
+                openProfileWindow,
+                {
+                  entityType: "lead",
+                  entityId: leadDupResult.existingRecord.id,
+                  title: leadDupResult.existingRecord.name || undefined,
+                  mode: "edit",
+                },
+                `/leads?edit=${leadDupResult.existingRecord.id}`,
+              );
             }
             setLeadDupModalOpen(false);
             resetQuickAdd();

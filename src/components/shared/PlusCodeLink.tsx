@@ -27,6 +27,9 @@ export function PlusCodeLink({
   const href = toGoogleMapsSearchUrl(plusCode);
 
   const handleClick: React.MouseEventHandler<HTMLAnchorElement> = async (e) => {
+    // Invoke the consumer's onClick synchronously first so e.stopPropagation()
+    // (e.g. EnhancedProfessionalTable row clicks) runs before React bubbles.
+    onClick?.(e);
     try {
       if (log?.leadId || log?.customerId || log?.relatedEntityType) {
         await logActivity({
@@ -47,8 +50,6 @@ export function PlusCodeLink({
       }
     } catch {
       // Don't block navigation if logging fails.
-    } finally {
-      onClick?.(e);
     }
   };
 

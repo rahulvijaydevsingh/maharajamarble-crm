@@ -100,6 +100,7 @@ import { useReminders } from '@/hooks/useReminders';
 import { useQuotations } from '@/hooks/useQuotations';
 import { useTaskDetailModal } from '@/contexts/TaskDetailModalContext';
 import { useDesktopWindow } from '@/contexts/DesktopWindowContext';
+import { openProfileWindowOrFallback } from '@/components/desktop-windows/profileWindowFallback';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
 import { getStaffDisplayName } from '@/lib/kitHelpers';
 import { ActivityLogItem } from '@/components/leads/activity/ActivityLogItem';
@@ -1160,13 +1161,17 @@ function ProfessionalLeadsTab({ professional }: { professional: Professional }) 
                 key={lead.id}
                 className="cursor-pointer hover:bg-muted/50"
                 onClick={() =>
-                  openProfileWindow({
-                    entityType: 'lead',
-                    entityId: lead.id,
-                    title: lead.name || undefined,
-                    subtitle: lead.phone || undefined,
-                    isArchived: lead.status === 'lost',
-                  })
+                  openProfileWindowOrFallback(
+                    openProfileWindow,
+                    {
+                      entityType: 'lead',
+                      entityId: lead.id,
+                      title: lead.name || undefined,
+                      subtitle: lead.phone || undefined,
+                      isArchived: lead.status === 'lost',
+                    },
+                    `/leads?view=${lead.id}`,
+                  )
                 }
               >
                 <TableCell className="font-medium">{lead.name}</TableCell>

@@ -39,6 +39,8 @@ async function fetchEntityRecord(
       .from("leads")
       .select("*")
       .eq("id", entityId)
+      .is("deleted_at", null)
+      .neq("status", "deleted")
       .maybeSingle();
     return { data, error };
   }
@@ -62,6 +64,8 @@ async function fetchEntityRecord(
     .from("tasks")
     .select("*")
     .eq("id", entityId)
+    .eq("is_deleted", false)
+    .is("deleted_at", null)
     .maybeSingle();
   return { data, error };
 }
