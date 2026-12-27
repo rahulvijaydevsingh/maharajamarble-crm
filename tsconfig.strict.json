@@ -12,6 +12,8 @@
     "src/lib/leadActionAttempts.ts",
     "src/lib/leadActionAttempts.test.ts",
     "src/lib/taskLifecycleService.ts",
-    "src/lib/taskLifecycleService.test.ts"
+    "src/lib/taskLifecycleService.test.ts",
+    "src/lib/desktopWindows.ts",
+    "src/lib/desktopWindows.test.ts"
   ]
 }

@@ -9,6 +9,8 @@ import { HRModuleProvider } from "@/contexts/HRModuleContext";
 import { ProtectedRoute } from "@/components/auth/ProtectedRoute";
 import { TaskDetailModalProvider } from "@/contexts/TaskDetailModalContext";
 import { ZLayerProvider } from "@/contexts/ZLayerContext";
+import { DesktopWindowProvider } from "@/contexts/DesktopWindowContext";
+import { DesktopWindowLayer } from "@/components/desktop-windows/DesktopWindowLayer";
 import { RemindersProvider } from "@/contexts/RemindersContext";
 import { BackupJobsProvider } from "@/contexts/BackupJobsContext";
 import { MobileWorkspaceLauncher, DesktopToMobileAutoRouter } from "@/mobile/routing/WorkspaceGate";
@@ -89,6 +91,7 @@ const App = () => (
                                 <BackupJobNotifier />
                                 <ZLayerProvider>
                                   <TaskDetailModalProvider>
+                                  <DesktopWindowProvider>
                                     <Routes>
                                       <Route path="/auth" element={<Auth />} />
                                       <Route path="/" element={<ProtectedRoute><Index /></ProtectedRoute>} />
@@ -119,8 +122,10 @@ const App = () => (
                                       {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
                                       <Route path="*" element={<NotFound />} />
                                     </Routes>
+                                    <DesktopWindowLayer />
                                     <DesktopToMobileAutoRouter />
                                     <MobileWorkspaceLauncher />
+                                  </DesktopWindowProvider>
                                   </TaskDetailModalProvider>
                                 </ZLayerProvider>
                               </BackupJobsProvider>
