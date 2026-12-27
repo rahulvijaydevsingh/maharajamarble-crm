@@ -4,9 +4,9 @@ export const MAX_DESKTOP_WINDOWS = 6;
 export const DESKTOP_WINDOW_Z_BASE = 60;
 export const DESKTOP_WINDOW_Z_CEILING = 74;
 export const DESKTOP_TASKBAR_Z_INDEX = 75;
-/** ZLayerContext sub-modals start at 80; Radix portals use 95. */
+/** ZLayerContext sub-modals start at 80; Radix portals use 220. */
 export const DESKTOP_SUBMODAL_Z_BASE = 80;
-export const DESKTOP_PORTAL_Z_INDEX = 95;
+export const DESKTOP_PORTAL_Z_INDEX = 220;
 
 export const MIN_WINDOW_WIDTH = 480;
 export const MIN_WINDOW_HEIGHT = 420;
@@ -74,7 +74,11 @@ export type DesktopWindowMetaPatch = Partial<
   >
 >;
 
-export type DesktopWindowOpenStatus = "opened" | "focused" | "limit_reached";
+export type DesktopWindowOpenStatus =
+  | "opened"
+  | "focused"
+  | "limit_reached"
+  | "invalid";
 
 export interface DesktopWindowOpenResult {
   windows: DesktopWindowState[];
@@ -247,16 +251,27 @@ export function openOrFocusDesktopWindow(
   viewport: ViewportBounds,
 ): DesktopWindowOpenResult {
   const entityId = request.entityId.trim();
+  if (entityId.length === 0) {
+    return {
+      windows: normalizeWindowZIndices(windows),
+      status: "invalid",
+      windowId: null,
+    };
+  }
   const id = buildDesktopWindowId(request.entityType, entityId);
   const existing = windows.find((windowState) => windowState.id === id);
   const highestZ = getHighestZIndex(windows);
 
   if (existing) {
+    const preserveDirtyEditMode =
+      existing.mode === "edit" && existing.hasUnsavedChanges;
     const trimmedTitle = request.title?.trim();
     const patch: DesktopWindowMetaPatch = {
       ...(trimmedTitle ? { title: trimmedTitle } : {}),
       ...(request.subtitle !== undefined ? { subtitle: request.subtitle } : {}),
-      ...(request.mode !== undefined ? { mode: request.mode } : {}),
+      ...(!preserveDirtyEditMode && request.mode !== undefined
+        ? { mode: request.mode }
+        : {}),
       ...(request.initialTab !== undefined
         ? { initialTab: request.initialTab }
         : {}),

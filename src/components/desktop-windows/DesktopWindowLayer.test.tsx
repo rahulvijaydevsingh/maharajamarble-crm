@@ -3,7 +3,7 @@ import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 import { Toaster } from "@/components/ui/toaster";
 import {
   DesktopWindowProvider,
@@ -64,10 +64,16 @@ function TestWindowBody({
   windowState: DesktopWindowState;
 }) {
   const { updateWindowMeta } = useDesktopWindow();
+  const [note, setNote] = React.useState("");
 
   return (
     <div>
       <p>Body for {windowState.title}</p>
+      <input
+        aria-label={`Draft note for ${windowState.title}`}
+        value={note}
+        onChange={(event) => setNote(event.target.value)}
+      />
       <button
         type="button"
         onClick={() =>
@@ -82,6 +88,7 @@ function TestWindowBody({
 
 function TestHarness() {
   const { openProfileWindow } = useDesktopWindow();
+  const navigate = useNavigate();
 
   return (
     <div>
@@ -94,6 +101,12 @@ function TestHarness() {
           Open {request.title}
         </button>
       ))}
+      <button type="button" onClick={() => navigate("/m/today")}>
+        Go to mobile route
+      </button>
+      <button type="button" onClick={() => navigate("/leads")}>
+        Go to leads route
+      </button>
       <DesktopWindowLayer
         renderWindowContent={(windowState) => (
           <TestWindowBody windowState={windowState} />
@@ -203,6 +216,38 @@ describe("DesktopWindowLayer", () => {
         name: "Minimize Asha Mehta",
       }),
     ).toBeTruthy();
+  });
+
+  it("preserves child input state when a window is minimized and restored", async () => {
+    const user = userEvent.setup();
+    renderHarness();
+
+    await user.click(screen.getByRole("button", { name: "Open Asha Mehta" }));
+
+    const input = within(getWindowRegion("Asha Mehta")).getByLabelText(
+      "Draft note for Asha Mehta",
+    ) as HTMLInputElement;
+    await user.type(input, "keep this draft");
+
+    await user.click(
+      within(getWindowRegion("Asha Mehta")).getByRole("button", {
+        name: "Minimize window",
+      }),
+    );
+    expect(
+      screen.queryByRole("region", { name: /Asha Mehta/ }),
+    ).toBeNull();
+
+    await user.click(
+      within(getToolbar()).getByRole("button", {
+        name: "Restore Asha Mehta",
+      }),
+    );
+
+    const restoredInput = within(
+      getWindowRegion("Asha Mehta"),
+    ).getByLabelText("Draft note for Asha Mehta") as HTMLInputElement;
+    expect(restoredInput.value).toBe("keep this draft");
   });
 
   it("toggles maximize and closes only the topmost visible window on Escape", async () => {
@@ -316,5 +361,103 @@ describe("DesktopWindowLayer", () => {
       screen.queryByRole("toolbar", { name: "Open profile windows" }),
     ).toBeNull();
     expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it("routes taskbar close and Escape on a dirty window through the discard bar with focus on Keep Editing", async () => {
+    const user = userEvent.setup();
+    renderHarness();
+
+    await user.click(screen.getByRole("button", { name: "Open Asha Mehta" }));
+    await user.click(
+      within(getWindowRegion("Asha Mehta")).getByRole("button", {
+        name: "Mark unsaved",
+      }),
+    );
+
+    await user.click(
+      within(getToolbar()).getByRole("button", { name: "Close Asha Mehta" }),
+    );
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Keep Editing" }),
+    );
+
+    await user.click(screen.getByRole("button", { name: "Keep Editing" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Keep Editing" }),
+    );
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(getWindowRegion("Asha Mehta")).toBeTruthy();
+  });
+
+  it("closes a higher floating window when only a lower z-50 dialog is open, and stops for a higher z-220 overlay", async () => {
+    const user = userEvent.setup();
+    renderHarness();
+
+    await user.click(screen.getByRole("button", { name: "Open Asha Mehta" }));
+    expect(getWindowRegion("Asha Mehta").style.zIndex).toBe("60");
+
+    const lowerDialog = document.createElement("div");
+    lowerDialog.setAttribute("role", "dialog");
+    lowerDialog.setAttribute("data-state", "open");
+    lowerDialog.style.zIndex = "50";
+    document.body.appendChild(lowerDialog);
+
+    await user.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("region", { name: /Asha Mehta/ }),
+    ).toBeNull();
+    lowerDialog.remove();
+
+    await user.click(screen.getByRole("button", { name: "Open Asha Mehta" }));
+
+    const higherDialog = document.createElement("div");
+    higherDialog.setAttribute("role", "dialog");
+    higherDialog.setAttribute("data-state", "open");
+    higherDialog.style.zIndex = "220";
+    document.body.appendChild(higherDialog);
+
+    await user.keyboard("{Escape}");
+    expect(getWindowRegion("Asha Mehta")).toBeTruthy();
+    higherDialog.remove();
+
+    const popper = document.createElement("div");
+    popper.setAttribute("data-radix-popper-content-wrapper", "");
+    const popperContent = document.createElement("div");
+    popperContent.style.zIndex = "220";
+    popper.appendChild(popperContent);
+    document.body.appendChild(popper);
+
+    await user.keyboard("{Escape}");
+    expect(getWindowRegion("Asha Mehta")).toBeTruthy();
+    popper.remove();
+  });
+
+  it("suppresses Escape on the /m route so hidden windows survive", async () => {
+    const user = userEvent.setup();
+    renderHarness();
+
+    await user.click(screen.getByRole("button", { name: "Open Asha Mehta" }));
+    expect(getWindowRegion("Asha Mehta")).toBeTruthy();
+
+    await user.click(
+      screen.getByRole("button", { name: "Go to mobile route" }),
+    );
+    expect(
+      screen.queryByRole("region", { name: /Asha Mehta/ }),
+    ).toBeNull();
+
+    await user.keyboard("{Escape}");
+
+    await user.click(
+      screen.getByRole("button", { name: "Go to leads route" }),
+    );
+    expect(getWindowRegion("Asha Mehta")).toBeTruthy();
   });
 });

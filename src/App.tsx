@@ -90,8 +90,8 @@ const App = () => (
                               <BackupJobsProvider>
                                 <BackupJobNotifier />
                                 <ZLayerProvider>
-                                  <TaskDetailModalProvider>
                                   <DesktopWindowProvider>
+                                  <TaskDetailModalProvider>
                                     <Routes>
                                       <Route path="/auth" element={<Auth />} />
                                       <Route path="/" element={<ProtectedRoute><Index /></ProtectedRoute>} />
@@ -125,8 +125,8 @@ const App = () => (
                                     <DesktopWindowLayer />
                                     <DesktopToMobileAutoRouter />
                                     <MobileWorkspaceLauncher />
-                                  </DesktopWindowProvider>
                                   </TaskDetailModalProvider>
+                                  </DesktopWindowProvider>
                                 </ZLayerProvider>
                               </BackupJobsProvider>
                             </RemindersProvider>

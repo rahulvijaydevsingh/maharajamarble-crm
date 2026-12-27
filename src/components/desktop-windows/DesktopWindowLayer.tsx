@@ -88,7 +88,6 @@ export function DesktopWindowLayer({
   if (
     typeof document === "undefined" ||
     isMobileRoute ||
-    isNarrowViewport ||
     windows.length === 0
   ) {
     return null;
@@ -99,19 +98,22 @@ export function DesktopWindowLayer({
     ((windowState) => <DefaultWindowContent windowState={windowState} />);
 
   return createPortal(
-    <>
-      {windows.map((windowState) =>
-        windowState.isMinimized ? null : (
-          <FloatingProfileWindow
-            key={windowState.id}
-            windowState={windowState}
-          >
-            {renderContent(windowState)}
-          </FloatingProfileWindow>
-        ),
-      )}
+    <div
+      hidden={isNarrowViewport}
+      aria-hidden={isNarrowViewport || undefined}
+    >
+      {windows.map((windowState) => (
+        <FloatingProfileWindow
+          key={windowState.id}
+          windowState={windowState}
+          hidden={windowState.isMinimized}
+          ariaHidden={windowState.isMinimized || undefined}
+        >
+          {renderContent(windowState)}
+        </FloatingProfileWindow>
+      ))}
       <DesktopWindowTaskbar />
-    </>,
+    </div>,
     document.body,
   );
 }

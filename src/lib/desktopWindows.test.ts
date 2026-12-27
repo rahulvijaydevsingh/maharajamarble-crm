@@ -99,6 +99,76 @@ describe("desktopWindows engine", () => {
     expect(reopened.windows.every((windowState) => !windowState.isMinimized)).toBe(true);
   });
 
+  it("rejects blank or whitespace entity ids without mutating the window list", () => {
+    const opened = openOrFocusDesktopWindow(
+      [],
+      request("lead", "lead-1", "Lead One"),
+      VIEWPORT,
+    );
+
+    const whitespace = openOrFocusDesktopWindow(
+      opened.windows,
+      request("lead", "   ", "Whitespace"),
+      VIEWPORT,
+    );
+    expect(whitespace.status).toBe("invalid");
+    expect(whitespace.windowId).toBeNull();
+    expect(whitespace.windows).toHaveLength(1);
+    expect(whitespace.windows[0].id).toBe("lead:lead-1");
+
+    const empty = openOrFocusDesktopWindow(
+      [],
+      request("customer", "", "Empty"),
+      VIEWPORT,
+    );
+    expect(empty.status).toBe("invalid");
+    expect(empty.windowId).toBeNull();
+    expect(empty.windows).toHaveLength(0);
+  });
+
+  it("preserves dirty edit mode when an open window is re-requested in view mode", () => {
+    const opened = openOrFocusDesktopWindow(
+      [],
+      {
+        entityType: "lead",
+        entityId: "lead-1",
+        title: "Asha Mehta",
+        mode: "edit",
+      },
+      VIEWPORT,
+    );
+    const dirty = updateDesktopWindowMeta(opened.windows, "lead:lead-1", {
+      hasUnsavedChanges: true,
+    });
+
+    const refocused = openOrFocusDesktopWindow(
+      dirty,
+      {
+        entityType: "lead",
+        entityId: "lead-1",
+        mode: "view",
+      },
+      VIEWPORT,
+    );
+    expect(refocused.status).toBe("focused");
+    expect(refocused.windows[0].mode).toBe("edit");
+    expect(refocused.windows[0].hasUnsavedChanges).toBe(true);
+
+    const clean = updateDesktopWindowMeta(dirty, "lead:lead-1", {
+      hasUnsavedChanges: false,
+    });
+    const switched = openOrFocusDesktopWindow(
+      clean,
+      {
+        entityType: "lead",
+        entityId: "lead-1",
+        mode: "view",
+      },
+      VIEWPORT,
+    );
+    expect(switched.windows[0].mode).toBe("view");
+  });
+
   it("caps distinct windows at six and returns limit_reached for the seventh", () => {
     const windows = openSixWindows();
     expect(windows).toHaveLength(MAX_DESKTOP_WINDOWS);

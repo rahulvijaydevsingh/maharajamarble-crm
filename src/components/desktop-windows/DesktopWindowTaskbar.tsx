@@ -7,7 +7,7 @@ import {
 import { cn } from "@/lib/utils";
 
 export function DesktopWindowTaskbar() {
-  const { windows, focusWindow, minimizeWindow, closeWindow } =
+  const { windows, focusWindow, minimizeWindow, requestCloseWindow } =
     useDesktopWindow();
 
   if (windows.length === 0) return null;
@@ -44,14 +44,6 @@ export function DesktopWindowTaskbar() {
             focusWindow(windowState.id);
           };
 
-          const handleCloseClick = () => {
-            if (windowState.hasUnsavedChanges) {
-              focusWindow(windowState.id);
-              return;
-            }
-            closeWindow(windowState.id);
-          };
-
           return (
             <div
               key={windowState.id}
@@ -65,7 +57,7 @@ export function DesktopWindowTaskbar() {
               <button
                 type="button"
                 aria-label={`${actionLabel} ${windowState.title}`}
-                className="flex max-w-[190px] items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary-foreground/10 focus:outline-none focus:ring-2 focus:ring-accent"
+                className="flex max-w-[190px] items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-primary-foreground transition-colors hover:bg-primary-foreground/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 onClick={handlePillClick}
               >
                 <span
@@ -83,15 +75,15 @@ export function DesktopWindowTaskbar() {
                 >
                   {windowState.title}
                 </span>
-                <span className="shrink-0 text-[10px] uppercase tracking-wide text-primary-foreground/60">
+                <span className="shrink-0 text-[10px] uppercase tracking-wide text-primary-foreground/80">
                   {entityLabel}
                 </span>
               </button>
               <button
                 type="button"
                 aria-label={`Close ${windowState.title}`}
-                className="h-7 px-2 text-sm leading-none text-primary-foreground/75 transition-colors hover:bg-destructive hover:text-destructive-foreground focus:outline-none focus:ring-2 focus:ring-accent"
-                onClick={handleCloseClick}
+                className="h-7 w-7 min-w-[28px] text-sm leading-none text-primary-foreground/75 transition-colors hover:bg-destructive hover:text-destructive-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                onClick={() => requestCloseWindow(windowState.id)}
               >
                 ×
               </button>
