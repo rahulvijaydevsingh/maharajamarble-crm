@@ -202,6 +202,17 @@ describe("DesktopWindowLayer", () => {
       screen.queryByRole("region", { name: /Asha Mehta/ }),
     ).toBeNull();
 
+    // The minimized root must carry the `hidden` class and must not keep
+    // `flex`, otherwise Tailwind's `.flex { display: flex }` wins over the
+    // native [hidden] rule and the window stays visible in real browsers.
+    const minimizedRoot = document.querySelector<HTMLElement>(
+      "[data-window-id]",
+    );
+    expect(minimizedRoot).not.toBeNull();
+    expect(minimizedRoot!.hidden).toBe(true);
+    expect(minimizedRoot!.classList.contains("hidden")).toBe(true);
+    expect(minimizedRoot!.classList.contains("flex")).toBe(false);
+
     const toolbar = getToolbar();
     const restorePill = within(toolbar).getByRole("button", {
       name: "Restore Asha Mehta",
@@ -209,6 +220,14 @@ describe("DesktopWindowLayer", () => {
     expect(restorePill).toBeTruthy();
 
     await user.click(restorePill);
+
+    const restoredRoot = document.querySelector<HTMLElement>(
+      "[data-window-id]",
+    );
+    expect(restoredRoot).not.toBeNull();
+    expect(restoredRoot!.hidden).toBe(false);
+    expect(restoredRoot!.classList.contains("flex")).toBe(true);
+    expect(restoredRoot!.classList.contains("hidden")).toBe(false);
 
     expect(getWindowRegion("Asha Mehta")).toBeTruthy();
     expect(

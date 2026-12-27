@@ -119,6 +119,8 @@ export interface DesktopWindowContextValue {
   windows: DesktopWindowState[];
   viewport: ViewportBounds;
   hasOpenFloatingWindows: boolean;
+  /** Monotonic counter of open/focus events, used by forms to yield to newer windows. */
+  windowOpenSeq: number;
   pendingCloseWindowId: string | null;
   openProfileWindow: (request: DesktopWindowOpenRequest) => DesktopWindowOpenResult;
   focusWindow: (id: string) => void;
@@ -149,6 +151,7 @@ export function DesktopWindowProvider({
   const [pendingCloseWindowId, setPendingCloseWindowId] = useState<
     string | null
   >(null);
+  const [windowOpenSeq, setWindowOpenSeq] = useState<number>(0);
   const windowsRef = useRef<DesktopWindowState[]>([]);
   const viewportRef = useRef<ViewportBounds>(viewport);
   const pathnameRef = useRef<string>(location.pathname);
@@ -210,6 +213,11 @@ export function DesktopWindowProvider({
       }
 
       commitWindows(result.windows);
+
+      if (result.status === "opened" || result.status === "focused") {
+        setWindowOpenSeq((previous) => previous + 1);
+      }
+
       return result;
     },
     [commitWindows, toast],
@@ -466,6 +474,7 @@ export function DesktopWindowProvider({
       windows,
       viewport,
       hasOpenFloatingWindows,
+      windowOpenSeq,
       pendingCloseWindowId,
       openProfileWindow,
       focusWindow,
@@ -483,6 +492,7 @@ export function DesktopWindowProvider({
       windows,
       viewport,
       hasOpenFloatingWindows,
+      windowOpenSeq,
       pendingCloseWindowId,
       openProfileWindow,
       focusWindow,

@@ -49,7 +49,7 @@ interface SmartLeadFormProps {
 }
 
 export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps) {
-  const { hasOpenFloatingWindows } = useDesktopWindow();
+  const { hasOpenFloatingWindows, windowOpenSeq } = useDesktopWindow();
   const { toast } = useToast();
   const { user } = useAuth();
   const { staffMembers } = useActiveStaff();
@@ -64,6 +64,20 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   const [duplicateCheckRetry, setDuplicateCheckRetry] = useState(0);
   const dupCheckRequestIdRef = useRef(0);
   const isSubmittingRef = useRef(false);
+  // Sequence number of open/focus events captured when this form opened. Any
+  // later window event means the user asked for a profile window on top of us.
+  const openedAtSeqRef = useRef(0);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
+      openedAtSeqRef.current = windowOpenSeq;
+    }
+    wasOpenRef.current = open;
+  }, [open, windowOpenSeq]);
+
+  const yieldToFloatingWindows =
+    hasOpenFloatingWindows && windowOpenSeq > openedAtSeqRef.current;
 
   const professionalTypeValues = useMemo(() => {
     const values = getFieldOptions("professionals", "professional_type").map(o => o.value);
@@ -441,9 +455,10 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} modal={!hasOpenFloatingWindows}>
+    <Dialog open={open} onOpenChange={onOpenChange} modal={!yieldToFloatingWindows}>
       <DialogContent
-        className="sm:max-w-[800px] h-[90vh] max-h-[90vh] flex flex-col p-0"
+        className={`sm:max-w-[800px] h-[90vh] max-h-[90vh] flex flex-col p-0${yieldToFloatingWindows ? "" : " z-[85]"}`}
+        overlayClassName={yieldToFloatingWindows ? undefined : "z-[85]"}
         onInteractOutside={(e) => {
           if (hasOpenFloatingWindows) e.preventDefault();
         }}

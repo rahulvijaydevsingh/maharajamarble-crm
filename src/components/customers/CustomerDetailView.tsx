@@ -403,9 +403,13 @@ export function CustomerDetailView({
 
   const editBody = (
     <>
-      <VisuallyHidden>
-        <DialogTitle>Edit Customer: {customer.name}</DialogTitle>
-      </VisuallyHidden>
+      {renderMode === 'dialog' ? (
+        <VisuallyHidden>
+          <DialogTitle>Edit Customer: {customer.name}</DialogTitle>
+        </VisuallyHidden>
+      ) : (
+        <h2 className="sr-only">Edit Customer: {customer.name}</h2>
+      )}
       <div className="flex-1 overflow-y-auto p-6">
         <EditSmartCustomerForm
           customer={customer}
@@ -418,9 +422,13 @@ export function CustomerDetailView({
 
   const detailBody = (
     <>
-      <VisuallyHidden>
-        <DialogTitle>Customer Details: {customer.name}</DialogTitle>
-      </VisuallyHidden>
+      {renderMode === 'dialog' ? (
+        <VisuallyHidden>
+          <DialogTitle>Customer Details: {customer.name}</DialogTitle>
+        </VisuallyHidden>
+      ) : (
+        <h2 className="sr-only">Customer Details: {customer.name}</h2>
+      )}
           {/* Header */}
           <div className="flex items-center justify-between px-6 py-4 border-b">
             <div className="flex items-center gap-3">

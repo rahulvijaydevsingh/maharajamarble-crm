@@ -226,7 +226,7 @@ export function AddManualActivityDialog({ open, onOpenChange, leadId, customerId
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[500px] z-[120]">
+      <DialogContent className="sm:max-w-[500px] z-[120]" overlayClassName="z-[120]">
         <DialogHeader>
           <DialogTitle>Add Activity Entry</DialogTitle>
           <DialogDescription>

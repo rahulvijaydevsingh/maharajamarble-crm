@@ -27,8 +27,10 @@ AlertDialogOverlay.displayName = AlertDialogPrimitive.Overlay.displayName
 
 const AlertDialogContent = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Content>
->(({ className, onCloseAutoFocus, ...props }, ref) => {
+  React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Content> & {
+    overlayClassName?: string
+  }
+>(({ className, overlayClassName, onCloseAutoFocus, ...props }, ref) => {
   // Safety cleanup on unmount — reset pointer-events and overflow
   React.useEffect(() => {
     return () => {
@@ -41,7 +43,7 @@ const AlertDialogContent = React.forwardRef<
 
   return (
     <AlertDialogPortal>
-      <AlertDialogOverlay />
+      <AlertDialogOverlay className={overlayClassName} />
       <AlertDialogPrimitive.Content
         ref={ref}
         className={cn(

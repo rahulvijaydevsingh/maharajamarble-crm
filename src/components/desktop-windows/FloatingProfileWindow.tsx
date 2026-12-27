@@ -219,7 +219,10 @@ export function FloatingProfileWindow({
       data-maximized={windowState.isMaximized ? "true" : "false"}
       hidden={hidden}
       aria-hidden={ariaHidden || undefined}
-      className="fixed flex flex-col overflow-hidden rounded-lg border border-primary/30 bg-card text-card-foreground shadow-2xl"
+      className={cn(
+        "fixed flex-col overflow-hidden rounded-lg border border-primary/30 bg-card text-card-foreground shadow-2xl",
+        hidden ? "hidden" : "flex",
+      )}
       style={panelStyle}
       onPointerDownCapture={(event) => {
         const target = event.target;

@@ -76,7 +76,9 @@ const DialogContent = React.forwardRef<
     <DialogPortal>
       {!hideOverlay && <DialogOverlay className={overlayClassName} />}
       {hideOverlay && (
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-transparent" />
+        <DialogPrimitive.Overlay
+          className={cn("fixed inset-0 z-50 bg-transparent", overlayClassName)}
+        />
       )}
       <DialogPrimitive.Content
         ref={ref}

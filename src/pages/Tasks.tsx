@@ -93,12 +93,18 @@ const Tasks = () => {
         variant: "destructive",
       });
     } else if (isDesktopLayout) {
-      openProfileWindow({
+      const result = openProfileWindow({
         entityType: "task",
         entityId: match.id,
         title: match.title,
         mode: "view",
       });
+      // Only swallow the deep link when a window really opened or focused.
+      // A limit_reached or narrow-viewport result must fall back to the
+      // in-page editor so ?view= links are never lost.
+      if (result.status !== "opened" && result.status !== "focused") {
+        handleEditTask(match);
+      }
     } else {
       handleEditTask(match);
     }

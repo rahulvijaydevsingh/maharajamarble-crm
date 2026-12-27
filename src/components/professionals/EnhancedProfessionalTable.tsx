@@ -647,18 +647,24 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
                 relatedEntityType: 'professional',
                 relatedEntityId: professional.id,
               }}
+              onClick={(e) => e.stopPropagation()}
             />
           </div>
         );
       case "email":
         return professional.email ? (
-          <a href={`mailto:${professional.email}`} className="text-primary hover:underline text-sm">{professional.email}</a>
+          <a
+            href={`mailto:${professional.email}`}
+            className="text-primary hover:underline text-sm"
+            onClick={(e) => e.stopPropagation()}
+          >{professional.email}</a>
         ) : "-";
       case "sitePlusCode":
         return (
           <PlusCodeLink
             plusCode={professional.site_plus_code || null}
             log={{ relatedEntityType: "professional", relatedEntityId: professional.id }}
+            onClick={(e) => e.stopPropagation()}
           />
         );
       case "professionalType":

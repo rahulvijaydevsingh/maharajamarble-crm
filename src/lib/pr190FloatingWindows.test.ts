@@ -61,12 +61,16 @@ describe("PR #190 floating window wiring contracts", () => {
     expect(totalCalls).toBe(7);
   });
 
-  it("relieves SmartLeadForm focus trapping while floating windows are open", () => {
+  it("relieves SmartLeadForm focus trapping and yields to newer floating windows", () => {
     const source = readSource("src/components/leads/SmartLeadForm.tsx");
 
     expect(source).toContain("useDesktopWindow");
     expect(source).toContain("hasOpenFloatingWindows");
-    expect(source).toContain("modal={!hasOpenFloatingWindows}");
+    expect(source).toContain("windowOpenSeq");
+    expect(source).toContain("openedAtSeqRef");
+    expect(source).toContain("yieldToFloatingWindows");
+    expect(source).toContain("modal={!yieldToFloatingWindows}");
+    expect(source).toContain("z-[85]");
     expect(source).toContain("onInteractOutside");
     expect(source).toContain("onPointerDownOutside");
   });
@@ -100,5 +104,94 @@ describe("PR #190 floating window wiring contracts", () => {
     expect(context).toContain("useDesktopWindow");
     expect(context).toContain("DESKTOP_MIN_LAYOUT_WIDTH");
     expect(context).toContain('entityType: "task"');
+  });
+});
+
+describe("PR #190 window-mode closing fixes", () => {
+  it("gates every detail-view DialogTitle behind renderMode", () => {
+    const expectations: Array<[string, number]> = [
+      ["src/components/leads/LeadDetailView.tsx", 2],
+      ["src/components/customers/CustomerDetailView.tsx", 2],
+      ["src/components/professionals/ProfessionalDetailView.tsx", 1],
+      ["src/components/tasks/TaskDetailView.tsx", 1],
+    ];
+
+    for (const [file, expectedGates] of expectations) {
+      const source = readSource(file);
+      const gated =
+        source.match(
+          /renderMode === ['"]dialog['"] \? \(\s*<VisuallyHidden>\s*<DialogTitle/g,
+        ) ?? [];
+
+      expect(gated.length, file).toBe(expectedGates);
+      expect(source, file).toContain('<h2 className="sr-only">');
+    }
+  });
+
+  it("passes overlayClassName from the transparent hideOverlay branch", () => {
+    const source = readSource("src/components/ui/dialog.tsx");
+
+    expect(source).toContain('"fixed inset-0 z-50 bg-transparent", overlayClassName');
+  });
+
+  it("supports overlayClassName on AlertDialogContent", () => {
+    const source = readSource("src/components/ui/alert-dialog.tsx");
+
+    expect(source).toContain("overlayClassName?: string");
+    expect(source).toContain("<AlertDialogOverlay className={overlayClassName} />");
+  });
+
+  it("gives every sub-modal an overlay matching its content z-index", () => {
+    const expectations: Array<[string, string]> = [
+      ["src/components/leads/MarkAsLostDialog.tsx", 'overlayClassName="z-[120]"'],
+      [
+        "src/components/leads/activity/AddManualActivityDialog.tsx",
+        'overlayClassName="z-[120]"',
+      ],
+      [
+        "src/components/professionals/AddProfessionalDialog.tsx",
+        'overlayClassName="z-[100]"',
+      ],
+    ];
+
+    for (const [file, expected] of expectations) {
+      expect(readSource(file), file).toContain(expected);
+    }
+
+    const taskView = readSource("src/components/tasks/TaskDetailView.tsx");
+    expect(taskView).toContain('overlayClassName="z-[100]"');
+    expect(taskView).toContain('overlayClassName="z-[130]"');
+
+    const professionalView = readSource(
+      "src/components/professionals/ProfessionalDetailView.tsx",
+    );
+    const professionalOverlays =
+      professionalView.match(/overlayClassName="z-\[130\]"/g) ?? [];
+    expect(professionalOverlays.length).toBe(3);
+  });
+
+  it("stops row-click propagation on professional phone, mailto and plus-code cells", () => {
+    const source = readSource(
+      "src/components/professionals/EnhancedProfessionalTable.tsx",
+    );
+    const stops = source.match(/onClick=\{\(e\) => e\.stopPropagation\(\)\}/g) ?? [];
+
+    expect(stops.length).toBeGreaterThanOrEqual(3);
+    expect(source).toContain("onClick={(e) => e.stopPropagation()}");
+  });
+
+  it("falls back from the Tasks deep link unless a window opened or focused", () => {
+    const source = readSource("src/pages/Tasks.tsx");
+
+    expect(source).toContain("const result = openProfileWindow");
+    expect(source).toContain(
+      'if (result.status !== "opened" && result.status !== "focused") {',
+    );
+  });
+
+  it("guards the LeadDetailView initial edit deep link", () => {
+    const source = readSource("src/components/leads/LeadDetailView.tsx");
+
+    expect(source).toContain("if (isArchived || !canManageLeadFields) return;");
   });
 });

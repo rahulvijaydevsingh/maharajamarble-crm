@@ -507,9 +507,13 @@ export function TaskDetailView({
 
   const detailBody = (
     <>
-      <VisuallyHidden>
-        <DialogTitle>{task?.title || "Task Details"}</DialogTitle>
-      </VisuallyHidden>
+      {renderMode === "dialog" ? (
+        <VisuallyHidden>
+          <DialogTitle>{task?.title || "Task Details"}</DialogTitle>
+        </VisuallyHidden>
+      ) : (
+        <h2 className="sr-only">{task?.title || "Task Details"}</h2>
+      )}
           <div className="flex flex-wrap items-start gap-x-4 gap-y-3 px-6 py-4 border-b">
             <div className="min-w-0 flex-1">
               <h2 className="text-xl font-semibold truncate">
@@ -941,6 +945,7 @@ export function TaskDetailView({
               open={editOpen}
               onOpenChange={setEditOpen}
               taskData={task}
+              overlayClassName="z-[100]"
               onSave={() => setEditOpen(false)}
             />
           )}
@@ -965,7 +970,7 @@ export function TaskDetailView({
           />
 
           <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-            <AlertDialogContent className="z-[130]">
+            <AlertDialogContent className="z-[130]" overlayClassName="z-[130]">
               <AlertDialogHeader>
                 <AlertDialogTitle>Delete task</AlertDialogTitle>
                 <AlertDialogDescription>

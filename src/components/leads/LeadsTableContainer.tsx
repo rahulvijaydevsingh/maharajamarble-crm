@@ -451,12 +451,13 @@ export function LeadsTableContainer({
                   <UserPlus className="mr-2 h-4 w-4" />Add to Customer Database
                 </DropdownMenuItem>
               )}
-                        </DropdownMenuContent>
+            </DropdownMenuContent>
           </DropdownMenu>
           </div>
         );
       default:
-        return "-";}
+        return "-";
+    }
   };
 
   return (

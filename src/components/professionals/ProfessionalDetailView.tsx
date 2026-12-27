@@ -457,7 +457,7 @@ function ProfessionalActivityTab({ professional }: { professional: Professional 
 
       {/* Delete Confirmation Dialog */}
       <AlertDialog open={!!activityToDelete} onOpenChange={() => setActivityToDelete(null)}>
-        <AlertDialogContent className="z-[130]">
+        <AlertDialogContent className="z-[130]" overlayClassName="z-[130]">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Activity Entry</AlertDialogTitle>
             <AlertDialogDescription>
@@ -485,7 +485,7 @@ function ProfessionalActivityTab({ professional }: { professional: Professional 
 
       {/* Edit Activity Dialog */}
       <Dialog open={!!activityToEdit} onOpenChange={(open) => { if (!open) setActivityToEdit(null); }}>
-        <DialogContent className="sm:max-w-[425px] z-[130]">
+        <DialogContent className="sm:max-w-[425px] z-[130]" overlayClassName="z-[130]">
           <DialogHeader>
             <DialogTitle>Edit Activity</DialogTitle>
             <DialogDescription>Update the activity title and description.</DialogDescription>
@@ -751,7 +751,7 @@ function ProfessionalTasksTab({ professional }: { professional: Professional }) 
       )}
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
-        <AlertDialogContent className="z-[130]">
+        <AlertDialogContent className="z-[130]" overlayClassName="z-[130]">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Task</AlertDialogTitle>
             <AlertDialogDescription>
@@ -1364,9 +1364,13 @@ export function ProfessionalDetailView({
 
   const detailBody = (
     <>
-      <VisuallyHidden>
-        <DialogTitle>Professional Details: {displayName}</DialogTitle>
-      </VisuallyHidden>
+      {renderMode === 'dialog' ? (
+        <VisuallyHidden>
+          <DialogTitle>Professional Details: {displayName}</DialogTitle>
+        </VisuallyHidden>
+      ) : (
+        <h2 className="sr-only">Professional Details: {displayName}</h2>
+      )}
 
           {/* Header */}
           <div className="flex items-center justify-between px-4 md:px-6 py-4 border-b">

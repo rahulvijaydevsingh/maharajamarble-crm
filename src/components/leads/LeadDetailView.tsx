@@ -278,9 +278,12 @@ export function LeadDetailView({
     }
     if (currentLead && !initialEditHandledRef.current) {
       initialEditHandledRef.current = true;
+      // Archived leads and unauthorized roles must never be auto-entered
+      // into Edit mode by an initialMode="edit" deep link.
+      if (isArchived || !canManageLeadFields) return;
       setIsEditing(true);
     }
-  }, [currentLead, initialMode]);
+  }, [currentLead, initialMode, isArchived, canManageLeadFields]);
 
   const handleEditClick = () => {
     if (isArchived) return;
@@ -460,9 +463,13 @@ export function LeadDetailView({
 
   const editBody = (
     <>
-      <VisuallyHidden>
-        <DialogTitle>Edit Lead: {currentLead.name}</DialogTitle>
-      </VisuallyHidden>
+      {renderMode === 'dialog' ? (
+        <VisuallyHidden>
+          <DialogTitle>Edit Lead: {currentLead.name}</DialogTitle>
+        </VisuallyHidden>
+      ) : (
+        <h2 className="sr-only">Edit Lead: {currentLead.name}</h2>
+      )}
       <div className="flex-1 overflow-y-auto p-6">
         <EditSmartLeadForm
           key={currentLead.id}
@@ -477,9 +484,13 @@ export function LeadDetailView({
 
   const detailBody = (
     <>
-      <VisuallyHidden>
-        <DialogTitle>Lead Details: {currentLead.name}</DialogTitle>
-      </VisuallyHidden>
+      {renderMode === 'dialog' ? (
+        <VisuallyHidden>
+          <DialogTitle>Lead Details: {currentLead.name}</DialogTitle>
+        </VisuallyHidden>
+      ) : (
+        <h2 className="sr-only">Lead Details: {currentLead.name}</h2>
+      )}
           {/* Header */}
           <div className="flex items-center justify-between px-6 py-4 border-b">
             <div className="flex items-center gap-3">
