@@ -14,6 +14,8 @@ export interface SearchResult {
   name: string;
   secondary: string;
   url: string;
+  isLost?: boolean;
+  status?: string | null;
 }
 
 export interface UseGlobalSearchOptions {
@@ -213,6 +215,8 @@ export async function performGlobalSearch(
           row.status === "lost"
             ? "/leads?archive=true&leadId=" + row.id
             : "/leads?view=" + row.id,
+        isLost: row.status === "lost",
+        status: row.status,
       });
     });
 

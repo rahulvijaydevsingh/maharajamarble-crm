@@ -7,6 +7,10 @@ import { AddProfessionalDialog } from "@/components/professionals/AddProfessiona
 import { ProfessionalDetailView } from "@/components/professionals/ProfessionalDetailView";
 import { BulkProfessionalUploadDialog } from "@/components/professionals/BulkProfessionalUploadDialog";
 import { Professional, useProfessionals } from "@/hooks/useProfessionals";
+import {
+  DESKTOP_MIN_LAYOUT_WIDTH,
+  useDesktopWindow,
+} from "@/contexts/DesktopWindowContext";
 
 const Professionals = () => {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -17,6 +21,8 @@ const Professionals = () => {
   const [bulkUploadOpen, setBulkUploadOpen] = useState(false);
   const [initialTab, setInitialTab] = useState<string | undefined>();
   const { professionals, refetch, deleteProfessional } = useProfessionals();
+  const { openProfileWindow, viewport } = useDesktopWindow();
+  const isDesktopLayout = viewport.width >= DESKTOP_MIN_LAYOUT_WIDTH;
 
   const pendingViewId = useRef<string | null>(null);
 
@@ -37,6 +43,25 @@ const Professionals = () => {
 
     const found = professionals.find(p => p.id === selectedId);
     if (found) {
+      if (isDesktopLayout) {
+        const result = openProfileWindow({
+          entityType: "professional",
+          entityId: found.id,
+          title: found.name || found.firm_name || found.phone || undefined,
+          subtitle: found.firm_name || found.phone || undefined,
+          mode: "view",
+          initialTab: tab || undefined,
+        });
+        if (result.status === "opened" || result.status === "focused") {
+          pendingViewId.current = null;
+          const next = new URLSearchParams(searchParams);
+          next.delete('view');
+          next.delete('selected');
+          next.delete('tab');
+          setSearchParams(next, { replace: true });
+          return;
+        }
+      }
       setSelectedProfessional(found);
       setInitialTab(tab || undefined);
       setDetailViewOpen(true);
@@ -48,9 +73,25 @@ const Professionals = () => {
       next.delete('tab');
       setSearchParams(next, { replace: true });
     }
-  }, [searchParams, professionals]);
+  }, [searchParams, professionals, setSearchParams, isDesktopLayout, openProfileWindow]);
 
   const handleSelectProfessional = (professional: Professional) => {
+    if (isDesktopLayout) {
+      const result = openProfileWindow({
+        entityType: "professional",
+        entityId: professional.id,
+        title: professional.name || professional.firm_name || professional.phone || undefined,
+        subtitle: professional.firm_name || professional.phone || undefined,
+        mode: "view",
+      });
+      if (
+        result.status === "opened" ||
+        result.status === "focused" ||
+        result.status === "limit_reached"
+      ) {
+        return;
+      }
+    }
     setSelectedProfessional(professional);
     setInitialTab(undefined);
     setDetailViewOpen(true);

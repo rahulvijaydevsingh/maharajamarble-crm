@@ -93,6 +93,10 @@ import {
 } from "@/components/ui/tooltip";
 import { PhoneLink } from "@/components/shared/PhoneLink";
 import { PlusCodeLink } from "@/components/shared/PlusCodeLink";
+import {
+  DESKTOP_MIN_LAYOUT_WIDTH,
+  useDesktopWindow,
+} from "@/contexts/DesktopWindowContext";
 
 const COLUMN_VISIBILITY_KEY = "customers_column_visibility";
 
@@ -201,6 +205,8 @@ interface EnhancedCustomerTableProps {
 }
 
 export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTableProps) {
+  const { openProfileWindow, viewport } = useDesktopWindow();
+  const isDesktopLayout = viewport.width >= DESKTOP_MIN_LAYOUT_WIDTH;
   const { getFieldOptions, getOptionLabel } = useControlPanelSettings();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -273,10 +279,13 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
 
   const pendingViewId = useRef<string | null>(null);
 
-  // Handle ?view= or ?selected= URL parameters to open customer detail view
+  // Handle ?view=, ?selected=, or ?edit= URL parameters to open customer detail view
   useEffect(() => {
-    const viewCustomerId = searchParams.get('view') || searchParams.get('selected');
+    const explicitViewId = searchParams.get('view') || searchParams.get('selected');
+    const editCustomerId = searchParams.get('edit');
+    const viewCustomerId = explicitViewId || editCustomerId;
     const tabParam = searchParams.get('tab');
+    const isEditDeepLink = !explicitViewId && Boolean(editCustomerId);
 
     if (!viewCustomerId) {
       pendingViewId.current = null;
@@ -290,17 +299,39 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
 
     const customerToView = customers.find(c => c.id === viewCustomerId);
     if (customerToView) {
+      if (isDesktopLayout) {
+        const result = openProfileWindow({
+          entityType: "customer",
+          entityId: customerToView.id,
+          title: customerToView.name,
+          subtitle: customerToView.phone || customerToView.company_name || undefined,
+          mode: isEditDeepLink ? "edit" : "view",
+          initialTab: tabParam || undefined,
+        });
+        if (result.status === "opened" || result.status === "focused") {
+          pendingViewId.current = null;
+          const nextParams = new URLSearchParams(searchParams);
+          nextParams.delete('view');
+          nextParams.delete('selected');
+          nextParams.delete('edit');
+          nextParams.delete('tab');
+          setSearchParams(nextParams, { replace: true });
+          return;
+        }
+      }
       setSelectedCustomer(customerToView);
       setDetailInitialTab(tabParam || undefined);
       setDetailViewOpen(true);
       pendingViewId.current = null;
       // Clear the URL parameters
-      searchParams.delete('view');
-      searchParams.delete('selected');
-      searchParams.delete('tab');
-      setSearchParams(searchParams, { replace: true });
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete('view');
+      nextParams.delete('selected');
+      nextParams.delete('edit');
+      nextParams.delete('tab');
+      setSearchParams(nextParams, { replace: true });
     }
-  }, [searchParams, customers, setSearchParams]);
+  }, [searchParams, customers, setSearchParams, isDesktopLayout, openProfileWindow]);
 
   // Canonical assignee values are safe staff names, with an explicit read-side Unassigned option.
   const { uniqueAssignedTo, uniqueAssignedToOptions, assigneeDisplayMap } = useMemo(() => {
@@ -512,13 +543,31 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
 
   const formatCurrency = (amount: number) => `₹${amount.toLocaleString('en-IN')}`;
 
+  const openCustomerWindow = (customer: Customer, mode: "view" | "edit") => {
+    if (!isDesktopLayout) return false;
+    const result = openProfileWindow({
+      entityType: "customer",
+      entityId: customer.id,
+      title: customer.name,
+      subtitle: customer.phone || customer.company_name || undefined,
+      mode,
+    });
+    return (
+      result.status === "opened" ||
+      result.status === "focused" ||
+      result.status === "limit_reached"
+    );
+  };
+
   const handleViewCustomer = (customer: Customer) => {
+    if (openCustomerWindow(customer, "view")) return;
     setSelectedCustomer(customer);
     setIsEditing(false);
     setDetailViewOpen(true);
   };
 
   const handleEditCustomer = (customer: Customer) => {
+    if (openCustomerWindow(customer, "edit")) return;
     setSelectedCustomer(customer);
     setIsEditing(true);
     setDetailViewOpen(true);

@@ -986,15 +986,26 @@ export function EnhancedProfessionalTable({ onEdit, onAdd, onSelectProfessional,
               <TableRow><TableCell colSpan={visibleColumns.length + 1} className="text-center py-8 text-muted-foreground">No professionals found</TableCell></TableRow>
             ) : (
               filteredProfessionals.map((professional) => (
-                <TableRow key={professional.id}>
-                  <TableCell>
+                <TableRow
+                  key={professional.id}
+                  className="cursor-pointer hover:bg-muted/50"
+                  onClick={() => onSelectProfessional?.(professional)}
+                >
+                  <TableCell onClick={(e) => e.stopPropagation()}>
                     <Checkbox 
                       checked={selectedItems.includes(professional.id)} 
                       onCheckedChange={(checked) => handleSelectItem(professional.id, !!checked)} 
                     />
                   </TableCell>
                   {visibleColumns.map((column) => (
-                    <TableCell key={column.key}>
+                    <TableCell
+                      key={column.key}
+                      onClick={
+                        column.key === "actions"
+                          ? (e) => e.stopPropagation()
+                          : undefined
+                      }
+                    >
                       {renderCell(professional, column.key)}
                     </TableCell>
                   ))}

@@ -46,6 +46,7 @@ import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 import { useEntityPhoneDuplicateCheck } from "@/hooks/useEntityPhoneDuplicateCheck";
 import { useProfessionals } from "@/hooks/useProfessionals";
 import { isProfessionalDesignation, normalizePhone } from "@/lib/professionalResolver";
+import { useDesktopWindow } from "@/contexts/DesktopWindowContext";
 
 export interface ContactPerson {
   id: string;
@@ -73,6 +74,7 @@ export function ContactDetailsSection({
   validationErrors = {},
   duplicateResults: externalDuplicateResults = {},
 }: ContactDetailsSectionProps) {
+  const { openProfileWindow } = useDesktopWindow();
   const { getFieldOptions } = useControlPanelSettings();
   const { checking: checkingPhones, results: duplicateResults, checkDuplicate } = useEntityPhoneDuplicateCheck();
   const { professionals, loading: profLoading } = useProfessionals();
@@ -453,7 +455,15 @@ export function ContactDetailsSection({
                           variant="ghost"
                           size="sm"
                           className="h-7 text-xs text-blue-700 hover:text-blue-900"
-                          onClick={() => window.open(`/professionals?view=${contact.professional_id}`, '_blank')}
+                          onClick={() => {
+                            if (contact.professional_id) {
+                              openProfileWindow({
+                                entityType: "professional",
+                                entityId: contact.professional_id,
+                                title: linkedProf?.name || contact.name || undefined,
+                              });
+                            }
+                          }}
                         >
                           <ExternalLink className="h-3.5 w-3.5 mr-1" />
                           View Profile
@@ -606,16 +616,28 @@ export function ContactDetailsSection({
           onOpenChange={setModalOpen}
           duplicateResult={duplicateResults[selectedDuplicateKey]}
           onViewExisting={() => {
-            const leadId = duplicateResults[selectedDuplicateKey]?.existingRecord?.id;
+            const existingRecord = duplicateResults[selectedDuplicateKey]?.existingRecord;
+            const leadId = existingRecord?.id;
             if (leadId) {
-              window.open(`/leads?view=${leadId}`, "_blank");
+              openProfileWindow({
+                entityType: "lead",
+                entityId: leadId,
+                title: existingRecord?.name || undefined,
+                mode: "view",
+              });
             }
             handleCloseDuplicateModal();
           }}
           onAddToExisting={() => {
-            const leadId = duplicateResults[selectedDuplicateKey]?.existingRecord?.id;
+            const existingRecord = duplicateResults[selectedDuplicateKey]?.existingRecord;
+            const leadId = existingRecord?.id;
             if (leadId) {
-              window.open(`/leads?edit=${leadId}`, "_blank");
+              openProfileWindow({
+                entityType: "lead",
+                entityId: leadId,
+                title: existingRecord?.name || undefined,
+                mode: "edit",
+              });
             }
             handleCloseDuplicateModal();
           }}

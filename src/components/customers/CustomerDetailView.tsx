@@ -68,7 +68,10 @@ interface CustomerDetailViewProps {
   onCreateLead?: (customer: Customer) => void;
   onDelete?: (id: string) => void;
   initialEditMode?: boolean;
+  initialMode?: 'view' | 'edit';
   initialTab?: string;
+  renderMode?: 'dialog' | 'window';
+  onCloseWindow?: () => void;
   contentClassName?: string;
   overlayClassName?: string;
 }
@@ -81,17 +84,21 @@ export function CustomerDetailView({
   onCreateLead,
   onDelete,
   initialEditMode = false,
+  initialMode,
   initialTab,
+  renderMode = 'dialog',
+  onCloseWindow,
   contentClassName,
   overlayClassName,
 }: CustomerDetailViewProps) {
+  const resolvedInitialEditMode = initialEditMode || initialMode === 'edit';
   const { zIndex } = useZLayer(
     customer ? `customer-${customer.id}` : '',
     'entity_panel',
-    !!open
+    !!open && renderMode === 'dialog'
   );
   const [activeTab, setActiveTab] = useState(initialTab || 'profile');
-  const [isEditing, setIsEditing] = useState(initialEditMode);
+  const [isEditing, setIsEditing] = useState(resolvedInitialEditMode);
   const [convertingToLead, setConvertingToLead] = useState(false);
   const { updateCustomer, refetch } = useCustomers();
   const { addLead } = useLeads();
@@ -353,10 +360,10 @@ export function CustomerDetailView({
 
   useEffect(() => {
     if (customer) {
-      setActiveTab('profile');
-      setIsEditing(initialEditMode);
+      setActiveTab(initialTab || 'profile');
+      setIsEditing(resolvedInitialEditMode);
     }
-  }, [customer?.id, initialEditMode]);
+  }, [customer?.id, initialTab, resolvedInitialEditMode]);
 
   useEffect(() => {
     const handleTriggerEdit = (e: CustomEvent) => {
@@ -375,6 +382,11 @@ export function CustomerDetailView({
     setIsEditing(true);
   };
 
+  const handleClose = () => {
+    onCloseWindow?.();
+    onOpenChange(false);
+  };
+
   const handleSaveEdit = async (customerId: string, updatedData: Partial<Customer>) => {
     await updateCustomer(customerId, updatedData as any);
     await refetch();
@@ -389,40 +401,26 @@ export function CustomerDetailView({
 
   const statusConfig = CUSTOMER_STATUSES[customer.status] || { label: customer.status, className: 'bg-gray-100 text-gray-700' };
 
-  if (isEditing) {
-    return (
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="max-w-5xl h-[90vh] p-0 flex flex-col overflow-hidden"
-          overlayClassName={overlayClassName}
-          style={{ zIndex }}
-        >
-          <VisuallyHidden>
-            <DialogTitle>Edit Customer: {customer.name}</DialogTitle>
-          </VisuallyHidden>
-          <div className="flex-1 overflow-y-auto p-6">
-            <EditSmartCustomerForm
-              customer={customer}
-              onSave={handleSaveEdit}
-              onCancel={handleCancelEdit}
-            />
-          </div>
-        </DialogContent>
-      </Dialog>
-    );
-  }
-
-  return (
+  const editBody = (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="max-w-5xl max-h-[90vh] overflow-hidden flex flex-col p-0 [&>button]:hidden"
-          overlayClassName={overlayClassName}
-          style={{ zIndex }}
-        >
-          <VisuallyHidden>
-            <DialogTitle>Customer Details: {customer.name}</DialogTitle>
-          </VisuallyHidden>
+      <VisuallyHidden>
+        <DialogTitle>Edit Customer: {customer.name}</DialogTitle>
+      </VisuallyHidden>
+      <div className="flex-1 overflow-y-auto p-6">
+        <EditSmartCustomerForm
+          customer={customer}
+          onSave={handleSaveEdit}
+          onCancel={handleCancelEdit}
+        />
+      </div>
+    </>
+  );
+
+  const detailBody = (
+    <>
+      <VisuallyHidden>
+        <DialogTitle>Customer Details: {customer.name}</DialogTitle>
+      </VisuallyHidden>
           {/* Header */}
           <div className="flex items-center justify-between px-6 py-4 border-b">
             <div className="flex items-center gap-3">
@@ -496,7 +494,7 @@ export function CustomerDetailView({
                 </DropdownMenuContent>
               </DropdownMenu>
               
-              <Button variant="ghost" size="icon" onClick={() => onOpenChange(false)}>
+              <Button variant="ghost" size="icon" onClick={handleClose}>
                 <X className="h-4 w-4" />
               </Button>
             </div>
@@ -587,9 +585,11 @@ export function CustomerDetailView({
                </TabsContent>
             </div>
           </Tabs>
-        </DialogContent>
-      </Dialog>
+    </>
+  );
 
+  const childDialogs = (
+    <>
       {/* Sibling dialogs rendered OUTSIDE parent Dialog to avoid z-index/focus-trap conflicts */}
       <AddQuotationDialog
         open={addQuotationOpen}
@@ -630,6 +630,36 @@ export function CustomerDetailView({
           },
         }}
       />
+    </>
+  );
+
+  const body = isEditing ? editBody : detailBody;
+
+  if (renderMode === 'window') {
+    return (
+      <>
+        <div className="flex h-full min-h-0 flex-col">{body}</div>
+        {childDialogs}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
+          className={
+            isEditing
+              ? "max-w-5xl h-[90vh] p-0 flex flex-col overflow-hidden"
+              : "max-w-5xl max-h-[90vh] overflow-hidden flex flex-col p-0 [&>button]:hidden"
+          }
+          overlayClassName={overlayClassName}
+          style={{ zIndex }}
+        >
+          {body}
+        </DialogContent>
+      </Dialog>
+      {childDialogs}
     </>
   );
 }

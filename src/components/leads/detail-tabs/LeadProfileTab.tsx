@@ -40,6 +40,7 @@ import { realtimeRegistry } from '@/lib/realtimeRegistry';
 import { isProfessionalDesignation } from '@/lib/professionalResolver';
 import { useAuth } from '@/contexts/AuthContext';
 import { usePermissions } from '@/hooks/usePermissions';
+import { useDesktopWindow } from '@/contexts/DesktopWindowContext';
 import { useLeadCollaboration } from '@/hooks/useLeadCollaboration';
 import { LeadCollaborationBanner } from '@/components/leads/LeadCollaborationBanner';
 import { LeadCollaboratorsSection } from '@/components/leads/LeadCollaboratorsSection';
@@ -83,6 +84,7 @@ const PRIORITY_LEVELS: Record<number, { label: string; color: string; bgColor: s
 };
 
 export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }: LeadProfileTabProps) {
+  const { openProfileWindow } = useDesktopWindow();
   const { getOptionLabel } = useControlPanelSettings();
   const { updateLead, refetch: refetchLeads } = useLeads();
   const { professionals } = useProfessionals();
@@ -749,15 +751,20 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                       {linkedProfessionals.map((professional) => (
                         <div key={professional.id} className="space-y-1 pb-2.5 last:pb-0 text-sm">
                           <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
-                            <a
-                              href={`/professionals?view=${professional.id}`}
-                              target="_blank"
-                              rel="noopener noreferrer"
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openProfileWindow({
+                                  entityType: 'professional',
+                                  entityId: professional.id,
+                                  title: professional.name || undefined,
+                                })
+                              }
                               className="inline-flex min-w-0 items-center gap-1 truncate font-medium text-primary hover:underline"
                             >
                               <span className="truncate">{professional.name}</span>
                               <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
-                            </a>
+                            </button>
                             {professional.phone ? (
                               <a href={`tel:${professional.phone}`} className="shrink-0 font-medium text-primary hover:underline">
                                 {professional.phone}

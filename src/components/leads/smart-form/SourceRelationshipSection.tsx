@@ -43,6 +43,7 @@ import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 import { useProfessionals } from "@/hooks/useProfessionals";
 import { usePhoneDuplicateCheck, DuplicateCheckResult } from "@/hooks/usePhoneDuplicateCheck";
 import { DuplicateLeadModal } from "@/components/leads/DuplicateLeadModal";
+import { useDesktopWindow } from "@/contexts/DesktopWindowContext";
 
 interface SourceRelationshipSectionProps {
   leadSource: LeadSource;
@@ -63,6 +64,7 @@ export function SourceRelationshipSection({
   onAssignedToChange,
   validationErrors = {},
 }: SourceRelationshipSectionProps) {
+  const { openProfileWindow } = useDesktopWindow();
   const [professionalSearchOpen, setProfessionalSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const { staffMembers, loading: staffLoading } = useActiveStaff();
@@ -580,14 +582,24 @@ export function SourceRelationshipSection({
           duplicateResult={leadDupResult}
           onViewExisting={() => {
             if (leadDupResult.existingRecord?.id) {
-              window.open(`/leads?view=${leadDupResult.existingRecord.id}`, "_blank");
+              openProfileWindow({
+                entityType: "lead",
+                entityId: leadDupResult.existingRecord.id,
+                title: leadDupResult.existingRecord.name || undefined,
+                mode: "view",
+              });
             }
             setLeadDupModalOpen(false);
             resetQuickAdd();
           }}
           onAddToExisting={() => {
             if (leadDupResult.existingRecord?.id) {
-              window.open(`/leads?edit=${leadDupResult.existingRecord.id}`, "_blank");
+              openProfileWindow({
+                entityType: "lead",
+                entityId: leadDupResult.existingRecord.id,
+                title: leadDupResult.existingRecord.name || undefined,
+                mode: "edit",
+              });
             }
             setLeadDupModalOpen(false);
             resetQuickAdd();

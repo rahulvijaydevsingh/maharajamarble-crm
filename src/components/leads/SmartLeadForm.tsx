@@ -30,6 +30,7 @@ import {
 } from "@/types/lead";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { useAuth } from "@/contexts/AuthContext";
+import { useDesktopWindow } from "@/contexts/DesktopWindowContext";
 import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 import { useSystemSettings } from "@/hooks/useSystemSettings";
 import {
@@ -48,6 +49,7 @@ interface SmartLeadFormProps {
 }
 
 export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps) {
+  const { hasOpenFloatingWindows } = useDesktopWindow();
   const { toast } = useToast();
   const { user } = useAuth();
   const { staffMembers } = useActiveStaff();
@@ -439,8 +441,16 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[800px] h-[90vh] max-h-[90vh] flex flex-col p-0">
+    <Dialog open={open} onOpenChange={onOpenChange} modal={!hasOpenFloatingWindows}>
+      <DialogContent
+        className="sm:max-w-[800px] h-[90vh] max-h-[90vh] flex flex-col p-0"
+        onInteractOutside={(e) => {
+          if (hasOpenFloatingWindows) e.preventDefault();
+        }}
+        onPointerDownOutside={(e) => {
+          if (hasOpenFloatingWindows) e.preventDefault();
+        }}
+      >
         <form onSubmit={handleSubmit} className="flex flex-col h-full overflow-hidden">
           <DialogHeader className="px-6 pt-6 pb-2 shrink-0">
             <DialogTitle className="text-xl">Smart Lead Entry</DialogTitle>

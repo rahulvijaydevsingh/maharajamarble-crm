@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -78,6 +78,11 @@ interface LeadDetailViewProps {
   onConvertToCustomer?: (lead: Lead) => void;
   onDelete?: (id: string) => void;
   initialTab?: string;
+  initialMode?: 'view' | 'edit';
+  isArchived?: boolean;
+  renderMode?: 'dialog' | 'window';
+  onCloseWindow?: () => void;
+  onLeadUpdated?: () => void | Promise<void>;
   highlightTaskId?: string | null;
   highlightReminderId?: string | null;
   contentClassName?: string;
@@ -102,6 +107,11 @@ export function LeadDetailView({
   onConvertToCustomer,
   onDelete,
   initialTab,
+  initialMode,
+  isArchived = false,
+  renderMode = 'dialog',
+  onCloseWindow,
+  onLeadUpdated,
   highlightTaskId,
   highlightReminderId,
   contentClassName,
@@ -110,10 +120,11 @@ export function LeadDetailView({
   const { zIndex } = useZLayer(
     lead ? `lead-${lead.id}` : '',
     'entity_panel',
-    !!open
+    !!open && renderMode === 'dialog'
   );
   const [activeTab, setActiveTab] = useState(initialTab || 'profile');
   const [isEditing, setIsEditing] = useState(false);
+  const initialEditHandledRef = useRef(false);
   const [focusTaskId, setFocusTaskId] = useState<string | null>(highlightTaskId || null);
   const [focusReminderId, setFocusReminderId] = useState<string | null>(highlightReminderId || null);
   const { leads, updateLead, refetch } = useLeads();
@@ -259,8 +270,26 @@ export function LeadDetailView({
     };
   }, [lead?.id, open]);
 
+  // Auto-enter edit mode once when opened with initialMode="edit".
+  useEffect(() => {
+    if (initialMode !== 'edit') {
+      initialEditHandledRef.current = false;
+      return;
+    }
+    if (currentLead && !initialEditHandledRef.current) {
+      initialEditHandledRef.current = true;
+      setIsEditing(true);
+    }
+  }, [currentLead, initialMode]);
+
   const handleEditClick = () => {
+    if (isArchived) return;
     setIsEditing(true);
+  };
+
+  const handleClose = () => {
+    onCloseWindow?.();
+    onOpenChange(false);
   };
 
   const handleSaveEdit = async (leadId: string, updatedData: Partial<Lead>) => {
@@ -316,6 +345,7 @@ export function LeadDetailView({
     }
 
     await refetch();
+    await onLeadUpdated?.();
   };
 
   const handleCancelEdit = () => {
@@ -428,43 +458,28 @@ export function LeadDetailView({
 
   const statusConfig = statusStyles[currentLead.status] || { label: currentLead.status, className: 'bg-gray-100 text-gray-700' };
 
-  // Show edit form when editing
-  if (isEditing) {
-    return (
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="max-w-5xl h-[90vh] p-0 flex flex-col overflow-hidden"
-          overlayClassName={overlayClassName}
-          style={{ zIndex }}
-        >
-          <VisuallyHidden>
-            <DialogTitle>Edit Lead: {currentLead.name}</DialogTitle>
-          </VisuallyHidden>
-          <div className="flex-1 overflow-y-auto p-6">
-            <EditSmartLeadForm
-              key={currentLead.id}
-              lead={currentLead}
-              onSave={handleSaveEdit}
-              onCancel={handleCancelEdit}
-              onSaved={() => setIsEditing(false)}
-            />
-          </div>
-        </DialogContent>
-      </Dialog>
-    );
-  }
-
-  return (
+  const editBody = (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="max-w-5xl max-h-[90vh] overflow-hidden flex flex-col p-0 [&>button]:hidden"
-          overlayClassName={overlayClassName}
-          style={{ zIndex }}
-        >
-          <VisuallyHidden>
-            <DialogTitle>Lead Details: {currentLead.name}</DialogTitle>
-          </VisuallyHidden>
+      <VisuallyHidden>
+        <DialogTitle>Edit Lead: {currentLead.name}</DialogTitle>
+      </VisuallyHidden>
+      <div className="flex-1 overflow-y-auto p-6">
+        <EditSmartLeadForm
+          key={currentLead.id}
+          lead={currentLead}
+          onSave={handleSaveEdit}
+          onCancel={handleCancelEdit}
+          onSaved={() => setIsEditing(false)}
+        />
+      </div>
+    </>
+  );
+
+  const detailBody = (
+    <>
+      <VisuallyHidden>
+        <DialogTitle>Lead Details: {currentLead.name}</DialogTitle>
+      </VisuallyHidden>
           {/* Header */}
           <div className="flex items-center justify-between px-6 py-4 border-b">
             <div className="flex items-center gap-3">
@@ -474,6 +489,7 @@ export function LeadDetailView({
               <Badge variant="secondary" className={statusConfig.className}>
                 {statusConfig.label}
               </Badge>
+              {isArchived ? <Badge variant="outline">Archived</Badge> : null}
             </div>
 
             <div className="flex items-center gap-2">
@@ -495,7 +511,7 @@ export function LeadDetailView({
                 </Button>
               )}
 
-              {canManageLeadFields && <Button variant="outline" size="sm" onClick={handleEditClick}>
+              {canManageLeadFields && !isArchived && <Button variant="outline" size="sm" onClick={handleEditClick}>
                 <Edit className="h-4 w-4 mr-1" />
                 Edit
               </Button>}
@@ -529,7 +545,7 @@ export function LeadDetailView({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="z-[130]">
-                  {canManageLeadFields && <DropdownMenuItem onClick={handleEditClick}>
+                  {canManageLeadFields && !isArchived && <DropdownMenuItem onClick={handleEditClick}>
                     <Edit className="h-4 w-4 mr-2" />
                     Edit Lead
                   </DropdownMenuItem>}
@@ -564,7 +580,7 @@ export function LeadDetailView({
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              <Button variant="ghost" size="icon" onClick={() => onOpenChange(false)}>
+              <Button variant="ghost" size="icon" onClick={handleClose}>
                 <X className="h-4 w-4" />
               </Button>
             </div>
@@ -675,9 +691,11 @@ export function LeadDetailView({
                </TabsContent>
             </div>
           </Tabs>
-        </DialogContent>
-      </Dialog>
+    </>
+  );
 
+  const childDialogs = (
+    <>
       {/* Child dialogs rendered as siblings - avoids Radix focus-trap conflicts */}
       <AddQuotationDialog
         open={addQuotationOpen}
@@ -735,10 +753,42 @@ export function LeadDetailView({
           recipientName={currentLead.name}
           recipientPhone={currentLead.phone}
           leadId={currentLead.id}
+          contentClassName="z-[100]"
+          overlayClassName="z-[100]"
         />
       )}
 
       {fallbackConversionDialog}
+    </>
+  );
+
+  const body = isEditing ? editBody : detailBody;
+
+  if (renderMode === 'window') {
+    return (
+      <>
+        <div className="flex h-full min-h-0 flex-col">{body}</div>
+        {childDialogs}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
+          className={
+            isEditing
+              ? "max-w-5xl h-[90vh] p-0 flex flex-col overflow-hidden"
+              : "max-w-5xl max-h-[90vh] overflow-hidden flex flex-col p-0 [&>button]:hidden"
+          }
+          overlayClassName={overlayClassName}
+          style={{ zIndex }}
+        >
+          {body}
+        </DialogContent>
+      </Dialog>
+      {childDialogs}
     </>
   );
 }

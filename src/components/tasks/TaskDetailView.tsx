@@ -73,10 +73,16 @@ export function TaskDetailView({
   taskId,
   open,
   onOpenChange,
+  renderMode = "dialog",
+  onCloseWindow,
 }: {
   taskId: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  renderMode?: "dialog" | "window";
+  initialMode?: "view" | "edit";
+  initialTab?: string;
+  onCloseWindow?: () => void;
 }) {
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -99,7 +105,7 @@ export function TaskDetailView({
   const { zIndex } = useZLayer(
     taskId ? `task-${taskId}` : '',
     'task_panel',
-    !!open
+    !!open && renderMode === "dialog"
   );
 
   const [task, setTask] = useState<Task | null>(null);
@@ -494,16 +500,16 @@ export function TaskDetailView({
     }
   };
 
-  return (
+  const handleClose = () => {
+    onCloseWindow?.();
+    onOpenChange(false);
+  };
+
+  const detailBody = (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="max-w-5xl max-h-[90vh] overflow-hidden flex flex-col p-0 [&>button]:hidden"
-          style={{ zIndex }}
-        >
-          <VisuallyHidden>
-            <DialogTitle>{task?.title || "Task Details"}</DialogTitle>
-          </VisuallyHidden>
+      <VisuallyHidden>
+        <DialogTitle>{task?.title || "Task Details"}</DialogTitle>
+      </VisuallyHidden>
           <div className="flex flex-wrap items-start gap-x-4 gap-y-3 px-6 py-4 border-b">
             <div className="min-w-0 flex-1">
               <h2 className="text-xl font-semibold truncate">
@@ -569,7 +575,7 @@ export function TaskDetailView({
                 Share
               </Button>
 
-              <Button variant="ghost" size="icon" onClick={() => onOpenChange(false)} title="Close">
+              <Button variant="ghost" size="icon" onClick={handleClose} title="Close">
                 <X className="h-4 w-4" />
               </Button>
             </div>
@@ -907,8 +913,26 @@ export function TaskDetailView({
               </div>
             )}
           </div>
+    </>
+  );
+
+  const mainContent =
+    renderMode === "window" ? (
+      <div className="flex h-full min-h-0 flex-col">{detailBody}</div>
+    ) : (
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
+          className="max-w-5xl max-h-[90vh] overflow-hidden flex flex-col p-0 [&>button]:hidden"
+          style={{ zIndex }}
+        >
+          {detailBody}
         </DialogContent>
       </Dialog>
+    );
+
+  return (
+    <>
+      {mainContent}
 
       {task && (
         <>
@@ -936,6 +960,8 @@ export function TaskDetailView({
             onOpenChange={setAddReminderOpen}
             onSave={handleAddTaskReminderSave}
             entityName={task.title}
+            contentClassName="z-[100]"
+            overlayClassName="z-[100]"
           />
 
           <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>

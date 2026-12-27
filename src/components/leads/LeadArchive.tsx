@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
@@ -40,6 +40,10 @@ import {
   cleanLostLeadDeepLinkSearch,
   resolveLostLeadDeepLinkState,
 } from "@/lib/lostLeadDeepLink";
+import {
+  DESKTOP_MIN_LAYOUT_WIDTH,
+  useDesktopWindow,
+} from "@/contexts/DesktopWindowContext";
 
 interface ArchivedLead {
   id: string;
@@ -91,6 +95,8 @@ const formatIstDateTime = (value: string | null | undefined): string =>
   value ? istDateTimeFormat.format(new Date(value)) : "-";
 
 export function LeadArchive() {
+  const { openProfileWindow, viewport } = useDesktopWindow();
+  const isDesktopLayout = viewport.width >= DESKTOP_MIN_LAYOUT_WIDTH;
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const deepLinkRequestIdRef = useRef(0);
@@ -106,6 +112,30 @@ export function LeadArchive() {
   const [isReengaging, setIsReengaging] = useState(false);
   const [selectedLead, setSelectedLead] = useState<ArchivedLead | null>(null);
   const [newReengageDate, setNewReengageDate] = useState<Date | undefined>();
+
+  const handleOpenArchivedLead = useCallback(
+    (lead: ArchivedLead) => {
+      if (isDesktopLayout) {
+        const result = openProfileWindow({
+          entityType: "lead",
+          entityId: lead.id,
+          title: lead.name,
+          subtitle: lead.phone || undefined,
+          isArchived: true,
+          mode: "view",
+        });
+        if (
+          result.status === "opened" ||
+          result.status === "focused" ||
+          result.status === "limit_reached"
+        ) {
+          return;
+        }
+      }
+      setViewingLead(lead);
+    },
+    [isDesktopLayout, openProfileWindow],
+  );
 
   const closeViewingLead = () => {
     setViewingLead(null);
@@ -156,7 +186,7 @@ export function LeadArchive() {
     };
     const localLead = leads.find((lead) => lead.id === deepLink.leadId);
     if (localLead) {
-      setViewingLead(localLead);
+      handleOpenArchivedLead(localLead);
       clearLeadIdFromUrl();
       return () => {
         cancelled = true;
@@ -186,7 +216,7 @@ export function LeadArchive() {
           clearLeadIdFromUrl();
           return;
         }
-        setViewingLead(data as unknown as ArchivedLead);
+        handleOpenArchivedLead(data as unknown as ArchivedLead);
         clearLeadIdFromUrl();
       } catch {
         if (cancelled || deepLinkRequestIdRef.current !== requestId) return;
@@ -204,7 +234,7 @@ export function LeadArchive() {
         deepLinkRequestIdRef.current += 1;
       }
     };
-  }, [searchParams, leads, setSearchParams, toast]);
+  }, [searchParams, leads, setSearchParams, toast, handleOpenArchivedLead]);
 
   useEffect(() => {
     if (!viewingLead) {
@@ -362,7 +392,11 @@ export function LeadArchive() {
             </TableHeader>
             <TableBody>
               {filteredLeads.map((lead) => (
-                <TableRow key={lead.id}>
+                <TableRow
+                  key={lead.id}
+                  className="cursor-pointer hover:bg-muted/50"
+                  onClick={() => handleOpenArchivedLead(lead)}
+                >
                   <TableCell className="font-medium">{lead.name}</TableCell>
                   <TableCell>{lead.phone}</TableCell>
                   <TableCell>
@@ -412,7 +446,10 @@ export function LeadArchive() {
                               variant="ghost"
                               size="icon"
                               className="h-8 w-8"
-                              onClick={() => setViewingLead(lead)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenArchivedLead(lead);
+                              }}
                             >
                               <Eye className="h-4 w-4" />
                             </Button>
@@ -427,7 +464,10 @@ export function LeadArchive() {
                               variant="ghost"
                               size="icon"
                               className="h-8 w-8"
-                              onClick={() => setReengageLead(lead)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setReengageLead(lead);
+                              }}
                             >
                               <RefreshCw className="h-4 w-4" />
                             </Button>
@@ -442,7 +482,10 @@ export function LeadArchive() {
                               variant="ghost"
                               size="icon"
                               className="h-8 w-8"
-                              onClick={() => handleSetReengageDate(lead)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSetReengageDate(lead);
+                              }}
                             >
                               <CalendarIcon className="h-4 w-4" />
                             </Button>

@@ -99,6 +99,7 @@ import { useTasks } from '@/hooks/useTasks';
 import { useReminders } from '@/hooks/useReminders';
 import { useQuotations } from '@/hooks/useQuotations';
 import { useTaskDetailModal } from '@/contexts/TaskDetailModalContext';
+import { useDesktopWindow } from '@/contexts/DesktopWindowContext';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
 import { getStaffDisplayName } from '@/lib/kitHelpers';
 import { ActivityLogItem } from '@/components/leads/activity/ActivityLogItem';
@@ -122,6 +123,9 @@ interface ProfessionalDetailViewProps {
   onEdit?: (professional: Professional) => void;
   onDelete?: (id: string) => void;
   initialTab?: string;
+  initialMode?: 'view' | 'edit';
+  renderMode?: 'dialog' | 'window';
+  onCloseWindow?: () => void;
 }
 
 // ---- Profile Tab ----
@@ -957,6 +961,7 @@ function ProfessionalRemindersTab({ professional }: { professional: Professional
 }
 
 function ProfessionalLeadsTab({ professional }: { professional: Professional }) {
+  const { openProfileWindow } = useDesktopWindow();
   const [associatedLeads, setAssociatedLeads] = useState<{
     id: string;
     name: string;
@@ -1151,7 +1156,19 @@ function ProfessionalLeadsTab({ professional }: { professional: Professional }) 
           </TableHeader>
           <TableBody>
             {associatedLeads.map((lead) => (
-              <TableRow key={lead.id} className="cursor-pointer hover:bg-muted/50" onClick={() => window.open(`/leads?view=${lead.id}`, '_blank')}>
+              <TableRow
+                key={lead.id}
+                className="cursor-pointer hover:bg-muted/50"
+                onClick={() =>
+                  openProfileWindow({
+                    entityType: 'lead',
+                    entityId: lead.id,
+                    title: lead.name || undefined,
+                    subtitle: lead.phone || undefined,
+                    isArchived: lead.status === 'lost',
+                  })
+                }
+              >
                 <TableCell className="font-medium">{lead.name}</TableCell>
                 <TableCell>{lead.phone}</TableCell>
                 <TableCell><Badge variant="outline">{lead.status}</Badge></TableCell>
@@ -1307,11 +1324,13 @@ export function ProfessionalDetailView({
   onEdit,
   onDelete,
   initialTab,
+  renderMode = 'dialog',
+  onCloseWindow,
 }: ProfessionalDetailViewProps) {
   const { zIndex } = useZLayer(
     professional ? `professional-${professional.id}` : '',
     'entity_panel',
-    !!open
+    !!open && renderMode === 'dialog'
   );
   const [activeTab, setActiveTab] = useState(initialTab || 'profile');
   const [liftedAddTaskOpen, setLiftedAddTaskOpen] = useState(false);
@@ -1338,16 +1357,16 @@ export function ProfessionalDetailView({
     onOpenChange(false);
   };
 
-  return (
+  const handleClose = () => {
+    onCloseWindow?.();
+    onOpenChange(false);
+  };
+
+  const detailBody = (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="z-[90] max-w-5xl max-h-[100dvh] md:max-h-[90vh] gap-0 overflow-hidden flex flex-col p-0 [&>button]:hidden"
-          style={{ zIndex }}
-        >
-          <VisuallyHidden>
-            <DialogTitle>Professional Details: {displayName}</DialogTitle>
-          </VisuallyHidden>
+      <VisuallyHidden>
+        <DialogTitle>Professional Details: {displayName}</DialogTitle>
+      </VisuallyHidden>
 
           {/* Header */}
           <div className="flex items-center justify-between px-4 md:px-6 py-4 border-b">
@@ -1405,7 +1424,7 @@ export function ProfessionalDetailView({
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              <Button variant="ghost" size="icon" onClick={() => onOpenChange(false)}>
+              <Button variant="ghost" size="icon" onClick={handleClose}>
                 <X className="h-4 w-4" />
               </Button>
             </div>
@@ -1483,8 +1502,21 @@ export function ProfessionalDetailView({
               </TabsContent>
             </div>
           </Tabs>
-        </DialogContent>
-      </Dialog>
     </>
+  );
+
+  if (renderMode === 'window') {
+    return <div className="flex h-full min-h-0 flex-col">{detailBody}</div>;
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="z-[90] max-w-5xl max-h-[100dvh] md:max-h-[90vh] gap-0 overflow-hidden flex flex-col p-0 [&>button]:hidden"
+        style={{ zIndex }}
+      >
+        {detailBody}
+      </DialogContent>
+    </Dialog>
   );
 }
