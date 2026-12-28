@@ -36,6 +36,7 @@ export function isRevisitTaskType(type?: string | null): boolean {
 
 export interface PartitionableTask extends TaskOwnershipLike {
   id?: string;
+  deleted_at?: string | null;
   lead?: { status?: string | null; deleted_at?: string | null } | null;
   is_deleted?: boolean | null;
   status?: string | null;
@@ -44,6 +45,13 @@ export interface PartitionableTask extends TaskOwnershipLike {
   due_date?: string | null;
   due_time?: string | null;
   suspended_at?: string | null;
+}
+
+/** True for tasks removed through either the legacy boolean or timestamp marker. */
+export function isTaskSoftDeleted(
+  task: { is_deleted?: boolean | null; deleted_at?: string | null } | null | undefined,
+): boolean {
+  return Boolean(task && (task.is_deleted === true || Boolean(task.deleted_at)));
 }
 
 export interface DesktopTaskPartition<T extends PartitionableTask> {

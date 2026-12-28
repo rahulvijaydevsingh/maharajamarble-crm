@@ -326,6 +326,12 @@ export function StaffManagementPanel() {
         if (error) throw error;
         counts[table] = count ?? 0;
       }
+      const { count: collaboratorCount, error: collaboratorCountError } = await supabase
+        .from("lead_collaborators")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", staff.id);
+      if (collaboratorCountError) throw collaboratorCountError;
+      counts.lead_collaborators = collaboratorCount ?? 0;
       setResponsibilities(counts);
     } catch (error) {
       setResponsibilities({});
@@ -374,7 +380,10 @@ export function StaffManagementPanel() {
     }
   };
 
-  const totalResponsibilities = Object.values(responsibilities).reduce((s, v) => s + v, 0);
+  const totalResponsibilities = Object.entries(responsibilities)
+    .filter(([table]) => table !== "lead_collaborators")
+    .reduce((sum, [, count]) => sum + count, 0);
+  const collaboratorCount = responsibilities.lead_collaborators ?? 0;
   const activeStaffForTransfer = staffMembers
     .filter((staff) => staff.is_active && staff.id !== selectedStaff?.id)
     .map((staff) => ({ ...staff, canonicalFullName: resolveSafeStaffName(staff.full_name ?? null, null) }))
@@ -709,7 +718,7 @@ export function StaffManagementPanel() {
           <DialogHeader>
             <DialogTitle className="text-destructive">Delete Staff Member</DialogTitle>
             <DialogDescription>
-              This will permanently deactivate {selectedStaff?.full_name || selectedStaff?.email}'s account
+              This permanently removes {selectedStaff?.full_name || selectedStaff?.email}'s access while preserving historical records
             </DialogDescription>
           </DialogHeader>
 
@@ -728,7 +737,7 @@ export function StaffManagementPanel() {
                   <div className="grid grid-cols-2 gap-2">
                     {Object.entries(responsibilities).map(([table, count]) => (
                       <div key={table} className="flex justify-between p-2 border rounded text-sm">
-                        <span className="capitalize">{table}</span>
+                        <span className="capitalize">{table === "lead_collaborators" ? "Lead Collaborators" : table}</span>
                         <Badge variant="secondary">{count}</Badge>
                       </div>
                     ))}
@@ -776,7 +785,7 @@ export function StaffManagementPanel() {
                 <div className="p-3 rounded-md bg-destructive/10 border border-destructive/20 text-sm">
                   <p className="font-medium text-destructive">Confirm Deletion</p>
                   <p className="text-muted-foreground mt-1">
-                    All {totalResponsibilities} records assigned to <strong>{selectedStaff?.full_name}</strong> will be transferred to <strong>{activeStaffForTransfer.find((staff) => staff.id === transferTarget)?.canonicalFullName}</strong>, and the account will be deactivated permanently.
+                    Assigned records across the 7 tables will be transferred to <strong>{activeStaffForTransfer.find((staff) => staff.id === transferTarget)?.canonicalFullName}</strong>. Collaborator memberships ({collaboratorCount}) will be removed. The account will be deactivated and login permanently banned. Historical created_by attribution, activity history, and attendance records will be preserved.
                   </p>
                 </div>
               )}

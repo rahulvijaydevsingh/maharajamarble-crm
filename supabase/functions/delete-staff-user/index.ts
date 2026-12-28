@@ -98,32 +98,60 @@ serve(async (req) => {
       transferLog.push(`Transferred matching assigned_to records in ${table} to ${targetFullName}`);
     }
 
-    // kit_touches has no created_by column; only the remaining tables support this update.
-    const creatorTables = ["leads", "customers", "professionals", "tasks", "kit_subscriptions", "reminders"];
-    for (const table of creatorTables) {
-      const { error: creatorError } = await supabase.from(table)
-        .update({ created_by: targetFullName } as any).in("created_by", deletedLookupValues);
-      if (creatorError) throw new Error(`Could not safely transfer creator attribution in ${table}: ${creatorError.message}`);
-    }
+    // Preserve historical creator attribution; remove all collaboration access first.
+    const { data: removedCollaborators, count: collaboratorDeleteCount, error: collaboratorsError } =
+      await supabase.from("lead_collaborators")
+        .delete({ count: "exact" })
+        .eq("user_id", targetUserId)
+        .select("id");
+    if (collaboratorsError) throw new Error(`Could not safely remove lead collaborator access: ${collaboratorsError.message}`);
+    const collaboratorsRemoved = collaboratorDeleteCount ?? removedCollaborators?.length ?? 0;
+
+    const { data: cancelledRequests, count: cancelledRequestCount, error: requestsError } =
+      await supabase.from("lead_collaboration_requests")
+        .update({ status: "cancelled", updated_at: new Date().toISOString() }, { count: "exact" })
+        .eq("requester_user_id", targetUserId)
+        .eq("status", "pending")
+        .select("id");
+    if (requestsError) throw new Error(`Could not safely cancel pending collaboration requests: ${requestsError.message}`);
+    const collaborationRequestsCancelled = cancelledRequestCount ?? cancelledRequests?.length ?? 0;
+
+    const { error: activityError } = await supabase.from("staff_activity_log" as any).insert({
+      user_id: requestingUser.id,
+      user_email: requestingUser.email || "admin",
+      action_type: "delete_staff",
+      action_description: `Offboarded staff ${deletedEmail || deletedFullName}, transferred responsibilities to ${targetFullName}`,
+      metadata: {
+        target_user_id: targetUserId, target_email: deletedEmail || null, target_full_name: deletedFullName || null,
+        reassign_to_user_id: reassignToUserId, reassign_to_name: targetFullName,
+        lookup_values: deletedLookupValues, log: transferLog,
+        collaborators_removed: collaboratorsRemoved,
+        collaboration_requests_cancelled: collaborationRequestsCancelled,
+        created_by_preserved: true,
+      },
+    });
+    if (activityError) throw activityError;
 
     const { error: roleDeleteError } = await supabase.from("user_roles").delete().eq("user_id", targetUserId);
     if (roleDeleteError) throw roleDeleteError;
     const { error: deactivateError } = await supabase.from("profiles").update({ is_active: false }).eq("id", targetUserId);
     if (deactivateError) throw deactivateError;
-    const { error: activityError } = await supabase.from("staff_activity_log" as any).insert({
-      user_id: requestingUser.id,
-      user_email: requestingUser.email || "admin",
-      action_type: "delete_staff",
-      action_description: `Deleted staff ${deletedEmail || deletedFullName}, transferred responsibilities to ${targetFullName}`,
-      metadata: {
-        target_user_id: targetUserId, target_email: deletedEmail || null, target_full_name: deletedFullName || null,
-        reassign_to_user_id: reassignToUserId, reassign_to_name: targetFullName,
-        lookup_values: deletedLookupValues, log: transferLog,
-      },
-    });
-    if (activityError) throw activityError;
-    console.log(`Staff ${deletedEmail || deletedFullName} deleted by ${requestingUser.email}, transferred to ${targetFullName}`);
-    return new Response(JSON.stringify({ success: true, reassign_to_name: targetFullName, transfer_log: transferLog }), {
+    const { error: banError } = await supabase.auth.admin.updateUserById(
+      targetUserId,
+      { ban_duration: "876000h" },
+    );
+    if (banError) throw new Error(`Could not permanently ban the offboarded Auth account: ${banError.message}`);
+
+    console.log(`Staff ${deletedEmail || deletedFullName} offboarded by ${requestingUser.email}, transferred to ${targetFullName}`);
+    return new Response(JSON.stringify({
+      success: true,
+      reassign_to_name: targetFullName,
+      transfer_log: transferLog,
+      collaborators_removed: collaboratorsRemoved,
+      collaboration_requests_cancelled: collaborationRequestsCancelled,
+      auth_banned: true,
+      created_by_preserved: true,
+    }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200,
     });
   } catch (error: unknown) {

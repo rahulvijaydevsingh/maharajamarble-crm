@@ -135,6 +135,7 @@ import {
 } from '@/mobile/lib/taskActions';
 import { logTaskActivity } from '@/mobile/lib/taskActivity';
 import { createTaskMutationId } from '@/lib/taskLifecycleService';
+import { findExistingOpenTasksForEntity, validateFutureFollowUpDateTime } from '@/lib/followUpGuards';
 
 import type { Customer as LiveCustomer } from '@/hooks/useCustomers';
 import type { Lead as LiveLead } from '@/hooks/useLeads';
@@ -2528,7 +2529,7 @@ export const CallOutcomeSheet: React.FC<{
     'tomorrow',
   );
   const [dateStr, setDateStr] = useState(() => toLocalDateInputValue(defaultTomorrow));
-  const [timeStr, setTimeStr] = useState(() => toLocalTimeInputValue(defaultTomorrow));
+  const [timeStr, setTimeStr] = useState('10:00');
   const [reminderAlarm, setReminderAlarm] = useState<boolean>(defaultRemindersEnabled);
   const [busy, setBusy] = useState(false);
   const taskTypeOptions = control.taskTypes.filter((option) => !option.value.startsWith('KIT'));
@@ -2536,6 +2537,9 @@ export const CallOutcomeSheet: React.FC<{
   const defaultFollowUpType = defaultFollowUpOption?.value ?? '';
   const defaultFollowUpLabel = defaultFollowUpOption?.label ?? '';
   const targetTask = target?.taskId ? tasks.find((item) => item.id === target.taskId) ?? null : null;
+  const existingOpenTasks = target && !target.taskId
+    ? findExistingOpenTasksForEntity(tasks, target.entityType, target.entityId)
+    : [];
   const targetTaskReminder = targetTask?.reminder;
   const hasTargetTask = Boolean(targetTask);
   const tasksRef = useRef(tasks);
@@ -2620,7 +2624,7 @@ export const CallOutcomeSheet: React.FC<{
     followUpTaskIdRef.current = null;
     setSnoozePreset('tomorrow');
     setDateStr(toLocalDateInputValue(tomorrowIso));
-    setTimeStr(toLocalTimeInputValue(tomorrowIso));
+    setTimeStr('10:00');
     setReminderAlarm(
       init.mode === 'call' && init.targetTask
         ? (init.targetTask.reminder ?? init.defaultRemindersEnabled)
@@ -2736,14 +2740,20 @@ export const CallOutcomeSheet: React.FC<{
       return;
     }
     if (shouldCreateFollowUp) {
+      const followUpValidation = validateFutureFollowUpDateTime(dateStr, timeStr);
+      if (!followUpValidation.valid) { setSaveError(followUpValidation.message); return; }
       if (!followUpTaskType) { setSaveError('Choose a follow-up task type.'); return; }
       if (!isSafeStaffName(followUpAssignee)) { setSaveError('Choose an active staff member with a valid full name.'); return; }
       if (!followUpTitle.trim()) { setSaveError('Enter a follow-up task title.'); return; }
       if (!dateStr.trim()) { setSaveError('Choose a follow-up date.'); return; }
     }
-    if (target.taskId && canEditTasks && taskAction === 'reschedule' && !hasValidTaskReschedule(rescheduleReason, dateStr)) {
-      setSaveError(!rescheduleReason.trim() ? 'Enter a reschedule reason before saving.' : 'Pick a date before saving the reschedule.');
-      return;
+    if (target.taskId && canEditTasks && taskAction === 'reschedule') {
+      const rescheduleValidation = validateFutureFollowUpDateTime(dateStr, timeStr);
+      if (!rescheduleValidation.valid) { setSaveError(rescheduleValidation.message); return; }
+      if (!hasValidTaskReschedule(rescheduleReason, dateStr)) {
+        setSaveError(!rescheduleReason.trim() ? 'Enter a reschedule reason before saving.' : 'Pick a date before saving the reschedule.');
+        return;
+      }
     }
     if (shouldHandoffTaskCompletion && !onLeadLifecycleAction) {
       setSaveError('The lead action could not be opened. Please try again.');
@@ -3252,10 +3262,19 @@ export const CallOutcomeSheet: React.FC<{
           ) : null}
 
           {!target.taskId && canEditTasks ? (
-            <label className="flex min-h-[48px] items-center justify-between rounded-[10px] border border-[#E2E8F0] bg-white px-3">
-              <span className="text-sm font-semibold text-[#1A1A2E]">Create a follow-up task?</span>
-              <input type="checkbox" checked={createAdHocFollowUp} onChange={(event) => setCreateAdHocFollowUp(event.target.checked)} className="h-5 w-5 accent-[#1A1A2E]" />
-            </label>
+            <div className="space-y-2">
+              <label className="flex min-h-[48px] items-center justify-between rounded-[10px] border border-[#E2E8F0] bg-white px-3">
+                <span className="text-sm font-semibold text-[#1A1A2E]">Create a follow-up task?</span>
+                <input type="checkbox" checked={createAdHocFollowUp} onChange={(event) => setCreateAdHocFollowUp(event.target.checked)} className="h-5 w-5 accent-[#1A1A2E]" />
+              </label>
+              {existingOpenTasks.length > 0 ? (
+                <p role="note" className="rounded-[10px] border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
+                  This {target.entityType} already has {existingOpenTasks.length} open {existingOpenTasks.length === 1 ? 'task' : 'tasks'}{existingOpenTasks[0].due_date ? (
+                    <> (earliest due {new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${existingOpenTasks[0].due_date}T00:00:00.000Z`))})</>
+                  ) : null}. Update the existing task instead of creating a duplicate.
+                </p>
+              ) : null}
+            </div>
           ) : null}
 
           {target.taskId && taskAction === 'cancel' ? (
