@@ -113,7 +113,10 @@ export function DesktopWindowTaskbar() {
                 className="inline-flex h-7 w-7 min-w-[28px] shrink-0 items-center justify-center rounded-full text-primary-foreground/75 transition-colors hover:bg-destructive hover:text-destructive-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                 onClick={() => requestCloseWindow(windowState.id)}
               >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                <X
+                  className="h-3.5 w-3.5 pointer-events-none"
+                  aria-hidden="true"
+                />
               </button>
             </div>
           );

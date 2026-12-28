@@ -146,7 +146,7 @@ describe("PR #190 window-mode closing fixes", () => {
       ["src/components/leads/MarkAsLostDialog.tsx", 'overlayClassName="z-[120]"'],
       [
         "src/components/leads/activity/AddManualActivityDialog.tsx",
-        'overlayClassName="z-[110]"',
+        'overlayClassName="z-[120]"',
       ],
       [
         "src/components/professionals/AddProfessionalDialog.tsx",
@@ -242,7 +242,7 @@ describe("PR #190 closing fixes", () => {
     expect(awaitIdx).toBeGreaterThan(onClickIdx);
   });
 
-  it("raises every SmartLeadForm duplicate, activity and collaboration dialog to z-[110]", () => {
+  it("raises SmartLeadForm duplicate and collaboration dialogs to z-[110] and AddManualActivityDialog to z-[120]", () => {
     const duplicateModal = readSource("src/components/leads/DuplicateLeadModal.tsx");
     expect(duplicateModal).toContain('z-[110]" overlayClassName="z-[110]"');
     expect(duplicateModal).not.toContain("z-[60]");
@@ -255,7 +255,8 @@ describe("PR #190 closing fixes", () => {
     const activityDialog = readSource(
       "src/components/leads/activity/AddManualActivityDialog.tsx",
     );
-    expect(activityDialog).toContain('z-[110]" overlayClassName="z-[110]"');
+    expect(activityDialog).toContain('z-[120]" overlayClassName="z-[120]"');
+    expect(activityDialog).not.toContain("z-[110]");
 
     const smartLeadForm = readSource("src/components/leads/SmartLeadForm.tsx");
     expect(smartLeadForm).toContain("z-[85]");
@@ -277,6 +278,17 @@ describe("PR #190 closing fixes", () => {
     expect(source).toContain("X");
     expect(source).toContain('d="M13 5L5 13M13 9L9 13M13 1L1 13"');
     expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    expect(source).not.toContain("instanceof HTMLElement");
+    expect(source).toContain("instanceof Element");
+    expect(source).toContain("pointer-events-none");
+    expect(source).toContain("onPointerDown={(e) => e.stopPropagation()}");
+    expect(source).toContain("onDoubleClick={(e) => e.stopPropagation()}");
+    expect(source).toContain("text-primary-foreground ring-1 ring-accent/70");
+
+    const taskbar = readSource(
+      "src/components/desktop-windows/DesktopWindowTaskbar.tsx",
+    );
+    expect(taskbar).toContain("pointer-events-none");
   });
 
   it("LeadDetailView guards before burning the ref", () => {

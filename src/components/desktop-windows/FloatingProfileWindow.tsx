@@ -174,7 +174,7 @@ export function FloatingProfileWindow({
   ) => {
     if (windowState.isMaximized || event.button !== 0) return;
     const target = event.target;
-    if (target instanceof HTMLElement && target.closest("button")) return;
+    if (target instanceof Element && target.closest("button")) return;
 
     event.preventDefault();
     capturePointer(event);
@@ -190,7 +190,7 @@ export function FloatingProfileWindow({
     event: React.MouseEvent<HTMLDivElement>,
   ) => {
     const target = event.target;
-    if (target instanceof HTMLElement && target.closest("button")) return;
+    if (target instanceof Element && target.closest("button")) return;
     toggleMaximizeWindow(windowState.id);
   };
 
@@ -235,7 +235,7 @@ export function FloatingProfileWindow({
       onPointerDownCapture={(event) => {
         const target = event.target;
         if (
-          target instanceof HTMLElement &&
+          target instanceof Element &&
           target.closest('[data-window-control="true"]')
         ) {
           return;
@@ -282,14 +282,18 @@ export function FloatingProfileWindow({
             <span
               role="status"
               aria-label="Unsaved changes"
-              className="shrink-0 rounded-full bg-accent/25 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent-foreground ring-1 ring-accent/60"
+              className="shrink-0 rounded-full bg-primary-foreground/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary-foreground ring-1 ring-accent/70"
             >
               Unsaved
             </span>
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div
+          className="flex shrink-0 items-center gap-1"
+          onPointerDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+        >
           <button
             type="button"
             data-window-control="true"
@@ -298,7 +302,10 @@ export function FloatingProfileWindow({
             className={TITLE_CONTROL_CLASS}
             onClick={() => minimizeWindow(windowState.id)}
           >
-            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
+            <Minus
+              className="h-3.5 w-3.5 pointer-events-none"
+              aria-hidden="true"
+            />
           </button>
           <button
             type="button"
@@ -311,9 +318,15 @@ export function FloatingProfileWindow({
             onClick={() => toggleMaximizeWindow(windowState.id)}
           >
             {windowState.isMaximized ? (
-              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <Minimize2
+                className="h-3.5 w-3.5 pointer-events-none"
+                aria-hidden="true"
+              />
             ) : (
-              <Square className="h-3.5 w-3.5" aria-hidden="true" />
+              <Square
+                className="h-3.5 w-3.5 pointer-events-none"
+                aria-hidden="true"
+              />
             )}
           </button>
           <button
@@ -327,7 +340,10 @@ export function FloatingProfileWindow({
             )}
             onClick={() => requestCloseWindow(windowState.id)}
           >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            <X
+              className="h-3.5 w-3.5 pointer-events-none"
+              aria-hidden="true"
+            />
           </button>
         </div>
       </div>

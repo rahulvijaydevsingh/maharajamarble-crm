@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import { Toaster } from "@/components/ui/toaster";
@@ -139,6 +139,18 @@ function getAllWindows(): HTMLElement[] {
 
 function getToolbar(): HTMLElement {
   return screen.getByRole("toolbar", { name: "Open profile windows" });
+}
+
+function fireIconPointerDown(target: Element, pointerId = 1): void {
+  const event = new MouseEvent("pointerdown", {
+    bubbles: true,
+    cancelable: true,
+    button: 0,
+    clientX: 12,
+    clientY: 12,
+  });
+  Object.defineProperty(event, "pointerId", { value: pointerId });
+  fireEvent(target, event);
 }
 
 afterEach(() => {
@@ -456,6 +468,75 @@ describe("DesktopWindowLayer", () => {
     await user.keyboard("{Escape}");
     expect(getWindowRegion("Asha Mehta")).toBeTruthy();
     popper.remove();
+  });
+
+  it("lets Minimize, Maximize and Close clicks that land on the lucide SVG icons work without starting a title-bar drag", async () => {
+    const user = userEvent.setup();
+    renderHarness();
+
+    await user.click(screen.getByRole("button", { name: "Open Asha Mehta" }));
+
+    const region = getWindowRegion("Asha Mehta");
+    const titleBar = region.querySelector<HTMLElement>(".cursor-move");
+    expect(titleBar).not.toBeNull();
+    const setPointerCapture = vi.fn();
+    titleBar!.setPointerCapture = setPointerCapture;
+
+    const maximizeSvg = within(region)
+      .getByRole("button", { name: "Maximize window" })
+      .querySelector("svg");
+    expect(maximizeSvg).not.toBeNull();
+    expect(maximizeSvg!.classList.contains("pointer-events-none")).toBe(true);
+    fireIconPointerDown(maximizeSvg!);
+    fireEvent.click(maximizeSvg!);
+    expect(setPointerCapture).not.toHaveBeenCalled();
+    expect(getWindowRegion("Asha Mehta").getAttribute("data-maximized")).toBe(
+      "true",
+    );
+
+    const restoreSvg = within(getWindowRegion("Asha Mehta"))
+      .getByRole("button", { name: "Restore window" })
+      .querySelector("svg");
+    expect(restoreSvg).not.toBeNull();
+    fireIconPointerDown(restoreSvg!);
+    fireEvent.click(restoreSvg!);
+    expect(setPointerCapture).not.toHaveBeenCalled();
+    expect(getWindowRegion("Asha Mehta").getAttribute("data-maximized")).toBe(
+      "false",
+    );
+
+    const minimizeSvg = within(getWindowRegion("Asha Mehta"))
+      .getByRole("button", { name: "Minimize window" })
+      .querySelector("svg");
+    expect(minimizeSvg).not.toBeNull();
+    fireIconPointerDown(minimizeSvg!);
+    fireEvent.click(minimizeSvg!);
+    expect(setPointerCapture).not.toHaveBeenCalled();
+    const minimizedRoot = document.querySelector<HTMLElement>(
+      "[data-window-id]",
+    );
+    expect(minimizedRoot).not.toBeNull();
+    expect(minimizedRoot!.hidden).toBe(true);
+    expect(minimizedRoot!.classList.contains("hidden")).toBe(true);
+    expect(minimizedRoot!.classList.contains("flex")).toBe(false);
+
+    await user.click(
+      within(getToolbar()).getByRole("button", { name: "Restore Asha Mehta" }),
+    );
+
+    const closeSvg = within(getWindowRegion("Asha Mehta"))
+      .getByRole("button", { name: "Close window" })
+      .querySelector("svg");
+    expect(closeSvg).not.toBeNull();
+    fireIconPointerDown(closeSvg!);
+    fireEvent.click(closeSvg!);
+    expect(setPointerCapture).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("region", { name: /Asha Mehta/ }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("toolbar", { name: "Open profile windows" }),
+    ).toBeNull();
   });
 
   it("marks the topmost window active and swaps focus state when a background window is clicked", async () => {
