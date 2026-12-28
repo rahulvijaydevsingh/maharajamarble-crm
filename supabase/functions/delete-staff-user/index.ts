@@ -116,6 +116,16 @@ serve(async (req) => {
     if (requestsError) throw new Error(`Could not safely cancel pending collaboration requests: ${requestsError.message}`);
     const collaborationRequestsCancelled = cancelledRequestCount ?? cancelledRequests?.length ?? 0;
 
+    const { error: roleDeleteError } = await supabase.from("user_roles").delete().eq("user_id", targetUserId);
+    if (roleDeleteError) throw roleDeleteError;
+    const { error: deactivateError } = await supabase.from("profiles").update({ is_active: false }).eq("id", targetUserId);
+    if (deactivateError) throw deactivateError;
+    const { error: banError } = await supabase.auth.admin.updateUserById(
+      targetUserId,
+      { ban_duration: "876000h" },
+    );
+    if (banError) throw new Error(`Could not permanently ban the offboarded Auth account: ${banError.message}`);
+
     const { error: activityError } = await supabase.from("staff_activity_log" as any).insert({
       user_id: requestingUser.id,
       user_email: requestingUser.email || "admin",
@@ -127,20 +137,11 @@ serve(async (req) => {
         lookup_values: deletedLookupValues, log: transferLog,
         collaborators_removed: collaboratorsRemoved,
         collaboration_requests_cancelled: collaborationRequestsCancelled,
+        auth_banned: true,
         created_by_preserved: true,
       },
     });
     if (activityError) throw activityError;
-
-    const { error: roleDeleteError } = await supabase.from("user_roles").delete().eq("user_id", targetUserId);
-    if (roleDeleteError) throw roleDeleteError;
-    const { error: deactivateError } = await supabase.from("profiles").update({ is_active: false }).eq("id", targetUserId);
-    if (deactivateError) throw deactivateError;
-    const { error: banError } = await supabase.auth.admin.updateUserById(
-      targetUserId,
-      { ban_duration: "876000h" },
-    );
-    if (banError) throw new Error(`Could not permanently ban the offboarded Auth account: ${banError.message}`);
 
     console.log(`Staff ${deletedEmail || deletedFullName} offboarded by ${requestingUser.email}, transferred to ${targetFullName}`);
     return new Response(JSON.stringify({

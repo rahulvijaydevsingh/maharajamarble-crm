@@ -7,9 +7,74 @@ export type FutureFollowUpValidation =
   | { valid: true }
   | { valid: false; reason: "missing_date" | "invalid_date" | "missing_time" | "invalid_time" | "in_past"; message: string };
 
+export type InvalidFutureFollowUpValidation = Exclude<FutureFollowUpValidation, { valid: true }>;
+
+/** Explicit type guard so `.message` narrows even with strictNullChecks disabled. */
+export function isInvalidFollowUpValidation(
+  result: FutureFollowUpValidation,
+): result is InvalidFutureFollowUpValidation {
+  return result.valid === false;
+}
+
 const DATE_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 const TIME_PATTERN = /^([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?$/;
 const IST_OFFSET = "+05:30";
+const IST_TIME_ZONE = "Asia/Kolkata";
+const DUE_DATE_PREFIX_PATTERN = /^([0-9]{4}-[0-9]{2}-[0-9]{2})/;
+const IST_DATE_INPUT_FORMATTER = new Intl.DateTimeFormat("en-CA", {
+  timeZone: IST_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+const IST_TIME_INPUT_FORMATTER = new Intl.DateTimeFormat("en-GB", {
+  timeZone: IST_TIME_ZONE,
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+});
+const SHORT_DUE_DATE_FORMATTER = new Intl.DateTimeFormat("en-IN", {
+  day: "numeric",
+  month: "short",
+  timeZone: "UTC",
+});
+
+function pickFormattedPart(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): string {
+  return parts.find((part) => part.type === type)?.value ?? "";
+}
+
+/** `YYYY-MM-DD` for the Asia/Kolkata calendar day of the given instant. */
+export function toIstDateInputValue(date: Date | string): string {
+  const value = typeof date === "string" ? new Date(date) : date;
+  if (Number.isNaN(value.getTime())) return "";
+  const parts = IST_DATE_INPUT_FORMATTER.formatToParts(value);
+  const year = pickFormattedPart(parts, "year");
+  const month = pickFormattedPart(parts, "month");
+  const day = pickFormattedPart(parts, "day");
+  if (!year || !month || !day) return "";
+  return `${year}-${month}-${day}`;
+}
+
+/** 24-hour `HH:MM` for the Asia/Kolkata wall clock of the given instant. */
+export function toIstTimeInputValue(date: Date | string): string {
+  const value = typeof date === "string" ? new Date(date) : date;
+  if (Number.isNaN(value.getTime())) return "";
+  const parts = IST_TIME_INPUT_FORMATTER.formatToParts(value);
+  const hour = pickFormattedPart(parts, "hour");
+  const minute = pickFormattedPart(parts, "minute");
+  if (!hour || !minute) return "";
+  return `${hour}:${minute}`;
+}
+
+/** Short day label for a due date, or null when the input is missing or not a real calendar date. */
+export function formatFollowUpDueDateShort(dueDate: string | null | undefined): string | null {
+  const match = DUE_DATE_PREFIX_PATTERN.exec((dueDate ?? "").trim());
+  if (!match) return null;
+  const ymd = match[1];
+  const calendarDate = new Date(`${ymd}T00:00:00.000Z`);
+  if (Number.isNaN(calendarDate.getTime()) || calendarDate.toISOString().slice(0, 10) !== ymd) return null;
+  return SHORT_DUE_DATE_FORMATTER.format(calendarDate);
+}
 
 function invalid(
   reason: Exclude<FutureFollowUpValidation, { valid: true }>["reason"],
@@ -95,10 +160,12 @@ export function findExistingOpenTasksForEntity<T extends ExistingOpenTaskLike>(
   });
 
   const compareNullable = (left: string | null | undefined, right: string | null | undefined) => {
-    if (left == null && right == null) return 0;
-    if (left == null) return 1;
-    if (right == null) return -1;
-    return left.localeCompare(right);
+    const a = left?.trim() || null;
+    const b = right?.trim() || null;
+    if (a == null && b == null) return 0;
+    if (a == null) return 1;
+    if (b == null) return -1;
+    return a.localeCompare(b);
   };
   return matching.sort((left, right) =>
     compareNullable(left.due_date, right.due_date) ||

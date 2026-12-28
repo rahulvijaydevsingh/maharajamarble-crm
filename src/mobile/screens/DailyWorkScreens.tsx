@@ -135,7 +135,14 @@ import {
 } from '@/mobile/lib/taskActions';
 import { logTaskActivity } from '@/mobile/lib/taskActivity';
 import { createTaskMutationId } from '@/lib/taskLifecycleService';
-import { findExistingOpenTasksForEntity, validateFutureFollowUpDateTime } from '@/lib/followUpGuards';
+import {
+  findExistingOpenTasksForEntity,
+  formatFollowUpDueDateShort,
+  isInvalidFollowUpValidation,
+  toIstDateInputValue,
+  toIstTimeInputValue,
+  validateFutureFollowUpDateTime,
+} from '@/lib/followUpGuards';
 
 import type { Customer as LiveCustomer } from '@/hooks/useCustomers';
 import type { Lead as LiveLead } from '@/hooks/useLeads';
@@ -2528,7 +2535,7 @@ export const CallOutcomeSheet: React.FC<{
   const [snoozePreset, setSnoozePreset] = useState<'1h' | '4h' | 'tomorrow' | 'custom'>(
     'tomorrow',
   );
-  const [dateStr, setDateStr] = useState(() => toLocalDateInputValue(defaultTomorrow));
+  const [dateStr, setDateStr] = useState(() => toIstDateInputValue(defaultTomorrow));
   const [timeStr, setTimeStr] = useState('10:00');
   const [reminderAlarm, setReminderAlarm] = useState<boolean>(defaultRemindersEnabled);
   const [busy, setBusy] = useState(false);
@@ -2623,7 +2630,7 @@ export const CallOutcomeSheet: React.FC<{
     reminderTouchedRef.current = false;
     followUpTaskIdRef.current = null;
     setSnoozePreset('tomorrow');
-    setDateStr(toLocalDateInputValue(tomorrowIso));
+    setDateStr(toIstDateInputValue(tomorrowIso));
     setTimeStr('10:00');
     setReminderAlarm(
       init.mode === 'call' && init.targetTask
@@ -2661,6 +2668,9 @@ export const CallOutcomeSheet: React.FC<{
   if (!open || !target) return null;
 
   const scheduledIso = combineDateAndTime(dateStr, timeStr);
+  const earliestOpenDueLabel = existingOpenTasks.length > 0
+    ? formatFollowUpDueDateShort(existingOpenTasks[0].due_date)
+    : null;
   const outcomeLabel =
     control.outcomes.find((option) => option.value === outcome)?.label ?? outcome;
   const liveTask = targetTask;
@@ -2709,16 +2719,16 @@ export const CallOutcomeSheet: React.FC<{
     setSnoozePreset(preset);
     if (preset === '1h') {
       const date = new Date(Date.now() + 60 * 60 * 1000);
-      setDateStr(toLocalDateInputValue(date.toISOString()));
-      setTimeStr(toLocalTimeInputValue(date.toISOString()));
+      setDateStr(toIstDateInputValue(date));
+      setTimeStr(toIstTimeInputValue(date));
       if (!shouldCreateFollowUp) setTaskAction('reschedule');
     } else if (preset === '4h') {
       const date = new Date(Date.now() + 4 * 60 * 60 * 1000);
-      setDateStr(toLocalDateInputValue(date.toISOString()));
-      setTimeStr(toLocalTimeInputValue(date.toISOString()));
+      setDateStr(toIstDateInputValue(date));
+      setTimeStr(toIstTimeInputValue(date));
       if (!shouldCreateFollowUp) setTaskAction('reschedule');
     } else if (preset === 'tomorrow') {
-      setDateStr(toLocalDateInputValue(defaultTomorrow));
+      setDateStr(toIstDateInputValue(defaultTomorrow));
       setTimeStr('10:00');
       if (!shouldCreateFollowUp) setTaskAction('reschedule');
     }
@@ -2741,7 +2751,7 @@ export const CallOutcomeSheet: React.FC<{
     }
     if (shouldCreateFollowUp) {
       const followUpValidation = validateFutureFollowUpDateTime(dateStr, timeStr);
-      if (!followUpValidation.valid) { setSaveError(followUpValidation.message); return; }
+      if (isInvalidFollowUpValidation(followUpValidation)) { setSaveError(followUpValidation.message); return; }
       if (!followUpTaskType) { setSaveError('Choose a follow-up task type.'); return; }
       if (!isSafeStaffName(followUpAssignee)) { setSaveError('Choose an active staff member with a valid full name.'); return; }
       if (!followUpTitle.trim()) { setSaveError('Enter a follow-up task title.'); return; }
@@ -2749,7 +2759,7 @@ export const CallOutcomeSheet: React.FC<{
     }
     if (target.taskId && canEditTasks && taskAction === 'reschedule') {
       const rescheduleValidation = validateFutureFollowUpDateTime(dateStr, timeStr);
-      if (!rescheduleValidation.valid) { setSaveError(rescheduleValidation.message); return; }
+      if (isInvalidFollowUpValidation(rescheduleValidation)) { setSaveError(rescheduleValidation.message); return; }
       if (!hasValidTaskReschedule(rescheduleReason, dateStr)) {
         setSaveError(!rescheduleReason.trim() ? 'Enter a reschedule reason before saving.' : 'Pick a date before saving the reschedule.');
         return;
@@ -3269,8 +3279,8 @@ export const CallOutcomeSheet: React.FC<{
               </label>
               {existingOpenTasks.length > 0 ? (
                 <p role="note" className="rounded-[10px] border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
-                  This {target.entityType} already has {existingOpenTasks.length} open {existingOpenTasks.length === 1 ? 'task' : 'tasks'}{existingOpenTasks[0].due_date ? (
-                    <> (earliest due {new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${existingOpenTasks[0].due_date}T00:00:00.000Z`))})</>
+                  This {target.entityType} already has {existingOpenTasks.length} open {existingOpenTasks.length === 1 ? 'task' : 'tasks'}{earliestOpenDueLabel ? (
+                    <> (earliest due {earliestOpenDueLabel})</>
                   ) : null}. Update the existing task instead of creating a duplicate.
                 </p>
               ) : null}

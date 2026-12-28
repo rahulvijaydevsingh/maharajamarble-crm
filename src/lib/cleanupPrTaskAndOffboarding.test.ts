@@ -5,6 +5,10 @@ import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   findExistingOpenTasksForEntity,
+  formatFollowUpDueDateShort,
+  isInvalidFollowUpValidation,
+  toIstDateInputValue,
+  toIstTimeInputValue,
   validateFutureFollowUpDateTime,
 } from "@/lib/followUpGuards";
 import { isTaskSoftDeleted } from "@/lib/taskPartition";
@@ -29,9 +33,40 @@ describe("surgical task cleanup and offboarding guards", () => {
     const lead = source("src/components/leads/detail-tabs/LeadTasksTab.tsx");
     const customer = source("src/components/customers/detail-tabs/CustomerTasksTab.tsx");
     const professional = source("src/components/professionals/ProfessionalDetailView.tsx");
+    const reminders = source("src/components/customers/detail-tabs/CustomerRemindersTab.tsx");
     expect(lead).toContain("!isTaskSoftDeleted(task)");
     expect(customer).toContain("!isTaskSoftDeleted(t)");
     expect(professional).toContain("!isTaskSoftDeleted(t)");
+    expect(reminders).toContain("!isTaskSoftDeleted(task)");
+  });
+
+  it("narrows invalid follow-up validation results without casts", () => {
+    const now = new Date("2026-12-26T05:32:46.000Z");
+    const invalid = validateFutureFollowUpDateTime("", "", now);
+    expect(isInvalidFollowUpValidation(invalid)).toBe(true);
+    if (isInvalidFollowUpValidation(invalid)) expect(invalid.message).toBe("Choose a follow-up date.");
+    const valid = validateFutureFollowUpDateTime("2026-12-27", "10:00", now);
+    expect(isInvalidFollowUpValidation(valid)).toBe(false);
+  });
+
+  it("formats IST input values identically in UTC and Asia/Kolkata, including midnight crossover", () => {
+    const instant = "2026-12-26T20:00:00.000Z"; // 01:30 IST on 2026-12-27
+    for (const timezone of ["Asia/Kolkata", "UTC"]) {
+      process.env.TZ = timezone;
+      expect(toIstDateInputValue(instant)).toBe("2026-12-27");
+      expect(toIstTimeInputValue(instant)).toBe("01:30");
+      expect(toIstDateInputValue(new Date(instant))).toBe("2026-12-27");
+      expect(toIstTimeInputValue(new Date(instant))).toBe("01:30");
+    }
+  });
+
+  it("formats valid due dates and rejects invalid values without throwing", () => {
+    expect(formatFollowUpDueDateShort("2026-12-29")).toBe("29 Dec");
+    expect(formatFollowUpDueDateShort("2026-12-29T10:00:00Z")).toBe("29 Dec");
+    expect(formatFollowUpDueDateShort("2026-02-31")).toBeNull();
+    expect(formatFollowUpDueDateShort("")).toBeNull();
+    expect(formatFollowUpDueDateShort("bad")).toBeNull();
+    expect(formatFollowUpDueDateShort(null)).toBeNull();
   });
 
   it("validates strict IST future times identically in UTC and Asia/Kolkata", () => {
@@ -93,6 +128,10 @@ describe("surgical task cleanup and offboarding guards", () => {
     expect(findExistingOpenTasksForEntity([
       { id: "p1", related_entity_type: "professional", related_entity_id: "professional-1", status: "Pending", due_date: "2026-12-29" },
     ], "professional", "professional-1").map((task) => task.id)).toEqual(["p1"]);
+    expect(findExistingOpenTasksForEntity([
+      { id: "blank", related_entity_type: "customer", related_entity_id: "customer-1", status: "Pending", due_date: "" },
+      { id: "dated", related_entity_type: "customer", related_entity_id: "customer-1", status: "Pending", due_date: "2026-12-29" },
+    ], "customer", "customer-1").map((task) => task.id)).toEqual(["dated", "blank"]);
   });
 
   it("preserves created_by, removes collaborator access, and permanently bans instead of deleting Auth", () => {
@@ -110,6 +149,9 @@ describe("surgical task cleanup and offboarding guards", () => {
     expect(edge).not.toContain("auth.admin.deleteUser");
     expect(edge).toContain("collaborators_removed: collaboratorsRemoved");
     expect(edge).toContain("created_by_preserved: true");
+    expect(edge.indexOf("updateUserById")).toBeGreaterThan(-1);
+    expect(edge.indexOf("updateUserById")).toBeLessThan(edge.indexOf("staff_activity_log"));
+    expect(edge).toContain("auth_banned: true");
     expect(edge).toContain('if (targetUserId === requestingUser.id)');
     expect(edge).toContain('if (adminProfile?.is_active !== true)');
     expect(edge).toContain('if (reassignProfile.is_active !== true)');
