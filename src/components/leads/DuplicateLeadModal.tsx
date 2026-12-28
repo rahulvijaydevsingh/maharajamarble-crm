@@ -107,7 +107,7 @@ export function DuplicateLeadModal({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-[500px] max-h-[90vh] flex flex-col z-[60]">
+        <DialogContent className="sm:max-w-[500px] max-h-[90vh] flex flex-col z-[110]" overlayClassName="z-[110]">
           <DialogHeader className="shrink-0">
             <DialogTitle className="flex items-center gap-2 text-amber-600">
               <AlertTriangle className="h-5 w-5" />

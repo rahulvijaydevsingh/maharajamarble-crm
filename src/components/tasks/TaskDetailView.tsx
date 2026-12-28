@@ -514,14 +514,16 @@ export function TaskDetailView({
       ) : (
         <h2 className="sr-only">{task?.title || "Task Details"}</h2>
       )}
-          <div className="flex flex-wrap items-start gap-x-4 gap-y-3 px-6 py-4 border-b">
+          <div className={renderMode === "window" ? "min-h-[44px] px-4 py-1.5 bg-muted/40 border-b border-border flex flex-wrap items-center justify-between gap-2" : "flex flex-wrap items-start gap-x-4 gap-y-3 px-6 py-4 border-b"}>
             <div className="min-w-0 flex-1">
-              <h2 className="text-xl font-semibold truncate">
-                {task?.title || (loading ? "Loading…" : "Task")}
-              </h2>
+              {renderMode === "dialog" ? (
+                <h2 className="text-xl font-semibold truncate">
+                  {task?.title || (loading ? "Loading…" : "Task")}
+                </h2>
+              ) : null}
 
               {task && (
-                <div className="flex flex-wrap items-center gap-2 mt-2">
+                <div className={renderMode === "window" ? "flex flex-wrap items-center gap-2" : "flex flex-wrap items-center gap-2 mt-2"}>
                   <Badge variant="outline">{getOptionLabel('tasks', 'type', task.type)}</Badge>
                   <Badge variant="secondary">{task.priority}</Badge>
                   <Badge
@@ -537,13 +539,14 @@ export function TaskDetailView({
 
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
               {task && canEditTask && isTerminalTaskStatus(task.status) ? (
-                <Button variant="outline" size="sm" onClick={() => void handleTaskLifecycleAction("reopen")}>Reopen</Button>
+                <Button variant="outline" size="sm" className={renderMode === "window" ? "h-7" : undefined} onClick={() => void handleTaskLifecycleAction("reopen")}>Reopen</Button>
               ) : task && canEditTask ? (
-                <Button variant="outline" size="sm" onClick={() => void handleTaskLifecycleAction("cancel")}>Cancel</Button>
+                <Button variant="outline" size="sm" className={renderMode === "window" ? "h-7" : undefined} onClick={() => void handleTaskLifecycleAction("cancel")}>Cancel</Button>
               ) : null}
               <Button
                 variant="outline"
                 size="sm"
+                className={renderMode === "window" ? "h-7" : undefined}
                 onClick={() => setCompleteOpen(true)}
                 disabled={!task || isTerminalTaskStatus(task.status)}
               >
@@ -561,27 +564,29 @@ export function TaskDetailView({
               />
 
               {canEditTask && task && (
-                <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+                <Button variant="outline" size="sm" className={renderMode === "window" ? "h-7" : undefined} onClick={() => setEditOpen(true)}>
                   <Pencil className="h-4 w-4 mr-2" />
                   Edit
                 </Button>
               )}
 
               {canDeleteTask && task && (
-                <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
+                <Button variant="destructive" size="sm" className={renderMode === "window" ? "h-7" : undefined} onClick={() => setDeleteOpen(true)}>
                   <Trash2 className="h-4 w-4 mr-2" />
                   Delete
                 </Button>
               )}
 
-              <Button variant="outline" size="sm" onClick={handleShare} disabled={!taskId}>
+              <Button variant="outline" size="sm" className={renderMode === "window" ? "h-7" : undefined} onClick={handleShare} disabled={!taskId}>
                 <Copy className="h-4 w-4 mr-2" />
                 Share
               </Button>
 
-              <Button variant="ghost" size="icon" onClick={handleClose} title="Close">
-                <X className="h-4 w-4" />
-              </Button>
+              {renderMode === "dialog" && (
+                <Button variant="ghost" size="icon" onClick={handleClose} title="Close">
+                  <X className="h-4 w-4" />
+                </Button>
+              )}
             </div>
 
             {task && (

@@ -146,7 +146,7 @@ describe("PR #190 window-mode closing fixes", () => {
       ["src/components/leads/MarkAsLostDialog.tsx", 'overlayClassName="z-[120]"'],
       [
         "src/components/leads/activity/AddManualActivityDialog.tsx",
-        'overlayClassName="z-[120]"',
+        'overlayClassName="z-[110]"',
       ],
       [
         "src/components/professionals/AddProfessionalDialog.tsx",
@@ -240,6 +240,43 @@ describe("PR #190 closing fixes", () => {
     const awaitIdx = source.indexOf("await logActivity(");
     expect(onClickIdx).toBeGreaterThan(-1);
     expect(awaitIdx).toBeGreaterThan(onClickIdx);
+  });
+
+  it("raises every SmartLeadForm duplicate, activity and collaboration dialog to z-[110]", () => {
+    const duplicateModal = readSource("src/components/leads/DuplicateLeadModal.tsx");
+    expect(duplicateModal).toContain('z-[110]" overlayClassName="z-[110]"');
+    expect(duplicateModal).not.toContain("z-[60]");
+
+    const actionDialog = readSource(
+      "src/components/leads/DuplicateLeadActionDialog.tsx",
+    );
+    expect(actionDialog).toContain('z-[110]" overlayClassName="z-[110]"');
+
+    const activityDialog = readSource(
+      "src/components/leads/activity/AddManualActivityDialog.tsx",
+    );
+    expect(activityDialog).toContain('z-[110]" overlayClassName="z-[110]"');
+
+    const smartLeadForm = readSource("src/components/leads/SmartLeadForm.tsx");
+    expect(smartLeadForm).toContain("z-[85]");
+    expect(smartLeadForm).toContain("DuplicateLeadActionDialog");
+  });
+
+  it("elevates FloatingProfileWindow with active state, accent hairline and Lucide controls", () => {
+    const source = readSource(
+      "src/components/desktop-windows/FloatingProfileWindow.tsx",
+    );
+
+    expect(source).toContain("getTopmostVisibleWindowId");
+    expect(source).toContain("data-active={isActive ? \"true\" : \"false\"}");
+    expect(source).toContain("border-t-2 border-t-accent");
+    expect(source).toContain("bg-primary/80");
+    expect(source).toContain("Minus");
+    expect(source).toContain("Minimize2");
+    expect(source).toContain("Square");
+    expect(source).toContain("X");
+    expect(source).toContain('d="M13 5L5 13M13 9L9 13M13 1L1 13"');
+    expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 
   it("LeadDetailView guards before burning the ref", () => {

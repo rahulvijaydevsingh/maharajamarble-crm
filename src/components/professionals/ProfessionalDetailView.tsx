@@ -1378,6 +1378,63 @@ export function ProfessionalDetailView({
       )}
 
           {/* Header */}
+          {renderMode === 'window' ? (
+            <div className="min-h-[44px] px-4 py-1.5 bg-muted/40 border-b border-border flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Badge variant="secondary" className={statusConfig.className}>{statusConfig.label}</Badge>
+                {localProfessional.verified ? (
+                  <Badge variant="secondary" className="bg-green-50 text-green-700 border-green-200">
+                    <UserCheck className="h-3 w-3 mr-1" />Verified
+                  </Badge>
+                ) : (
+                  <Badge variant="secondary" className="bg-amber-50 text-amber-700 border-amber-200">
+                    Pending Verification
+                  </Badge>
+                )}
+                <span className="text-sm text-muted-foreground capitalize hidden md:inline">
+                  {localProfessional.professional_type.replace('_', ' ')}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {!localProfessional.verified && (
+                  <MarkAsVerifiedButton
+                    professionalId={localProfessional.id}
+                    onVerified={handleVerified}
+                    updateProfessional={updateProfessional}
+                  />
+                )}
+                {onEdit && (
+                  <Button variant="outline" size="sm" className="h-7" onClick={() => onEdit(localProfessional)}>
+                    <Edit className="h-4 w-4 mr-1" />
+                    <span className="hidden md:inline">Edit</span>
+                  </Button>
+                )}
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="sm" className="h-7">
+                      <span className="hidden md:inline">More</span>
+                      <MoreHorizontal className="h-4 w-4 md:ml-1" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="z-[130]">
+                    {onEdit && (
+                      <DropdownMenuItem onClick={() => onEdit(localProfessional)}>
+                        <Edit className="h-4 w-4 mr-2" />Edit Professional
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuSeparator />
+                    {onDelete && (
+                      <DropdownMenuItem className="text-destructive" onClick={() => onDelete(localProfessional.id)}>
+                        <Trash2 className="h-4 w-4 mr-2" />Delete Professional
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </div>
+          ) : (
           <div className="flex items-center justify-between px-4 md:px-6 py-4 border-b">
             <div className="flex items-center gap-3 min-w-0">
               <h2 className="text-lg md:text-xl font-semibold truncate">{displayName}</h2>
@@ -1438,11 +1495,12 @@ export function ProfessionalDetailView({
               </Button>
             </div>
           </div>
+          )}
 
           {/* Tabs */}
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col overflow-hidden">
             <div className="border-b overflow-x-auto flex-shrink-0">
-              <TabsList className="h-12 bg-transparent gap-1 md:gap-2 w-max px-6">
+              <TabsList className={`h-12 bg-transparent gap-1 md:gap-2 w-max ${renderMode === 'window' ? 'px-4' : 'px-6'}`}>
                 <TabsTrigger value="profile" className="gap-1.5 data-[state=active]:bg-muted">
                   <User className="h-4 w-4" /><span className="hidden sm:inline">Profile</span>
                 </TabsTrigger>

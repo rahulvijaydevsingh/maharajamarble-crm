@@ -78,7 +78,9 @@ function buildWindowMeta(
     const lead = record as Lead;
     return {
       title: lead.name || undefined,
-      subtitle: lead.phone || lead.site_location || undefined,
+      subtitle:
+        [lead.phone, lead.site_location].filter(Boolean).join(" · ") ||
+        undefined,
       isArchived: lead.status === "lost",
     };
   }
@@ -232,7 +234,7 @@ export function DesktopProfileWindowBody({
       <div
         role="status"
         aria-label="Loading profile"
-        className="space-y-3"
+        className="space-y-3 p-4"
       >
         <div className="h-5 w-1/3 animate-pulse rounded bg-muted" />
         <div className="h-4 w-2/3 animate-pulse rounded bg-muted" />
@@ -243,7 +245,7 @@ export function DesktopProfileWindowBody({
 
   if (isMissing || !record) {
     return (
-      <div className="flex h-full min-h-[220px] flex-col items-center justify-center gap-3 text-center">
+      <div className="flex h-full min-h-[220px] flex-col items-center justify-center gap-3 p-4 text-center">
         <p className="text-sm font-medium text-foreground">
           Record not found or access restricted
         </p>

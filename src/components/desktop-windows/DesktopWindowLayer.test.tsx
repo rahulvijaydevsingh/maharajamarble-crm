@@ -458,6 +458,35 @@ describe("DesktopWindowLayer", () => {
     popper.remove();
   });
 
+  it("marks the topmost window active and swaps focus state when a background window is clicked", async () => {
+    const user = userEvent.setup();
+    renderHarness();
+
+    await user.click(screen.getByRole("button", { name: "Open Asha Mehta" }));
+    await user.click(screen.getByRole("button", { name: "Open Marble House" }));
+
+    const asha = getWindowRegion("Asha Mehta");
+    const marble = getWindowRegion("Marble House");
+
+    expect(marble.getAttribute("data-active")).toBe("true");
+    expect(asha.getAttribute("data-active")).toBe("false");
+    expect(marble.className).toContain("border-t-accent");
+    expect(asha.className).toContain("border-border/80");
+    expect(marble.querySelector(".cursor-move")?.classList.contains("bg-primary")).toBe(
+      true,
+    );
+    expect(
+      asha.querySelector(".cursor-move")?.classList.contains("bg-primary/80"),
+    ).toBe(true);
+
+    await user.click(within(asha).getByText("Body for Asha Mehta"));
+
+    expect(asha.getAttribute("data-active")).toBe("true");
+    expect(marble.getAttribute("data-active")).toBe("false");
+    expect(asha.className).toContain("border-t-accent");
+    expect(marble.className).toContain("border-border/80");
+  });
+
   it("suppresses Escape on the /m route so hidden windows survive", async () => {
     const user = userEvent.setup();
     renderHarness();

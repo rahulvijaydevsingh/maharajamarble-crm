@@ -425,6 +425,7 @@ describe("window-mode detail views render without a Radix Dialog", () => {
     expect(
       screen.getByRole("heading", { name: "Lead Details: Asha Mehta" }),
     ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^close/i })).toBeNull();
   });
 
   it("stays in detail view when archived even with initialMode edit", () => {
@@ -461,6 +462,9 @@ describe("window-mode detail views render without a Radix Dialog", () => {
     expect(
       screen.getByRole("heading", { name: "Customer Details: Marble House" }),
     ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /^close/i }),
+    ).toBeNull();
   });
 
   it("renders ProfessionalDetailView and switches tabs in window mode", async () => {
@@ -483,6 +487,10 @@ describe("window-mode detail views render without a Radix Dialog", () => {
       }),
     ).toBeTruthy();
 
+    expect(
+      screen.queryByRole("button", { name: /^close/i }),
+    ).toBeNull();
+
     await user.click(screen.getByRole("tab", { name: /Tasks/ }));
     expect(screen.getByRole("tab", { name: /Tasks/ })).toBeTruthy();
   });
@@ -503,5 +511,8 @@ describe("window-mode detail views render without a Radix Dialog", () => {
       name: "Follow up on quote",
     });
     expect(headings.length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.queryByRole("button", { name: /^close/i }),
+    ).toBeNull();
   });
 });

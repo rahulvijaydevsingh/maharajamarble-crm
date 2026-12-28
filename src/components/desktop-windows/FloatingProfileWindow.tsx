@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Minus, Minimize2, Square, X } from "lucide-react";
 import { useDesktopWindow } from "@/contexts/DesktopWindowContext";
 import {
   DESKTOP_TASKBAR_HEIGHT,
   DESKTOP_WINDOW_ENTITY_LABELS,
+  getTopmostVisibleWindowId,
   type DesktopWindowState,
 } from "@/lib/desktopWindows";
 import { cn } from "@/lib/utils";
@@ -31,7 +33,7 @@ interface FloatingProfileWindowProps {
 }
 
 const TITLE_CONTROL_CLASS =
-  "inline-flex h-7 w-7 items-center justify-center rounded text-sm leading-none text-primary-foreground/90 transition-colors hover:bg-primary-foreground/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent";
+  "inline-flex h-7 w-7 items-center justify-center rounded text-primary-foreground/80 transition-colors hover:bg-primary-foreground/15 hover:text-primary-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent";
 
 function capturePointer(event: React.PointerEvent<HTMLElement>): void {
   if (typeof event.currentTarget.setPointerCapture === "function") {
@@ -46,6 +48,7 @@ export function FloatingProfileWindow({
   ariaHidden,
 }: FloatingProfileWindowProps) {
   const {
+    windows,
     focusWindow,
     minimizeWindow,
     toggleMaximizeWindow,
@@ -60,6 +63,8 @@ export function FloatingProfileWindow({
   const [dragSession, setDragSession] = useState<DragSession | null>(null);
   const keepEditingButtonRef = useRef<HTMLButtonElement | null>(null);
   const showDiscardConfirm = pendingCloseWindowId === windowState.id;
+  const topmostId = getTopmostVisibleWindowId(windows);
+  const isActive = !windowState.isMinimized && topmostId === windowState.id;
 
   useEffect(() => {
     if (!dragSession || typeof window === "undefined") return;
@@ -144,8 +149,7 @@ export function FloatingProfileWindow({
     windowState.id,
   ]);
 
-  const entityLabel =
-    DESKTOP_WINDOW_ENTITY_LABELS[windowState.entityType];
+  const entityLabel = DESKTOP_WINDOW_ENTITY_LABELS[windowState.entityType];
 
   const panelStyle: React.CSSProperties = windowState.isMaximized
     ? {
@@ -216,11 +220,15 @@ export function FloatingProfileWindow({
       role="region"
       aria-label={`${entityLabel} window: ${windowState.title}`}
       data-window-id={windowState.id}
+      data-active={isActive ? "true" : "false"}
       data-maximized={windowState.isMaximized ? "true" : "false"}
       hidden={hidden}
       aria-hidden={ariaHidden || undefined}
       className={cn(
-        "fixed flex-col overflow-hidden rounded-lg border border-primary/30 bg-card text-card-foreground shadow-2xl",
+        "fixed flex-col overflow-hidden rounded-[10px] border bg-card text-card-foreground transition-shadow duration-200",
+        isActive
+          ? "border-border border-t-2 border-t-accent shadow-[0_2px_6px_hsl(var(--foreground)/0.12),0_24px_48px_hsl(var(--foreground)/0.22)]"
+          : "border-border/80 shadow-[0_10px_24px_hsl(var(--foreground)/0.10)]",
         hidden ? "hidden" : "flex",
       )}
       style={panelStyle}
@@ -242,30 +250,39 @@ export function FloatingProfileWindow({
         }
       }}
     >
+      {/* Single 40px native-OS title bar */}
       <div
-        className="flex shrink-0 cursor-move select-none items-center justify-between gap-2 border-b border-accent/60 bg-primary px-3 py-2 text-primary-foreground"
+        className={cn(
+          "flex min-h-[40px] shrink-0 cursor-move select-none items-center justify-between gap-3 px-3.5 py-1.5 text-primary-foreground transition-colors duration-150",
+          isActive ? "bg-primary" : "bg-primary/80",
+        )}
         onPointerDown={handleTitlePointerDown}
         onDoubleClick={handleTitleDoubleClick}
       >
         <div className="flex min-w-0 items-center gap-2">
-          <span className="shrink-0 rounded bg-accent px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent-foreground">
+          <span
+            className={cn(
+              "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider",
+              isActive
+                ? "bg-accent text-accent-foreground"
+                : "bg-primary-foreground/15 text-primary-foreground",
+            )}
+          >
             {entityLabel}
           </span>
-          <div className="min-w-0">
-            <div className="truncate text-sm font-semibold leading-4">
-              {windowState.title}
-            </div>
-            {windowState.subtitle ? (
-              <div className="truncate text-[11px] leading-4 text-primary-foreground/75">
-                {windowState.subtitle}
-              </div>
-            ) : null}
-          </div>
+          <span className="truncate text-sm font-semibold leading-tight">
+            {windowState.title}
+          </span>
+          {windowState.subtitle ? (
+            <span className="hidden truncate text-xs tabular-nums text-primary-foreground/75 sm:inline">
+              {windowState.subtitle}
+            </span>
+          ) : null}
           {windowState.hasUnsavedChanges ? (
             <span
               role="status"
               aria-label="Unsaved changes"
-              className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-accent"
+              className="shrink-0 rounded-full bg-accent/25 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-accent-foreground ring-1 ring-accent/60"
             >
               Unsaved
             </span>
@@ -281,7 +298,7 @@ export function FloatingProfileWindow({
             className={TITLE_CONTROL_CLASS}
             onClick={() => minimizeWindow(windowState.id)}
           >
-            —
+            <Minus className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -293,7 +310,11 @@ export function FloatingProfileWindow({
             className={TITLE_CONTROL_CLASS}
             onClick={() => toggleMaximizeWindow(windowState.id)}
           >
-            □
+            {windowState.isMaximized ? (
+              <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <Square className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
           </button>
           <button
             type="button"
@@ -306,7 +327,7 @@ export function FloatingProfileWindow({
             )}
             onClick={() => requestCloseWindow(windowState.id)}
           >
-            ×
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -314,7 +335,7 @@ export function FloatingProfileWindow({
       {showDiscardConfirm ? (
         <div
           role="alert"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-foreground"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-xs text-foreground"
         >
           <span className="font-medium">
             Unsaved changes — Discard &amp; Close or Keep Editing
@@ -322,7 +343,7 @@ export function FloatingProfileWindow({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              className="rounded bg-destructive px-2 py-1 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="rounded bg-destructive px-2.5 py-1 text-xs font-medium text-destructive-foreground transition-colors hover:bg-destructive/90 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={handleDiscardAndClose}
             >
               Discard &amp; Close
@@ -330,7 +351,7 @@ export function FloatingProfileWindow({
             <button
               ref={keepEditingButtonRef}
               type="button"
-              className="rounded border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="rounded border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => cancelCloseRequest(windowState.id)}
             >
               Keep Editing
@@ -339,18 +360,31 @@ export function FloatingProfileWindow({
         </div>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-auto bg-card p-4">
-        {children}
-      </div>
+      {/* Edge-to-edge body (no nested modal-in-a-box padding) */}
+      <div className="min-h-0 flex-1 overflow-auto bg-card">{children}</div>
 
+      {/* Tactile 24x24px bottom-right diagonal resize grip */}
       {windowState.isMaximized ? null : (
         <div
           aria-hidden="true"
           data-resize-handle={windowState.id}
-          className="absolute bottom-0 right-0 flex h-6 w-6 cursor-nwse-resize items-end justify-end p-1"
+          className="absolute bottom-0 right-0 flex h-6 w-6 cursor-nwse-resize items-end justify-end p-1 text-muted-foreground/70 hover:text-foreground"
           onPointerDown={handleResizePointerDown}
         >
-          <span className="block h-2 w-2 rounded-sm border-b-2 border-r-2 border-muted-foreground/60" />
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 14 14"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <path
+              d="M13 5L5 13M13 9L9 13M13 1L1 13"
+              stroke="currentColor"
+              strokeWidth="1.25"
+              strokeLinecap="round"
+            />
+          </svg>
         </div>
       )}
     </div>

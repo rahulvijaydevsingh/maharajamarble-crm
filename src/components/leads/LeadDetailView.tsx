@@ -492,6 +492,105 @@ export function LeadDetailView({
         <h2 className="sr-only">Lead Details: {currentLead.name}</h2>
       )}
           {/* Header */}
+          {renderMode === 'window' ? (
+            <div className="min-h-[44px] px-4 py-1.5 bg-muted/40 border-b border-border flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Badge variant="secondary" className={statusConfig.className}>
+                  {statusConfig.label}
+                </Badge>
+                {isArchived ? <Badge variant="outline">Archived</Badge> : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {waSettings?.module_enabled && currentLead.phone && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setSendWAOpen(true)}
+                    disabled={!waSession || waSession.status !== 'connected'}
+                    title={
+                      !waSession || waSession.status !== 'connected'
+                        ? 'Connect WhatsApp in Settings first'
+                        : 'Send WhatsApp message'
+                    }
+                    className="h-7 text-green-600 border-green-200 hover:bg-green-50"
+                  >
+                    <MessageCircle className="h-4 w-4 mr-1" />
+                    WhatsApp
+                  </Button>
+                )}
+
+                {canManageLeadFields && !isArchived && <Button variant="outline" size="sm" className="h-7" onClick={handleEditClick}>
+                  <Edit className="h-4 w-4 mr-1" />
+                  Edit
+                </Button>}
+
+                <Button variant="outline" size="sm" className="h-7" onClick={() => window.print()}>
+                  <Printer className="h-4 w-4 mr-1" />
+                  Print
+                </Button>
+
+                {conversionAction === 'converted' ? (
+                  <Button size="sm" variant="outline" className="h-7" disabled title="This lead already has a customer record">
+                    <UserPlus className="h-4 w-4 mr-1" />
+                    Converted to Customer
+                  </Button>
+                ) : canManageLeadFields && conversionAction !== 'hidden' && (
+                  <Button
+                    size="sm"
+                    onClick={handleConvertToCustomer}
+                    className="h-7 bg-primary hover:bg-primary/90"
+                  >
+                    <UserPlus className="h-4 w-4 mr-1" />
+                    Convert to Customer
+                  </Button>
+                )}
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="sm" className="h-7">
+                      More
+                      <MoreHorizontal className="h-4 w-4 ml-1" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="z-[130]">
+                    {canManageLeadFields && !isArchived && <DropdownMenuItem onClick={handleEditClick}>
+                      <Edit className="h-4 w-4 mr-2" />
+                      Edit Lead
+                    </DropdownMenuItem>}
+                    <DropdownMenuItem>
+                      <Copy className="h-4 w-4 mr-2" />
+                      Duplicate
+                    </DropdownMenuItem>
+                    <DropdownMenuItem>
+                      <Mail className="h-4 w-4 mr-2" />
+                      Send Email
+                    </DropdownMenuItem>
+                    <DropdownMenuItem>
+                      <Download className="h-4 w-4 mr-2" />
+                      Export
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    {canManageLeadFields && !['won', 'lost', 'deleted', 'pending_lost'].includes(currentLead.status) && (
+                      <DropdownMenuItem onClick={() => setMarkLostOpen(true)}>
+                        <XOctagon className="h-4 w-4 mr-2" />
+                        Mark as Lost
+                      </DropdownMenuItem>
+                    )}
+                    {onDelete && isAdmin() && !['deleted'].includes(currentLead.status) && (
+                      <DropdownMenuItem
+                        className="text-destructive"
+                        onClick={() => onDelete(currentLead.id)}
+                      >
+                        <Trash2 className="h-4 w-4 mr-2" />
+                        Delete Lead
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </div>
+          ) : (
           <div className="flex items-center justify-between px-6 py-4 border-b">
             <div className="flex items-center gap-3">
               <h2 className="text-xl font-semibold">
@@ -596,11 +695,12 @@ export function LeadDetailView({
               </Button>
             </div>
           </div>
+          )}
 
           {/* Tabs */}
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col overflow-x-hidden">
             <div className="border-b overflow-x-auto shrink-0">
-              <TabsList className="h-auto py-1 bg-transparent gap-2 w-max px-6">
+              <TabsList className={`h-auto py-1 bg-transparent gap-2 w-max ${renderMode === 'window' ? 'px-4' : 'px-6'}`}>
                 <TabsTrigger value="profile" className="gap-1.5 data-[state=active]:bg-muted">
                   <User className="h-4 w-4" />
                   Profile

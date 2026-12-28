@@ -67,7 +67,7 @@ export function DuplicateLeadActionDialog({ open, onOpenChange, match }: Duplica
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-[480px]">
+        <DialogContent className="sm:max-w-[480px] z-[110]" overlayClassName="z-[110]">
           <DialogHeader>
             <DialogTitle>Existing lead match</DialogTitle>
             <DialogDescription>
