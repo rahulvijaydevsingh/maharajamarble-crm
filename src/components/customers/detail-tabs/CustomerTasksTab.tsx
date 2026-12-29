@@ -44,6 +44,7 @@ import { format, isPast, isToday, parseISO } from 'date-fns';
 import { calculateTaskStatus } from '@/lib/taskStatusService';
 import { isTerminalTaskStatus } from '@/lib/taskTerminal';
 import { isEntityTypeMatch } from '@/lib/entityType';
+import { isTaskSoftDeleted } from '@/lib/taskPartition';
 import { TaskDetailView } from '@/components/tasks/TaskDetailView';
 
 interface CustomerTasksTabProps {
@@ -90,7 +91,7 @@ export function CustomerTasksTab({ customer, onOpenAddTask }: CustomerTasksTabPr
   // Filter tasks for this customer and calculate status
   const customerTasks = useMemo(() => {
     let filtered = tasks
-      .filter(t => isEntityTypeMatch(t.related_entity_type, 'customer') && t.related_entity_id === customer.id)
+      .filter(t => !isTaskSoftDeleted(t) && isEntityTypeMatch(t.related_entity_type, 'customer') && t.related_entity_id === customer.id)
       .map(task => ({
         ...task,
         calculatedStatus: calculateTaskStatus(task),

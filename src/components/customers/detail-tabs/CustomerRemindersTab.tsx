@@ -18,6 +18,7 @@ import { useLogActivity } from '@/hooks/useActivityLog';
 import { AddReminderDialog } from '@/components/leads/detail-tabs/AddReminderDialog';
 import { format, isPast, isToday, isTomorrow, addHours, addDays } from 'date-fns';
 import { isTerminalTaskStatus } from '@/lib/taskTerminal';
+import { isTaskSoftDeleted } from '@/lib/taskPartition';
 import { isEntityTypeMatch } from '@/lib/entityType';
 
 interface CustomerRemindersTabProps {
@@ -35,6 +36,7 @@ export function CustomerRemindersTab({ customer, onOpenAddReminder }: CustomerRe
 
   // Plural/legacy related_entity_type values ("customers") must match too.
   const customerLinkedTasks = React.useMemo(() => tasks.filter((task) =>
+    !isTaskSoftDeleted(task) &&
     isEntityTypeMatch(task.related_entity_type, 'customer') && task.related_entity_id === customer.id
   ), [tasks, customer.id]);
 
