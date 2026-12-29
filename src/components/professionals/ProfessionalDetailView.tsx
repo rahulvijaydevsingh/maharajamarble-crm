@@ -91,6 +91,7 @@ import { PlusCodeLink } from '@/components/shared/PlusCodeLink';
 import { format, isPast, isToday, isTomorrow, addHours, addDays } from 'date-fns';
 import { calculateTaskStatus, TASK_STATUS_CONFIG } from '@/lib/taskStatusService';
 import { isTerminalTaskStatus } from '@/lib/taskTerminal';
+import { isTaskSoftDeleted } from '@/lib/taskPartition';
 import { isEntityTypeMatch } from '@/lib/entityType';
 import { supabase } from '@/integrations/supabase/client';
 import { useToast } from '@/hooks/use-toast';
@@ -573,8 +574,9 @@ function ProfessionalTasksTab({ professional }: { professional: Professional }) 
 
   const professionalTasks = useMemo(() => {
     let filtered = tasks.filter(t =>
+      !isTaskSoftDeleted(t) && (
       (isEntityTypeMatch(t.related_entity_type, 'professional') && t.related_entity_id === professional.id) ||
-      (t.lead_id && linkedLeadIds.includes(t.lead_id))
+      (t.lead_id && linkedLeadIds.includes(t.lead_id)))
     ).map(task => ({
       ...task,
       calculatedStatus: calculateTaskStatus(task),
@@ -791,6 +793,7 @@ function ProfessionalRemindersTab({ professional }: { professional: Professional
   const professionalTaskReminders = useMemo(() => {
     return tasks
       .filter((t) =>
+        !isTaskSoftDeleted(t) &&
         ((isEntityTypeMatch(t.related_entity_type, 'professional') && t.related_entity_id === professional.id) ||
          (t.lead_id && linkedLeadIds.includes(t.lead_id))) &&
         !!t.reminder && !isTerminalTaskStatus(t.status)

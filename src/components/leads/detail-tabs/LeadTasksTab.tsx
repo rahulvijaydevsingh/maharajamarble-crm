@@ -44,6 +44,7 @@ import { TaskDetailView } from '@/components/tasks/TaskDetailView';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
 import { getStaffDisplayName } from '@/lib/kitHelpers';
 import { calculateTaskStatus } from "@/lib/taskStatusService";
+import { isTaskSoftDeleted } from "@/lib/taskPartition";
 import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { supabase } from "@/integrations/supabase/client";
 import { isProfessionalDesignation, normalizePhone } from "@/lib/professionalResolver";
@@ -176,11 +177,12 @@ export function LeadTasksTab({ lead, highlightTaskId }: LeadTasksTabProps) {
   // tasks directly linked to that professional. Map by task ID to guarantee no duplicates.
   const leadTasks = useMemo(() => {
     const matchingTasks = tasks.filter((task) =>
+      !isTaskSoftDeleted(task) && (
       task.lead_id === lead.id ||
       (isEntityTypeMatch(task.related_entity_type, "lead") && task.related_entity_id === lead.id) ||
       (!!primaryProfessionalId &&
         isEntityTypeMatch(task.related_entity_type, "professional") &&
-        task.related_entity_id === primaryProfessionalId)
+        task.related_entity_id === primaryProfessionalId))
     );
 
     const tasksById = new Map<string, (typeof tasks)[number]>();
