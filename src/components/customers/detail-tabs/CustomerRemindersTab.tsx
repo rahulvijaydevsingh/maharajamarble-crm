@@ -449,6 +449,8 @@ export function CustomerRemindersTab({ customer, onOpenAddReminder }: CustomerRe
           onOpenChange={setAddDialogOpen}
           onSave={handleAddReminder}
           entityName={customer.name}
+          contentClassName="z-[100]"
+          overlayClassName="z-[100]"
         />
       )}
     </div>

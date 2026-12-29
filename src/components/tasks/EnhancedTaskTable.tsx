@@ -112,6 +112,10 @@ import { ScrollableTableContainer } from "@/components/shared/ScrollableTableCon
 import { ColumnManagerDialog } from "@/components/shared/ColumnManagerDialog";
 import { PhoneLink } from "@/components/shared/PhoneLink";
 import { PlusCodeLink } from "@/components/shared/PlusCodeLink";
+import {
+  DESKTOP_MIN_LAYOUT_WIDTH,
+  useDesktopWindow,
+} from "@/contexts/DesktopWindowContext";
 import { useTaskDetailModal } from "@/contexts/TaskDetailModalContext";
 import { AdvancedRule } from "@/lib/filterRuleEngine";
 import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
@@ -463,6 +467,8 @@ export function EnhancedTaskTable({
   const isAdmin = role === "admin" || role === "super_admin";
   const navigate = useNavigate();
   const { openTask } = useTaskDetailModal();
+  const { openProfileWindow, viewport } = useDesktopWindow();
+  const isDesktopLayout = viewport.width >= DESKTOP_MIN_LAYOUT_WIDTH;
 
   // Detail view states for Related To links
   const [leadDetailOpen, setLeadDetailOpen] = useState(false);
@@ -473,6 +479,24 @@ export function EnhancedTaskTable({
   const openLeadDetailById = async (leadId: string) => {
     // Prefer already-loaded leads list first
     const leadFromStore = leads.find((l) => l.id === leadId);
+    if (isDesktopLayout) {
+      const result = openProfileWindow({
+        entityType: "lead",
+        entityId: leadId,
+        title: leadFromStore?.name || undefined,
+        subtitle:
+          leadFromStore?.phone || leadFromStore?.site_location || undefined,
+        mode: "view",
+        isArchived: leadFromStore?.status === "lost",
+      });
+      if (
+        result.status === "opened" ||
+        result.status === "focused" ||
+        result.status === "limit_reached"
+      ) {
+        return;
+      }
+    }
     if (leadFromStore) {
       setSelectedLead(leadFromStore);
       setLeadDetailOpen(true);
@@ -1394,6 +1418,23 @@ export function EnhancedTaskTable({
               } else if ((entityType === "customer" || entityType === "customers") && entityId) {
                 const customerData = entityId ? customerById.get(entityId) : undefined;
                 if (customerData) {
+                  if (isDesktopLayout) {
+                    const result = openProfileWindow({
+                      entityType: "customer",
+                      entityId,
+                      title: customerData.name,
+                      subtitle:
+                        customerData.phone || customerData.company_name || undefined,
+                      mode: "view",
+                    });
+                    if (
+                      result.status === "opened" ||
+                      result.status === "focused" ||
+                      result.status === "limit_reached"
+                    ) {
+                      return;
+                    }
+                  }
                   setSelectedCustomer(customerData);
                   setCustomerDetailOpen(true);
                 }

@@ -107,6 +107,10 @@ import { ColumnManagerDialog } from "@/components/shared/ColumnManagerDialog";
 import { AdvancedRule } from "@/lib/filterRuleEngine";
 import { ScrollableTableContainer } from "@/components/shared/ScrollableTableContainer";
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
+import {
+  DESKTOP_MIN_LAYOUT_WIDTH,
+  useDesktopWindow,
+} from '@/contexts/DesktopWindowContext';
 import { extractReferredBy } from '@/lib/referredBy';
 import { BulkCollaborateDialog } from '@/components/leads/BulkCollaborateDialog';
 
@@ -188,6 +192,8 @@ interface EnhancedLeadTableProps {
 }
 
 export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
+  const { openProfileWindow, viewport } = useDesktopWindow();
+  const isDesktopLayout = viewport.width >= DESKTOP_MIN_LAYOUT_WIDTH;
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { getFieldOptions, getOptionLabel } = useControlPanelSettings();
@@ -297,10 +303,13 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   const retriedViewId = useRef<string | null>(null);
   const failedViewId = useRef<string | null>(null);
 
-  // Handle ?view= or ?selected= URL parameters to open lead detail view.
+  // Handle ?view=, ?selected=, or ?edit= URL parameters to open lead detail view.
   useEffect(() => {
-    const viewLeadId = searchParams.get("view") || searchParams.get("selected");
+    const explicitViewId = searchParams.get("view") || searchParams.get("selected");
+    const editLeadId = searchParams.get("edit");
+    const viewLeadId = explicitViewId || editLeadId;
     const viewTab = searchParams.get("tab");
+    const isEditDeepLink = !explicitViewId && Boolean(editLeadId);
 
     if (!viewLeadId) {
       retriedViewId.current = null;
@@ -312,12 +321,33 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
     if (leadToView) {
       retriedViewId.current = null;
       failedViewId.current = null;
+      if (isDesktopLayout) {
+        const result = openProfileWindow({
+          entityType: "lead",
+          entityId: leadToView.id,
+          title: leadToView.name,
+          subtitle: leadToView.phone || leadToView.site_location || undefined,
+          mode: isEditDeepLink ? "edit" : "view",
+          initialTab: viewTab || undefined,
+          isArchived: leadToView.status === "lost",
+        });
+        if (result.status === "opened" || result.status === "focused") {
+          const nextParams = new URLSearchParams(searchParams);
+          nextParams.delete("view");
+          nextParams.delete("selected");
+          nextParams.delete("edit");
+          nextParams.delete("tab");
+          setSearchParams(nextParams, { replace: true });
+          return;
+        }
+      }
       setSelectedLead(leadToView);
       setDetailInitialTab(viewTab || undefined);
       setDetailViewOpen(true);
       const nextParams = new URLSearchParams(searchParams);
       nextParams.delete("view");
       nextParams.delete("selected");
+      nextParams.delete("edit");
       nextParams.delete("tab");
       setSearchParams(nextParams, { replace: true });
       return;
@@ -344,9 +374,10 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
     const nextParams = new URLSearchParams(searchParams);
     nextParams.delete("view");
     nextParams.delete("selected");
+    nextParams.delete("edit");
     nextParams.delete("tab");
     setSearchParams(nextParams, { replace: true });
-  }, [searchParams, leads, loading, refetch, setSearchParams, toast]);
+  }, [searchParams, leads, loading, refetch, setSearchParams, toast, isDesktopLayout, openProfileWindow]);
 
   // Reset column visibility to defaults
   const resetColumnVisibility = useCallback(() => {
@@ -862,6 +893,23 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   };
 
   const handleEditLeadClick = (lead: Lead) => {
+    if (isDesktopLayout) {
+      const result = openProfileWindow({
+        entityType: "lead",
+        entityId: lead.id,
+        title: lead.name,
+        subtitle: lead.phone || lead.site_location || undefined,
+        mode: "edit",
+        isArchived: lead.status === "lost",
+      });
+      if (
+        result.status === "opened" ||
+        result.status === "focused" ||
+        result.status === "limit_reached"
+      ) {
+        return;
+      }
+    }
     setSelectedLead(lead);
     setDetailInitialTab(undefined);
     setDetailViewOpen(true);
@@ -895,6 +943,23 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   };
 
   const handleViewLead = (lead: Lead) => {
+    if (isDesktopLayout) {
+      const result = openProfileWindow({
+        entityType: "lead",
+        entityId: lead.id,
+        title: lead.name,
+        subtitle: lead.phone || lead.site_location || undefined,
+        mode: "view",
+        isArchived: lead.status === "lost",
+      });
+      if (
+        result.status === "opened" ||
+        result.status === "focused" ||
+        result.status === "limit_reached"
+      ) {
+        return;
+      }
+    }
     setSelectedLead(lead);
     setDetailInitialTab(undefined);
     setDetailViewOpen(true);

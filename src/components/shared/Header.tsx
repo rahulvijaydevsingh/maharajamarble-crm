@@ -24,6 +24,10 @@ import { AddTaskDialog } from "@/components/tasks/AddTaskDialog";
 import { AddTodoListDialog } from "@/components/todos/AddTodoListDialog";
 import { useGlobalSearch, type SearchResult } from "@/hooks/useGlobalSearch";
 import {
+  DESKTOP_MIN_LAYOUT_WIDTH,
+  useDesktopWindow,
+} from "@/contexts/DesktopWindowContext";
+import {
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -39,6 +43,7 @@ const ENTITY_ICONS: Record<string, React.ReactNode> = {
 
 export function Header() {
   const navigate = useNavigate();
+  const { openProfileWindow, viewport } = useDesktopWindow();
   const { profile, signOut } = useAuth();
   const { toast } = useToast();
   const { logStaffAction } = useStaffActivityLog();
@@ -85,6 +90,30 @@ export function Header() {
     }
   }, [mobileSearchOpen, setSearchOpen, setSearchQuery]);
 
+  const isDesktopSearch = !mobileSearchOpen && viewport.width >= DESKTOP_MIN_LAYOUT_WIDTH;
+
+  const openSearchResultWindow = (result: SearchResult): boolean => {
+    if (!isDesktopSearch) return false;
+    if (
+      result.type !== "lead" &&
+      result.type !== "customer" &&
+      result.type !== "professional" &&
+      result.type !== "task"
+    ) {
+      return false;
+    }
+    const status = openProfileWindow({
+      entityType: result.type,
+      entityId: result.id,
+      title: result.name || undefined,
+      subtitle: result.secondary || undefined,
+      isArchived: result.isLost || result.status === "lost",
+    }).status;
+    return (
+      status === "opened" || status === "focused" || status === "limit_reached"
+    );
+  };
+
   const handleSearchKeyDown = (e: React.KeyboardEvent) => {
     if (!searchOpen || searchResults.length === 0) return;
     if (e.key === "ArrowDown") {
@@ -96,7 +125,9 @@ export function Header() {
     } else if (e.key === "Enter" && selectedIndex >= 0) {
       e.preventDefault();
       const result = searchResults[selectedIndex];
-      navigate(result.url);
+      if (!openSearchResultWindow(result)) {
+        navigate(result.url);
+      }
       setSearchQuery("");
       setSearchOpen(false);
     } else if (e.key === "Escape") {
@@ -105,11 +136,14 @@ export function Header() {
   };
 
   const handleResultClick = (result: SearchResult) => {
+    const openedInWindow = openSearchResultWindow(result);
     if (mobileSearchOpen) {
       setMobileSearchOpen(false);
       window.history.back();
     }
-    navigate(result.url);
+    if (!openedInWindow) {
+      navigate(result.url);
+    }
     setSearchQuery("");
     setSearchOpen(false);
   };

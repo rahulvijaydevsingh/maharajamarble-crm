@@ -301,7 +301,7 @@ export function LeadsTableContainer({
           <div className="group/namecell flex items-center gap-2 min-w-[160px] h-[40px]">
             <span
               className="font-medium truncate cursor-pointer hover:underline text-foreground"
-              onClick={() => handleViewLead(lead)}
+              onClick={(e) => { e.stopPropagation(); handleViewLead(lead); }}
               title={lead.name}
             >
               {lead.name}
@@ -419,6 +419,7 @@ export function LeadsTableContainer({
         return <span>{lead.estimated_quantity ? `${lead.estimated_quantity.toLocaleString()} sq.ft.` : "-"}</span>;
       case "actions":
         return (
+          <div onClick={(e) => e.stopPropagation()}>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" className="h-8 w-8 p-0">
@@ -452,6 +453,7 @@ export function LeadsTableContainer({
               )}
             </DropdownMenuContent>
           </DropdownMenu>
+          </div>
         );
       default:
         return "-";
@@ -483,8 +485,12 @@ export function LeadsTableContainer({
         </TableHeader>
         <TableBody>
           {filteredLeads.map((lead) => (
-            <TableRow key={lead.id}>
-              <TableCell>
+            <TableRow
+              key={lead.id}
+              className="cursor-pointer hover:bg-muted/50"
+              onClick={() => handleViewLead(lead)}
+            >
+              <TableCell onClick={(e) => e.stopPropagation()}>
                 <Checkbox
                   checked={selectedLeads.includes(lead.id)}
                   onCheckedChange={(checked) => handleSelectLead(lead.id, checked === true)}

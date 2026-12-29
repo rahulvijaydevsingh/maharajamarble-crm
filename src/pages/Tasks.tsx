@@ -27,8 +27,14 @@ import { AddProfessionalDialog } from "@/components/professionals/AddProfessiona
 import { useProfessionals } from "@/hooks/useProfessionals";
 import { supabase } from "@/integrations/supabase/client";
 import { useToast } from "@/hooks/use-toast";
+import {
+  DESKTOP_MIN_LAYOUT_WIDTH,
+  useDesktopWindow,
+} from "@/contexts/DesktopWindowContext";
 
 const Tasks = () => {
+  const { openProfileWindow, viewport } = useDesktopWindow();
+  const isDesktopLayout = viewport.width >= DESKTOP_MIN_LAYOUT_WIDTH;
   const [searchParams, setSearchParams] = useSearchParams();
   const [addTaskDialogOpen, setAddTaskDialogOpen] = useState(false);
   const [editTaskDialogOpen, setEditTaskDialogOpen] = useState(false);
@@ -86,13 +92,26 @@ const Tasks = () => {
         description: "This task has been deleted and cannot be opened.",
         variant: "destructive",
       });
+    } else if (isDesktopLayout) {
+      const result = openProfileWindow({
+        entityType: "task",
+        entityId: match.id,
+        title: match.title,
+        mode: "view",
+      });
+      // Only swallow the deep link when a window really opened or focused.
+      // A limit_reached or narrow-viewport result must fall back to the
+      // in-page editor so ?view= links are never lost.
+      if (result.status !== "opened" && result.status !== "focused") {
+        handleEditTask(match);
+      }
     } else {
       handleEditTask(match);
     }
     searchParams.delete("view");
     setSearchParams(searchParams, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tasks, searchParams]);
+  }, [tasks, searchParams, isDesktopLayout, openProfileWindow]);
 
   // One shared partition drives counts and Kanban so all three tabs stay aligned.
   const taskPartition = useMemo(() => partitionDesktopTasks(tasks), [tasks]);
@@ -151,6 +170,21 @@ const Tasks = () => {
 
   const handleProfessionalClick = async (id: string) => {
     const found = professionals.find((p) => p.id === id) || null;
+    if (isDesktopLayout) {
+      const result = openProfileWindow({
+        entityType: "professional",
+        entityId: id,
+        title: found ? found.name || found.firm_name || found.phone || undefined : undefined,
+        subtitle: found ? found.firm_name || found.phone || undefined : undefined,
+      });
+      if (
+        result.status === "opened" ||
+        result.status === "focused" ||
+        result.status === "limit_reached"
+      ) {
+        return;
+      }
+    }
     if (found) {
       setSelectedProfessional(found);
       setProfessionalDetailOpen(true);

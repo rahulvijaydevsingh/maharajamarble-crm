@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -78,6 +78,11 @@ interface LeadDetailViewProps {
   onConvertToCustomer?: (lead: Lead) => void;
   onDelete?: (id: string) => void;
   initialTab?: string;
+  initialMode?: 'view' | 'edit';
+  isArchived?: boolean;
+  renderMode?: 'dialog' | 'window';
+  onCloseWindow?: () => void;
+  onLeadUpdated?: () => void | Promise<void>;
   highlightTaskId?: string | null;
   highlightReminderId?: string | null;
   contentClassName?: string;
@@ -102,6 +107,11 @@ export function LeadDetailView({
   onConvertToCustomer,
   onDelete,
   initialTab,
+  initialMode,
+  isArchived = false,
+  renderMode = 'dialog',
+  onCloseWindow,
+  onLeadUpdated,
   highlightTaskId,
   highlightReminderId,
   contentClassName,
@@ -110,10 +120,11 @@ export function LeadDetailView({
   const { zIndex } = useZLayer(
     lead ? `lead-${lead.id}` : '',
     'entity_panel',
-    !!open
+    !!open && renderMode === 'dialog'
   );
   const [activeTab, setActiveTab] = useState(initialTab || 'profile');
   const [isEditing, setIsEditing] = useState(false);
+  const initialEditHandledRef = useRef(false);
   const [focusTaskId, setFocusTaskId] = useState<string | null>(highlightTaskId || null);
   const [focusReminderId, setFocusReminderId] = useState<string | null>(highlightReminderId || null);
   const { leads, updateLead, refetch } = useLeads();
@@ -259,8 +270,29 @@ export function LeadDetailView({
     };
   }, [lead?.id, open]);
 
+  // Auto-enter edit mode once when opened with initialMode="edit".
+  useEffect(() => {
+    if (initialMode !== 'edit') {
+      initialEditHandledRef.current = false;
+      return;
+    }
+    if (currentLead && !initialEditHandledRef.current) {
+      // Archived leads and unauthorized roles must never be auto-entered
+      // into Edit mode by an initialMode="edit" deep link.
+      if (isArchived || !canManageLeadFields) return;
+      initialEditHandledRef.current = true;
+      setIsEditing(true);
+    }
+  }, [currentLead, initialMode, isArchived, canManageLeadFields]);
+
   const handleEditClick = () => {
+    if (isArchived) return;
     setIsEditing(true);
+  };
+
+  const handleClose = () => {
+    onCloseWindow?.();
+    onOpenChange(false);
   };
 
   const handleSaveEdit = async (leadId: string, updatedData: Partial<Lead>) => {
@@ -316,6 +348,7 @@ export function LeadDetailView({
     }
 
     await refetch();
+    await onLeadUpdated?.();
   };
 
   const handleCancelEdit = () => {
@@ -428,44 +461,136 @@ export function LeadDetailView({
 
   const statusConfig = statusStyles[currentLead.status] || { label: currentLead.status, className: 'bg-gray-100 text-gray-700' };
 
-  // Show edit form when editing
-  if (isEditing) {
-    return (
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="max-w-5xl h-[90vh] p-0 flex flex-col overflow-hidden"
-          overlayClassName={overlayClassName}
-          style={{ zIndex }}
-        >
-          <VisuallyHidden>
-            <DialogTitle>Edit Lead: {currentLead.name}</DialogTitle>
-          </VisuallyHidden>
-          <div className="flex-1 overflow-y-auto p-6">
-            <EditSmartLeadForm
-              key={currentLead.id}
-              lead={currentLead}
-              onSave={handleSaveEdit}
-              onCancel={handleCancelEdit}
-              onSaved={() => setIsEditing(false)}
-            />
-          </div>
-        </DialogContent>
-      </Dialog>
-    );
-  }
-
-  return (
+  const editBody = (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="max-w-5xl max-h-[90vh] overflow-hidden flex flex-col p-0 [&>button]:hidden"
-          overlayClassName={overlayClassName}
-          style={{ zIndex }}
-        >
-          <VisuallyHidden>
-            <DialogTitle>Lead Details: {currentLead.name}</DialogTitle>
-          </VisuallyHidden>
+      {renderMode === 'dialog' ? (
+        <VisuallyHidden>
+          <DialogTitle>Edit Lead: {currentLead.name}</DialogTitle>
+        </VisuallyHidden>
+      ) : (
+        <h2 className="sr-only">Edit Lead: {currentLead.name}</h2>
+      )}
+      <div className="flex-1 overflow-y-auto p-6">
+        <EditSmartLeadForm
+          key={currentLead.id}
+          lead={currentLead}
+          onSave={handleSaveEdit}
+          onCancel={handleCancelEdit}
+          onSaved={() => setIsEditing(false)}
+        />
+      </div>
+    </>
+  );
+
+  const detailBody = (
+    <>
+      {renderMode === 'dialog' ? (
+        <VisuallyHidden>
+          <DialogTitle>Lead Details: {currentLead.name}</DialogTitle>
+        </VisuallyHidden>
+      ) : (
+        <h2 className="sr-only">Lead Details: {currentLead.name}</h2>
+      )}
           {/* Header */}
+          {renderMode === 'window' ? (
+            <div className="min-h-[44px] px-4 py-1.5 bg-muted/40 border-b border-border flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Badge variant="secondary" className={statusConfig.className}>
+                  {statusConfig.label}
+                </Badge>
+                {isArchived ? <Badge variant="outline">Archived</Badge> : null}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {waSettings?.module_enabled && currentLead.phone && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setSendWAOpen(true)}
+                    disabled={!waSession || waSession.status !== 'connected'}
+                    title={
+                      !waSession || waSession.status !== 'connected'
+                        ? 'Connect WhatsApp in Settings first'
+                        : 'Send WhatsApp message'
+                    }
+                    className="h-7 text-green-600 border-green-200 hover:bg-green-50"
+                  >
+                    <MessageCircle className="h-4 w-4 mr-1" />
+                    WhatsApp
+                  </Button>
+                )}
+
+                {canManageLeadFields && !isArchived && <Button variant="outline" size="sm" className="h-7" onClick={handleEditClick}>
+                  <Edit className="h-4 w-4 mr-1" />
+                  Edit
+                </Button>}
+
+                <Button variant="outline" size="sm" className="h-7" onClick={() => window.print()}>
+                  <Printer className="h-4 w-4 mr-1" />
+                  Print
+                </Button>
+
+                {conversionAction === 'converted' ? (
+                  <Button size="sm" variant="outline" className="h-7" disabled title="This lead already has a customer record">
+                    <UserPlus className="h-4 w-4 mr-1" />
+                    Converted to Customer
+                  </Button>
+                ) : canManageLeadFields && conversionAction !== 'hidden' && (
+                  <Button
+                    size="sm"
+                    onClick={handleConvertToCustomer}
+                    className="h-7 bg-primary hover:bg-primary/90"
+                  >
+                    <UserPlus className="h-4 w-4 mr-1" />
+                    Convert to Customer
+                  </Button>
+                )}
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="sm" className="h-7">
+                      More
+                      <MoreHorizontal className="h-4 w-4 ml-1" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="z-[130]">
+                    {canManageLeadFields && !isArchived && <DropdownMenuItem onClick={handleEditClick}>
+                      <Edit className="h-4 w-4 mr-2" />
+                      Edit Lead
+                    </DropdownMenuItem>}
+                    <DropdownMenuItem>
+                      <Copy className="h-4 w-4 mr-2" />
+                      Duplicate
+                    </DropdownMenuItem>
+                    <DropdownMenuItem>
+                      <Mail className="h-4 w-4 mr-2" />
+                      Send Email
+                    </DropdownMenuItem>
+                    <DropdownMenuItem>
+                      <Download className="h-4 w-4 mr-2" />
+                      Export
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    {canManageLeadFields && !['won', 'lost', 'deleted', 'pending_lost'].includes(currentLead.status) && (
+                      <DropdownMenuItem onClick={() => setMarkLostOpen(true)}>
+                        <XOctagon className="h-4 w-4 mr-2" />
+                        Mark as Lost
+                      </DropdownMenuItem>
+                    )}
+                    {onDelete && isAdmin() && !['deleted'].includes(currentLead.status) && (
+                      <DropdownMenuItem
+                        className="text-destructive"
+                        onClick={() => onDelete(currentLead.id)}
+                      >
+                        <Trash2 className="h-4 w-4 mr-2" />
+                        Delete Lead
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </div>
+          ) : (
           <div className="flex items-center justify-between px-6 py-4 border-b">
             <div className="flex items-center gap-3">
               <h2 className="text-xl font-semibold">
@@ -474,6 +599,7 @@ export function LeadDetailView({
               <Badge variant="secondary" className={statusConfig.className}>
                 {statusConfig.label}
               </Badge>
+              {isArchived ? <Badge variant="outline">Archived</Badge> : null}
             </div>
 
             <div className="flex items-center gap-2">
@@ -495,7 +621,7 @@ export function LeadDetailView({
                 </Button>
               )}
 
-              {canManageLeadFields && <Button variant="outline" size="sm" onClick={handleEditClick}>
+              {canManageLeadFields && !isArchived && <Button variant="outline" size="sm" onClick={handleEditClick}>
                 <Edit className="h-4 w-4 mr-1" />
                 Edit
               </Button>}
@@ -529,7 +655,7 @@ export function LeadDetailView({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="z-[130]">
-                  {canManageLeadFields && <DropdownMenuItem onClick={handleEditClick}>
+                  {canManageLeadFields && !isArchived && <DropdownMenuItem onClick={handleEditClick}>
                     <Edit className="h-4 w-4 mr-2" />
                     Edit Lead
                   </DropdownMenuItem>}
@@ -564,16 +690,17 @@ export function LeadDetailView({
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              <Button variant="ghost" size="icon" onClick={() => onOpenChange(false)}>
+              <Button variant="ghost" size="icon" onClick={handleClose}>
                 <X className="h-4 w-4" />
               </Button>
             </div>
           </div>
+          )}
 
           {/* Tabs */}
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col overflow-x-hidden">
             <div className="border-b overflow-x-auto shrink-0">
-              <TabsList className="h-auto py-1 bg-transparent gap-2 w-max px-6">
+              <TabsList className={`h-auto py-1 bg-transparent gap-2 w-max ${renderMode === 'window' ? 'px-4' : 'px-6'}`}>
                 <TabsTrigger value="profile" className="gap-1.5 data-[state=active]:bg-muted">
                   <User className="h-4 w-4" />
                   Profile
@@ -675,9 +802,11 @@ export function LeadDetailView({
                </TabsContent>
             </div>
           </Tabs>
-        </DialogContent>
-      </Dialog>
+    </>
+  );
 
+  const childDialogs = (
+    <>
       {/* Child dialogs rendered as siblings - avoids Radix focus-trap conflicts */}
       <AddQuotationDialog
         open={addQuotationOpen}
@@ -735,10 +864,42 @@ export function LeadDetailView({
           recipientName={currentLead.name}
           recipientPhone={currentLead.phone}
           leadId={currentLead.id}
+          contentClassName="z-[100]"
+          overlayClassName="z-[100]"
         />
       )}
 
       {fallbackConversionDialog}
+    </>
+  );
+
+  const body = isEditing ? editBody : detailBody;
+
+  if (renderMode === 'window') {
+    return (
+      <>
+        <div className="flex h-full min-h-0 flex-col">{body}</div>
+        {childDialogs}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
+          className={
+            isEditing
+              ? "max-w-5xl h-[90vh] p-0 flex flex-col overflow-hidden"
+              : "max-w-5xl max-h-[90vh] overflow-hidden flex flex-col p-0 [&>button]:hidden"
+          }
+          overlayClassName={overlayClassName}
+          style={{ zIndex }}
+        >
+          {body}
+        </DialogContent>
+      </Dialog>
+      {childDialogs}
     </>
   );
 }

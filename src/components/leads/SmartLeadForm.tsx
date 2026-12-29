@@ -30,6 +30,7 @@ import {
 } from "@/types/lead";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { useAuth } from "@/contexts/AuthContext";
+import { useDesktopWindow } from "@/contexts/DesktopWindowContext";
 import { useControlPanelSettings } from "@/hooks/useControlPanelSettings";
 import { useSystemSettings } from "@/hooks/useSystemSettings";
 import {
@@ -48,6 +49,7 @@ interface SmartLeadFormProps {
 }
 
 export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps) {
+  const { hasOpenFloatingWindows, windowOpenSeq } = useDesktopWindow();
   const { toast } = useToast();
   const { user } = useAuth();
   const { staffMembers } = useActiveStaff();
@@ -62,6 +64,19 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   const [duplicateCheckRetry, setDuplicateCheckRetry] = useState(0);
   const dupCheckRequestIdRef = useRef(0);
   const isSubmittingRef = useRef(false);
+  // Sequence number of open/focus events captured when this form opened. Any
+  // later window event means the user asked for a profile window on top of us.
+  // Derived synchronously from `open` so a render is triggered when the value
+  // changes (mutating a ref would leave Render 1 trapped behind windows).
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [openedAtSeq, setOpenedAtSeq] = useState(windowOpenSeq);
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) setOpenedAtSeq(windowOpenSeq);
+  }
+
+  const yieldToFloatingWindows =
+    hasOpenFloatingWindows && windowOpenSeq > openedAtSeq;
 
   const professionalTypeValues = useMemo(() => {
     const values = getFieldOptions("professionals", "professional_type").map(o => o.value);
@@ -439,8 +454,17 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[800px] h-[90vh] max-h-[90vh] flex flex-col p-0">
+    <Dialog open={open} onOpenChange={onOpenChange} modal={!yieldToFloatingWindows}>
+      <DialogContent
+        className={`sm:max-w-[800px] h-[90vh] max-h-[90vh] flex flex-col p-0${yieldToFloatingWindows ? "" : " z-[85]"}`}
+        overlayClassName={yieldToFloatingWindows ? undefined : "z-[85]"}
+        onInteractOutside={(e) => {
+          if (hasOpenFloatingWindows) e.preventDefault();
+        }}
+        onPointerDownOutside={(e) => {
+          if (hasOpenFloatingWindows) e.preventDefault();
+        }}
+      >
         <form onSubmit={handleSubmit} className="flex flex-col h-full overflow-hidden">
           <DialogHeader className="px-6 pt-6 pb-2 shrink-0">
             <DialogTitle className="text-xl">Smart Lead Entry</DialogTitle>

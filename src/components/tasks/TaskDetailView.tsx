@@ -73,10 +73,16 @@ export function TaskDetailView({
   taskId,
   open,
   onOpenChange,
+  renderMode = "dialog",
+  onCloseWindow,
 }: {
   taskId: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  renderMode?: "dialog" | "window";
+  initialMode?: "view" | "edit";
+  initialTab?: string;
+  onCloseWindow?: () => void;
 }) {
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -99,7 +105,7 @@ export function TaskDetailView({
   const { zIndex } = useZLayer(
     taskId ? `task-${taskId}` : '',
     'task_panel',
-    !!open
+    !!open && renderMode === "dialog"
   );
 
   const [task, setTask] = useState<Task | null>(null);
@@ -494,24 +500,30 @@ export function TaskDetailView({
     }
   };
 
-  return (
+  const handleClose = () => {
+    onCloseWindow?.();
+    onOpenChange(false);
+  };
+
+  const detailBody = (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="max-w-5xl max-h-[90vh] overflow-hidden flex flex-col p-0 [&>button]:hidden"
-          style={{ zIndex }}
-        >
-          <VisuallyHidden>
-            <DialogTitle>{task?.title || "Task Details"}</DialogTitle>
-          </VisuallyHidden>
-          <div className="flex flex-wrap items-start gap-x-4 gap-y-3 px-6 py-4 border-b">
+      {renderMode === "dialog" ? (
+        <VisuallyHidden>
+          <DialogTitle>{task?.title || "Task Details"}</DialogTitle>
+        </VisuallyHidden>
+      ) : (
+        <h2 className="sr-only">{task?.title || "Task Details"}</h2>
+      )}
+          <div className={renderMode === "window" ? "min-h-[44px] px-4 py-1.5 bg-muted/40 border-b border-border flex flex-wrap items-center justify-between gap-2" : "flex flex-wrap items-start gap-x-4 gap-y-3 px-6 py-4 border-b"}>
             <div className="min-w-0 flex-1">
-              <h2 className="text-xl font-semibold truncate">
-                {task?.title || (loading ? "Loading…" : "Task")}
-              </h2>
+              {renderMode === "dialog" ? (
+                <h2 className="text-xl font-semibold truncate">
+                  {task?.title || (loading ? "Loading…" : "Task")}
+                </h2>
+              ) : null}
 
               {task && (
-                <div className="flex flex-wrap items-center gap-2 mt-2">
+                <div className={renderMode === "window" ? "flex flex-wrap items-center gap-2" : "flex flex-wrap items-center gap-2 mt-2"}>
                   <Badge variant="outline">{getOptionLabel('tasks', 'type', task.type)}</Badge>
                   <Badge variant="secondary">{task.priority}</Badge>
                   <Badge
@@ -527,13 +539,14 @@ export function TaskDetailView({
 
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
               {task && canEditTask && isTerminalTaskStatus(task.status) ? (
-                <Button variant="outline" size="sm" onClick={() => void handleTaskLifecycleAction("reopen")}>Reopen</Button>
+                <Button variant="outline" size="sm" className={renderMode === "window" ? "h-7" : undefined} onClick={() => void handleTaskLifecycleAction("reopen")}>Reopen</Button>
               ) : task && canEditTask ? (
-                <Button variant="outline" size="sm" onClick={() => void handleTaskLifecycleAction("cancel")}>Cancel</Button>
+                <Button variant="outline" size="sm" className={renderMode === "window" ? "h-7" : undefined} onClick={() => void handleTaskLifecycleAction("cancel")}>Cancel</Button>
               ) : null}
               <Button
                 variant="outline"
                 size="sm"
+                className={renderMode === "window" ? "h-7" : undefined}
                 onClick={() => setCompleteOpen(true)}
                 disabled={!task || isTerminalTaskStatus(task.status)}
               >
@@ -551,27 +564,29 @@ export function TaskDetailView({
               />
 
               {canEditTask && task && (
-                <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+                <Button variant="outline" size="sm" className={renderMode === "window" ? "h-7" : undefined} onClick={() => setEditOpen(true)}>
                   <Pencil className="h-4 w-4 mr-2" />
                   Edit
                 </Button>
               )}
 
               {canDeleteTask && task && (
-                <Button variant="destructive" size="sm" onClick={() => setDeleteOpen(true)}>
+                <Button variant="destructive" size="sm" className={renderMode === "window" ? "h-7" : undefined} onClick={() => setDeleteOpen(true)}>
                   <Trash2 className="h-4 w-4 mr-2" />
                   Delete
                 </Button>
               )}
 
-              <Button variant="outline" size="sm" onClick={handleShare} disabled={!taskId}>
+              <Button variant="outline" size="sm" className={renderMode === "window" ? "h-7" : undefined} onClick={handleShare} disabled={!taskId}>
                 <Copy className="h-4 w-4 mr-2" />
                 Share
               </Button>
 
-              <Button variant="ghost" size="icon" onClick={() => onOpenChange(false)} title="Close">
-                <X className="h-4 w-4" />
-              </Button>
+              {renderMode === "dialog" && (
+                <Button variant="ghost" size="icon" onClick={handleClose} title="Close">
+                  <X className="h-4 w-4" />
+                </Button>
+              )}
             </div>
 
             {task && (
@@ -907,8 +922,26 @@ export function TaskDetailView({
               </div>
             )}
           </div>
+    </>
+  );
+
+  const mainContent =
+    renderMode === "window" ? (
+      <div className="flex h-full min-h-0 flex-col">{detailBody}</div>
+    ) : (
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent
+          className="max-w-5xl max-h-[90vh] overflow-hidden flex flex-col p-0 [&>button]:hidden"
+          style={{ zIndex }}
+        >
+          {detailBody}
         </DialogContent>
       </Dialog>
+    );
+
+  return (
+    <>
+      {mainContent}
 
       {task && (
         <>
@@ -917,6 +950,7 @@ export function TaskDetailView({
               open={editOpen}
               onOpenChange={setEditOpen}
               taskData={task}
+              overlayClassName="z-[100]"
               onSave={() => setEditOpen(false)}
             />
           )}
@@ -936,10 +970,12 @@ export function TaskDetailView({
             onOpenChange={setAddReminderOpen}
             onSave={handleAddTaskReminderSave}
             entityName={task.title}
+            contentClassName="z-[100]"
+            overlayClassName="z-[100]"
           />
 
           <AlertDialog open={deleteOpen} onOpenChange={setDeleteOpen}>
-            <AlertDialogContent className="z-[130]">
+            <AlertDialogContent className="z-[130]" overlayClassName="z-[130]">
               <AlertDialogHeader>
                 <AlertDialogTitle>Delete task</AlertDialogTitle>
                 <AlertDialogDescription>

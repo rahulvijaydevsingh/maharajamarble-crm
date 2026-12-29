@@ -100,6 +100,8 @@ import { useTasks } from '@/hooks/useTasks';
 import { useReminders } from '@/hooks/useReminders';
 import { useQuotations } from '@/hooks/useQuotations';
 import { useTaskDetailModal } from '@/contexts/TaskDetailModalContext';
+import { useDesktopWindow } from '@/contexts/DesktopWindowContext';
+import { openProfileWindowOrFallback } from '@/components/desktop-windows/profileWindowFallback';
 import { useActiveStaff } from '@/hooks/useActiveStaff';
 import { getStaffDisplayName } from '@/lib/kitHelpers';
 import { ActivityLogItem } from '@/components/leads/activity/ActivityLogItem';
@@ -123,6 +125,9 @@ interface ProfessionalDetailViewProps {
   onEdit?: (professional: Professional) => void;
   onDelete?: (id: string) => void;
   initialTab?: string;
+  initialMode?: 'view' | 'edit';
+  renderMode?: 'dialog' | 'window';
+  onCloseWindow?: () => void;
 }
 
 // ---- Profile Tab ----
@@ -454,7 +459,7 @@ function ProfessionalActivityTab({ professional }: { professional: Professional 
 
       {/* Delete Confirmation Dialog */}
       <AlertDialog open={!!activityToDelete} onOpenChange={() => setActivityToDelete(null)}>
-        <AlertDialogContent className="z-[130]">
+        <AlertDialogContent className="z-[130]" overlayClassName="z-[130]">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Activity Entry</AlertDialogTitle>
             <AlertDialogDescription>
@@ -482,7 +487,7 @@ function ProfessionalActivityTab({ professional }: { professional: Professional 
 
       {/* Edit Activity Dialog */}
       <Dialog open={!!activityToEdit} onOpenChange={(open) => { if (!open) setActivityToEdit(null); }}>
-        <DialogContent className="sm:max-w-[425px] z-[130]">
+        <DialogContent className="sm:max-w-[425px] z-[130]" overlayClassName="z-[130]">
           <DialogHeader>
             <DialogTitle>Edit Activity</DialogTitle>
             <DialogDescription>Update the activity title and description.</DialogDescription>
@@ -749,7 +754,7 @@ function ProfessionalTasksTab({ professional }: { professional: Professional }) 
       )}
 
       <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
-        <AlertDialogContent className="z-[130]">
+        <AlertDialogContent className="z-[130]" overlayClassName="z-[130]">
           <AlertDialogHeader>
             <AlertDialogTitle>Delete Task</AlertDialogTitle>
             <AlertDialogDescription>
@@ -960,6 +965,7 @@ function ProfessionalRemindersTab({ professional }: { professional: Professional
 }
 
 function ProfessionalLeadsTab({ professional }: { professional: Professional }) {
+  const { openProfileWindow } = useDesktopWindow();
   const [associatedLeads, setAssociatedLeads] = useState<{
     id: string;
     name: string;
@@ -1154,7 +1160,23 @@ function ProfessionalLeadsTab({ professional }: { professional: Professional }) 
           </TableHeader>
           <TableBody>
             {associatedLeads.map((lead) => (
-              <TableRow key={lead.id} className="cursor-pointer hover:bg-muted/50" onClick={() => window.open(`/leads?view=${lead.id}`, '_blank')}>
+              <TableRow
+                key={lead.id}
+                className="cursor-pointer hover:bg-muted/50"
+                onClick={() =>
+                  openProfileWindowOrFallback(
+                    openProfileWindow,
+                    {
+                      entityType: 'lead',
+                      entityId: lead.id,
+                      title: lead.name || undefined,
+                      subtitle: lead.phone || undefined,
+                      isArchived: lead.status === 'lost',
+                    },
+                    `/leads?view=${lead.id}`,
+                  )
+                }
+              >
                 <TableCell className="font-medium">{lead.name}</TableCell>
                 <TableCell>{lead.phone}</TableCell>
                 <TableCell><Badge variant="outline">{lead.status}</Badge></TableCell>
@@ -1310,11 +1332,13 @@ export function ProfessionalDetailView({
   onEdit,
   onDelete,
   initialTab,
+  renderMode = 'dialog',
+  onCloseWindow,
 }: ProfessionalDetailViewProps) {
   const { zIndex } = useZLayer(
     professional ? `professional-${professional.id}` : '',
     'entity_panel',
-    !!open
+    !!open && renderMode === 'dialog'
   );
   const [activeTab, setActiveTab] = useState(initialTab || 'profile');
   const [liftedAddTaskOpen, setLiftedAddTaskOpen] = useState(false);
@@ -1341,18 +1365,79 @@ export function ProfessionalDetailView({
     onOpenChange(false);
   };
 
-  return (
+  const handleClose = () => {
+    onCloseWindow?.();
+    onOpenChange(false);
+  };
+
+  const detailBody = (
     <>
-      <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent
-          className="z-[90] max-w-5xl max-h-[100dvh] md:max-h-[90vh] gap-0 overflow-hidden flex flex-col p-0 [&>button]:hidden"
-          style={{ zIndex }}
-        >
-          <VisuallyHidden>
-            <DialogTitle>Professional Details: {displayName}</DialogTitle>
-          </VisuallyHidden>
+      {renderMode === 'dialog' ? (
+        <VisuallyHidden>
+          <DialogTitle>Professional Details: {displayName}</DialogTitle>
+        </VisuallyHidden>
+      ) : (
+        <h2 className="sr-only">Professional Details: {displayName}</h2>
+      )}
 
           {/* Header */}
+          {renderMode === 'window' ? (
+            <div className="min-h-[44px] px-4 py-1.5 bg-muted/40 border-b border-border flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <Badge variant="secondary" className={statusConfig.className}>{statusConfig.label}</Badge>
+                {localProfessional.verified ? (
+                  <Badge variant="secondary" className="bg-green-50 text-green-700 border-green-200">
+                    <UserCheck className="h-3 w-3 mr-1" />Verified
+                  </Badge>
+                ) : (
+                  <Badge variant="secondary" className="bg-amber-50 text-amber-700 border-amber-200">
+                    Pending Verification
+                  </Badge>
+                )}
+                <span className="text-sm text-muted-foreground capitalize hidden md:inline">
+                  {localProfessional.professional_type.replace('_', ' ')}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {!localProfessional.verified && (
+                  <MarkAsVerifiedButton
+                    professionalId={localProfessional.id}
+                    onVerified={handleVerified}
+                    updateProfessional={updateProfessional}
+                  />
+                )}
+                {onEdit && (
+                  <Button variant="outline" size="sm" className="h-7" onClick={() => onEdit(localProfessional)}>
+                    <Edit className="h-4 w-4 mr-1" />
+                    <span className="hidden md:inline">Edit</span>
+                  </Button>
+                )}
+
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="sm" className="h-7">
+                      <span className="hidden md:inline">More</span>
+                      <MoreHorizontal className="h-4 w-4 md:ml-1" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="z-[130]">
+                    {onEdit && (
+                      <DropdownMenuItem onClick={() => onEdit(localProfessional)}>
+                        <Edit className="h-4 w-4 mr-2" />Edit Professional
+                      </DropdownMenuItem>
+                    )}
+                    <DropdownMenuSeparator />
+                    {onDelete && (
+                      <DropdownMenuItem className="text-destructive" onClick={() => onDelete(localProfessional.id)}>
+                        <Trash2 className="h-4 w-4 mr-2" />Delete Professional
+                      </DropdownMenuItem>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </div>
+          ) : (
           <div className="flex items-center justify-between px-4 md:px-6 py-4 border-b">
             <div className="flex items-center gap-3 min-w-0">
               <h2 className="text-lg md:text-xl font-semibold truncate">{displayName}</h2>
@@ -1408,16 +1493,17 @@ export function ProfessionalDetailView({
                 </DropdownMenuContent>
               </DropdownMenu>
 
-              <Button variant="ghost" size="icon" onClick={() => onOpenChange(false)}>
+              <Button variant="ghost" size="icon" onClick={handleClose}>
                 <X className="h-4 w-4" />
               </Button>
             </div>
           </div>
+          )}
 
           {/* Tabs */}
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col overflow-hidden">
             <div className="border-b overflow-x-auto flex-shrink-0">
-              <TabsList className="h-12 bg-transparent gap-1 md:gap-2 w-max px-6">
+              <TabsList className={`h-12 bg-transparent gap-1 md:gap-2 w-max ${renderMode === 'window' ? 'px-4' : 'px-6'}`}>
                 <TabsTrigger value="profile" className="gap-1.5 data-[state=active]:bg-muted">
                   <User className="h-4 w-4" /><span className="hidden sm:inline">Profile</span>
                 </TabsTrigger>
@@ -1486,8 +1572,21 @@ export function ProfessionalDetailView({
               </TabsContent>
             </div>
           </Tabs>
-        </DialogContent>
-      </Dialog>
     </>
+  );
+
+  if (renderMode === 'window') {
+    return <div className="flex h-full min-h-0 flex-col">{detailBody}</div>;
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="z-[90] max-w-5xl max-h-[100dvh] md:max-h-[90vh] gap-0 overflow-hidden flex flex-col p-0 [&>button]:hidden"
+        style={{ zIndex }}
+      >
+        {detailBody}
+      </DialogContent>
+    </Dialog>
   );
 }

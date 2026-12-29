@@ -424,6 +424,8 @@ export function LeadRemindersTab({ lead, highlightReminderId, onOpenAddReminder 
           onOpenChange={setAddDialogOpen}
           onSave={handleAddReminder}
           entityName={lead.name}
+          contentClassName="z-[100]"
+          overlayClassName="z-[100]"
         />
       )}
     </div>
