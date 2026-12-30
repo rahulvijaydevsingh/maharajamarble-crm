@@ -150,6 +150,8 @@ REVOKE ALL ON FUNCTION public.get_my_accessible_lead_ids() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_my_accessible_lead_ids() TO authenticated;
 
 -- Part B: task sharing without an RLS recursion path through public.tasks/leads.
+-- INV-03 dual-actor directed-edge ownership: shared_by_user_id uuid +
+-- recipient_user_id uuid mirror lead_collaboration_requests ownership semantics.
 CREATE TABLE IF NOT EXISTS public.entity_shares (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   entity_type text NOT NULL CHECK (entity_type IN ('lead', 'task')),
@@ -286,6 +288,7 @@ DECLARE
   v_grant_requested boolean := COALESCE(p_grant_access, false);
   v_recipient_id uuid;
   v_lock_key text;
+  v_lead_owner_assigned_to text;
 BEGIN
   SELECT a.*
     INTO v_actor
@@ -303,7 +306,7 @@ BEGIN
      OR lower(btrim(v_actor.full_name)) IN (
        'system', 'automation', 'unknown', 'deleted', 'deleted user',
        'anonymous', 'admin', 'administrator', 'service account',
-       'null', 'none', 'n/a', 'na'
+       'staff', '__unassigned__', 'null', 'none', 'n/a', 'na'
      ) THEN
     RAISE EXCEPTION 'Canonical profiles.full_name attribution is required'
       USING ERRCODE = '42501';
@@ -353,6 +356,7 @@ BEGIN
              SELECT 1
                FROM public.user_roles AS ur
               WHERE ur.user_id = p.id
+                AND public.is_working_staff_role(ur.role::text)
            )
       );
 
@@ -366,6 +370,7 @@ BEGIN
        SELECT 1
          FROM public.user_roles AS ur
         WHERE ur.user_id = p.id
+          AND public.is_working_staff_role(ur.role::text)
      );
 
   IF cardinality(v_active_recipient_ids) = 0 THEN
@@ -413,7 +418,15 @@ BEGIN
         );
       END IF;
     ELSE
-      SELECT t.title, t.assigned_to, t.created_by, t.lead_id
+      SELECT t.title, t.assigned_to, t.created_by,
+             COALESCE(
+               t.lead_id,
+               CASE
+                 WHEN lower(COALESCE(t.related_entity_type, '')) IN ('lead', 'leads')
+                   THEN t.related_entity_id
+                 ELSE NULL
+               END
+             )
         INTO v_entity_label, v_entity_assigned_to, v_entity_created_by, v_entity_lead_id
         FROM public.tasks AS t
        WHERE t.id = v_entity_id
@@ -438,12 +451,12 @@ BEGIN
 
         v_can_grant := public.is_admin()
           OR v_actor.role = 'manager'
-          OR public.is_assigned_to_me(v_entity_assigned_to)
-          OR public.is_assigned_to_me(v_entity_created_by)
-          OR (
-            v_collab_lead_id IS NOT NULL
-            AND public.is_lead_owner_or_admin(v_collab_lead_id)
-          );
+          OR CASE
+            WHEN v_collab_lead_id IS NOT NULL
+              THEN public.is_lead_owner_or_admin(v_collab_lead_id)
+            ELSE public.is_assigned_to_me(v_entity_assigned_to)
+              OR public.is_assigned_to_me(v_entity_created_by)
+          END;
 
         v_authorized_items := v_authorized_items || jsonb_build_array(
           jsonb_build_object(
@@ -469,7 +482,7 @@ BEGIN
 
   FOREACH v_recipient_id IN ARRAY v_active_recipient_ids
   LOOP
-    SELECT p.id, p.full_name
+    SELECT p.id, p.full_name, p.email
       INTO v_recipient
       FROM public.profiles AS p
      WHERE p.id = v_recipient_id
@@ -510,24 +523,44 @@ BEGIN
       v_any_grant_for_recipient := v_any_grant_for_recipient OR v_effective_grant;
 
       IF v_effective_grant AND v_collab_lead_id IS NOT NULL THEN
-        INSERT INTO public.lead_collaborators (
-          lead_id, user_id, role_tag, added_by_user_id, added_by_name, expires_at
-        )
-        VALUES (
-          v_collab_lead_id, v_recipient.id, 'collaborator',
-          v_actor.user_id, v_actor.full_name, p_expires_at
-        )
-        ON CONFLICT (lead_id, user_id)
-        DO UPDATE SET
-          role_tag = 'collaborator',
-          added_by_user_id = EXCLUDED.added_by_user_id,
-          added_by_name = EXCLUDED.added_by_name,
-          expires_at = CASE
-            WHEN public.lead_collaborators.expires_at IS NULL
-              OR EXCLUDED.expires_at IS NULL
-              THEN NULL
-            ELSE GREATEST(public.lead_collaborators.expires_at, EXCLUDED.expires_at)
-          END;
+        SELECT l.assigned_to
+          INTO v_lead_owner_assigned_to
+          FROM public.leads AS l
+         WHERE l.id = v_collab_lead_id;
+
+        -- The assigned owner already has direct access; do not duplicate them as a collaborator.
+        IF NULLIF(btrim(COALESCE(v_lead_owner_assigned_to, '')), '') IS NULL
+           OR (
+             lower(btrim(v_lead_owner_assigned_to)) <> lower(btrim(COALESCE(v_recipient.full_name, '')))
+             AND lower(btrim(v_lead_owner_assigned_to)) <> lower(btrim(COALESCE(v_recipient.email, '')))
+           ) THEN
+          INSERT INTO public.lead_collaborators (
+            lead_id, user_id, role_tag, added_by_user_id, added_by_name, expires_at
+          )
+          VALUES (
+            v_collab_lead_id, v_recipient.id, 'collaborator',
+            v_actor.user_id, v_actor.full_name, p_expires_at
+          )
+          ON CONFLICT (lead_id, user_id)
+          DO UPDATE SET
+            role_tag = public.lead_collaborators.role_tag,
+            added_by_user_id = CASE
+              WHEN public.lead_collaborators.expires_at IS NOT NULL
+                THEN EXCLUDED.added_by_user_id
+              ELSE public.lead_collaborators.added_by_user_id
+            END,
+            added_by_name = CASE
+              WHEN public.lead_collaborators.expires_at IS NOT NULL
+                THEN EXCLUDED.added_by_name
+              ELSE public.lead_collaborators.added_by_name
+            END,
+            expires_at = CASE
+              WHEN public.lead_collaborators.expires_at IS NULL
+                THEN public.lead_collaborators.expires_at
+              WHEN EXCLUDED.expires_at IS NULL THEN NULL
+              ELSE GREATEST(public.lead_collaborators.expires_at, EXCLUDED.expires_at)
+            END;
+        END IF;
       END IF;
 
       INSERT INTO public.staff_activity_log (
@@ -538,7 +571,12 @@ BEGIN
         v_actor.user_id,
         COALESCE(v_actor.email, ''),
         'crm_entity_shared',
-        format('Shared %s "%s" with another staff member.', v_entity_type, COALESCE(v_item->>'label', 'CRM item')),
+        format(
+          'Shared %s "%s" with %s.',
+          v_entity_type,
+          COALESCE(v_item->>'label', 'CRM item'),
+          COALESCE(NULLIF(btrim(v_recipient.full_name), ''), 'a staff member')
+        ),
         v_entity_type,
         v_entity_id,
         jsonb_build_object(
@@ -551,7 +589,7 @@ BEGIN
         )
       );
 
-      IF v_entity_type = 'lead' AND v_item_count = 1 THEN
+      IF v_entity_type = 'lead' THEN
         INSERT INTO public.activity_log (
           lead_id, activity_type, activity_category, user_id, user_name,
           title, description, metadata, is_manual, is_editable,
@@ -564,7 +602,11 @@ BEGIN
           v_actor.user_id::text,
           v_actor.full_name,
           'Lead shared',
-          format('Lead shared with another staff member. Access granted: %s.', v_effective_grant),
+          format(
+            'Lead shared with %s. Access granted: %s.',
+            COALESCE(NULLIF(btrim(v_recipient.full_name), ''), 'a staff member'),
+            v_effective_grant
+          ),
           jsonb_build_object(
             'share_kind', 'crm_share',
             'recipient_user_id', v_recipient.id,
@@ -617,8 +659,13 @@ BEGIN
     END IF;
 
     v_message_content :=
-      CASE WHEN v_urgent THEN 'URGENT: ' ELSE '' END
-      || v_actor.full_name || ' shared ' || v_item_labels || ' with you.';
+      CASE WHEN v_urgent THEN 'Special Attention: ' ELSE '' END
+      || v_actor.full_name || ' shared '
+      || CASE
+           WHEN v_item_count = 1 THEN CASE WHEN v_entity_type = 'lead' THEN 'a lead' ELSE 'a task' END
+           ELSE v_item_count::text || ' ' || CASE WHEN v_entity_type = 'lead' THEN 'leads' ELSE 'tasks' END
+         END
+      || ' with you. Items: ' || v_item_labels || '.';
     IF v_note IS NOT NULL THEN
       v_message_content := v_message_content || ' Note: ' || v_note;
     END IF;
@@ -649,9 +696,17 @@ BEGIN
     )
     VALUES (
       v_recipient.id::text,
-      CASE WHEN v_urgent
-        THEN 'Urgent: CRM items shared with you'
-        ELSE 'CRM items shared with you'
+      CASE
+        WHEN v_item_count = 1 AND v_entity_type = 'lead' THEN
+          CASE WHEN v_urgent THEN 'Special Attention: Lead shared with you' ELSE 'Lead shared with you' END
+        WHEN v_item_count = 1 AND v_entity_type = 'task' THEN
+          CASE WHEN v_urgent THEN 'Special Attention: Task shared with you' ELSE 'Task shared with you' END
+        WHEN v_entity_type = 'lead' THEN
+          (CASE WHEN v_urgent THEN 'Special Attention: ' ELSE '' END)
+          || v_item_count::text || ' leads shared with you'
+        ELSE
+          (CASE WHEN v_urgent THEN 'Special Attention: ' ELSE '' END)
+          || v_item_count::text || ' tasks shared with you'
       END,
       v_message_content,
       CASE WHEN v_urgent THEN 'warning' ELSE 'info' END,
@@ -691,13 +746,27 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $function$
 DECLARE
+  v_lead_id uuid;
   v_lead_name text;
   v_assigned_to text;
   v_owner_id uuid;
+  v_owner_full_name text;
+  v_owner_email text;
   v_actor_name text;
 BEGIN
-  IF NEW.lead_id IS NULL
-     OR lower(COALESCE(NEW.activity_type, '')) NOT IN ('phone_call', 'task_outcome_recorded')
+  v_lead_id := COALESCE(
+    NEW.lead_id,
+    CASE
+      WHEN lower(COALESCE(NEW.related_entity_type, '')) IN ('lead', 'leads')
+        THEN NEW.related_entity_id
+      ELSE NULL
+    END
+  );
+
+  IF v_lead_id IS NULL
+     OR lower(COALESCE(NEW.activity_type, '')) NOT IN (
+       'phone_call', 'task_outcome_recorded', 'task_completed', 'task_rescheduled'
+     )
      OR NEW.user_id IS NULL
      OR COALESCE(NEW.metadata->>'cross_owner_drop', '') = 'true'
      OR COALESCE(NEW.metadata->>'blind_drop', '') = 'true' THEN
@@ -707,7 +776,7 @@ BEGIN
   SELECT l.name, l.assigned_to
     INTO v_lead_name, v_assigned_to
     FROM public.leads AS l
-   WHERE l.id = NEW.lead_id
+   WHERE l.id = v_lead_id
      AND l.deleted_at IS NULL
      AND lower(COALESCE(l.status, '')) <> 'deleted'
    LIMIT 1;
@@ -716,8 +785,8 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  SELECT p.id
-    INTO v_owner_id
+  SELECT p.id, p.full_name, p.email
+    INTO v_owner_id, v_owner_full_name, v_owner_email
     FROM public.profiles AS p
    WHERE p.is_active IS TRUE
      AND (
@@ -733,9 +802,21 @@ BEGIN
      p.id
    LIMIT 1;
 
-  IF v_owner_id IS NOT NULL AND v_owner_id::text <> btrim(NEW.user_id) THEN
-    v_actor_name := COALESCE(NULLIF(btrim(NEW.user_name), ''), 'A staff member');
+  v_actor_name := COALESCE(NULLIF(btrim(NEW.user_name), ''), 'A staff member');
 
+  IF v_owner_id IS NOT NULL
+     AND lower(btrim(COALESCE(NEW.user_id, ''))) <> lower(v_owner_id::text)
+     AND lower(btrim(COALESCE(NEW.user_id, ''))) <> lower(btrim(COALESCE(v_owner_email, '')))
+     AND lower(btrim(COALESCE(NEW.user_name, ''))) <> lower(btrim(COALESCE(v_owner_full_name, '')))
+     AND NOT EXISTS (
+       SELECT 1
+         FROM public.notifications AS n
+        WHERE n.user_id = v_owner_id::text
+          AND n.entity_type = 'lead'
+          AND n.entity_id = v_lead_id
+          AND n.title = 'Collaborator activity on your lead'
+          AND n.created_at >= now() - interval '10 seconds'
+     ) THEN
     INSERT INTO public.notifications (
       user_id, title, message, type, priority, entity_type, entity_id
     )
@@ -746,7 +827,7 @@ BEGIN
       'info',
       'normal',
       'lead',
-      NEW.lead_id
+      v_lead_id
     );
   END IF;
 
