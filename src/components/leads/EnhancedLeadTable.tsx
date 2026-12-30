@@ -113,6 +113,10 @@ import {
 } from '@/contexts/DesktopWindowContext';
 import { extractReferredBy } from '@/lib/referredBy';
 import { BulkCollaborateDialog } from '@/components/leads/BulkCollaborateDialog';
+import { ShareCrmDialog } from '@/components/shared/ShareCrmDialog';
+import { canActorGrantShareAccess } from '@/lib/crmShare';
+import { useAuth } from '@/contexts/AuthContext';
+import { Share2 } from 'lucide-react';
 
 const COLUMN_VISIBILITY_KEY = "leads_column_visibility";
 
@@ -194,6 +198,7 @@ interface EnhancedLeadTableProps {
 export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   const { openProfileWindow, viewport } = useDesktopWindow();
   const isDesktopLayout = viewport.width >= DESKTOP_MIN_LAYOUT_WIDTH;
+  const { role, profile, user } = useAuth();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const { getFieldOptions, getOptionLabel } = useControlPanelSettings();
@@ -232,6 +237,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
   const [nextFollowUpRange, setNextFollowUpRange] = useState<DateRange>({ from: undefined, to: undefined });
   const [tasksFilter, setTasksFilter] = useState<string[]>([]);
   const [selectedLeads, setSelectedLeads] = useState<string[]>([]);
+  const [shareOpen, setShareOpen] = useState(false);
   const [columnManagerOpen, setColumnManagerOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -1228,6 +1234,9 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
               <DropdownMenuContent>
                 <DropdownMenuLabel>Actions</DropdownMenuLabel>
                 <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => setShareOpen(true)}>
+                  <Share2 className="mr-2 h-4 w-4" />Share Selected
+                </DropdownMenuItem>
                 {hasPermission("leads.convert") && (
                   <DropdownMenuItem onClick={() => { setBulkActionType("convert_customer"); setBulkActionDialogOpen(true); }}>
                     <UserPlus className="mr-2 h-4 w-4" />Convert to Customer
@@ -1668,6 +1677,34 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
         }}
       />
       
+      {(() => {
+        const shareItems = selectedLeads.map((id) => ({
+          id,
+          label: leads.find((lead) => lead.id === id)?.name || "Lead",
+        }));
+        const actorName = String(profile?.full_name ?? "").trim().toLowerCase();
+        const actorEmail = String(profile?.email ?? "").trim().toLowerCase();
+        const actorId = String(user?.id ?? "").trim().toLowerCase();
+        const isOwnerOfAllSelected = selectedLeads.length > 0 && selectedLeads.every((id) => {
+          const assigned = String(leads.find((lead) => lead.id === id)?.assigned_to ?? "").trim().toLowerCase();
+          return assigned.length > 0 && (assigned === actorName || assigned === actorEmail || assigned === actorId);
+        });
+        const canGrant = canActorGrantShareAccess({
+          actor: { role, isActive: true, isLeadOwner: isOwnerOfAllSelected },
+          entityType: "lead",
+        });
+        return (
+          <ShareCrmDialog
+            open={shareOpen}
+            onOpenChange={setShareOpen}
+            entityType="lead"
+            items={shareItems}
+            canGrantAccess={canGrant}
+            onShared={() => setSelectedLeads([])}
+          />
+        );
+      })()}
+
       <ColumnManagerDialog
         open={columnManagerOpen}
         onOpenChange={setColumnManagerOpen}

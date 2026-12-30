@@ -64,6 +64,9 @@ import { AddToCustomerDialog } from './actions/AddToCustomerDialog';
 import { getLeadConversionAction } from '@/lib/leadConversionEligibility';
 import { supabase } from '@/integrations/supabase/client';
 import { useZLayer } from '@/contexts/ZLayerContext';
+import { ShareCrmDialog } from '@/components/shared/ShareCrmDialog';
+import { canActorGrantShareAccess } from '@/lib/crmShare';
+import { Share2 } from 'lucide-react';
 
 type ConversionAwareLead = Lead & {
   is_converted?: boolean | null;
@@ -175,6 +178,7 @@ export function LeadDetailView({
   const [addTaskOpen, setAddTaskOpen] = useState(false);
   const [markLostOpen, setMarkLostOpen] = useState(false);
   const [sendWAOpen, setSendWAOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [fallbackConversionLead, setFallbackConversionLead] = useState<ConversionAwareLead | null>(null);
   const [fallbackConversionOpen, setFallbackConversionOpen] = useState(false);
   const { user, profile, isAdmin, role } = useAuth();
@@ -525,6 +529,11 @@ export function LeadDetailView({
                   Edit
                 </Button>}
 
+                <Button variant="outline" size="sm" className="h-7" onClick={() => setShareOpen(true)}>
+                  <Share2 className="h-4 w-4 mr-1" />
+                  Share
+                </Button>
+
                 <Button variant="outline" size="sm" className="h-7" onClick={() => window.print()}>
                   <Printer className="h-4 w-4 mr-1" />
                   Print
@@ -646,6 +655,11 @@ export function LeadDetailView({
                   Convert to Customer
                 </Button>
               )}
+
+              <Button variant="outline" size="sm" onClick={() => setShareOpen(true)}>
+                <Share2 className="h-4 w-4 mr-1" />
+                Share
+              </Button>
 
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -868,6 +882,18 @@ export function LeadDetailView({
           overlayClassName="z-[100]"
         />
       )}
+
+      <ShareCrmDialog
+        open={shareOpen}
+        onOpenChange={setShareOpen}
+        entityType="lead"
+        items={[{ id: currentLead.id, label: currentLead.name }]}
+        canGrantAccess={canActorGrantShareAccess({
+          actor: { role, isActive: true, isLeadOwner },
+          entityType: "lead",
+        })}
+        copyUrl={`${window.location.origin}/leads?view=${currentLead.id}`}
+      />
 
       {fallbackConversionDialog}
     </>

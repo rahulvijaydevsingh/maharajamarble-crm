@@ -1,4 +1,8 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
+import { ShareCrmDialog } from "@/components/shared/ShareCrmDialog";
+import { canActorGrantShareAccess } from "@/lib/crmShare";
+import { useAuth } from "@/contexts/AuthContext";
+import { Share2 } from "lucide-react";
 import { formatDateOnlyLocal, parseCalendarDateLocal } from "@/lib/dateRange";
 import { buildDynamicFilterOptions, UNSPECIFIED_FILTER_VALUE } from "@/lib/filterOptions";
 import { filterOptionLabel } from "@/lib/filterOptionLabels";
@@ -464,6 +468,7 @@ export function EnhancedTaskTable({
   } = useTablePreferences("tasks");
   const { toast } = useToast();
   const { canEdit, canDelete, canBulkAction, hasPermission, role } = usePermissions();
+  const { profile, user } = useAuth();
   const isAdmin = role === "admin" || role === "super_admin";
   const navigate = useNavigate();
   const { openTask } = useTaskDetailModal();
@@ -561,6 +566,7 @@ export function EnhancedTaskTable({
 
   // Selection state
   const [selectedTasks, setSelectedTasks] = useState<string[]>([]);
+  const [bulkShareOpen, setBulkShareOpen] = useState(false);
 
   // Bulk action dialog and complete reschedule form.
   const [bulkActionDialogOpen, setBulkActionDialogOpen] = useState(false);
@@ -1754,6 +1760,10 @@ export function EnhancedTaskTable({
             </>
           )}
 
+          <Button variant="outline" size="sm" onClick={() => setBulkShareOpen(true)}>
+            <Share2 className="mr-1 h-3 w-3" /> Share
+          </Button>
+
           {/* More Actions Dropdown */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -2154,6 +2164,52 @@ export function EnhancedTaskTable({
         onDelete={removeSavedFilter}
         getFilterCount={getFilterCount}
       />
+
+      {(() => {
+        const shareItems = selectedTasks.map((id) => ({
+          id,
+          label: tasks.find((task) => task.id === id)?.title || "Task",
+        }));
+        const actorName = String(profile?.full_name ?? "").trim().toLowerCase();
+        const actorEmail = String(profile?.email ?? "").trim().toLowerCase();
+        const actorId = String(user?.id ?? "").trim().toLowerCase();
+        const matchesActor = (value: string | null | undefined) => {
+          const normalized = String(value ?? "").trim().toLowerCase();
+          return normalized.length > 0 && (normalized === actorName || normalized === actorEmail || normalized === actorId);
+        };
+        const selectedTaskRows = tasks.filter((task) => selectedTasks.includes(task.id));
+        const allLeadLinked = selectedTaskRows.length > 0 && selectedTaskRows.every((task) => Boolean(task.lead_id || task.related_entity_type?.toLowerCase() === "lead"));
+        const allTaskAssignedOrCreated = selectedTaskRows.length > 0 && selectedTaskRows.every((task) => matchesActor(task.assigned_to) || matchesActor(task.created_by));
+        const canGrantForTasks = selectedTaskRows.length > 0 && selectedTaskRows.every((task) => {
+          const linkedLeadId = task.lead_id ?? (task.related_entity_type?.toLowerCase() === "lead" ? task.related_entity_id : null);
+          if (linkedLeadId) {
+            const lead = leads.find((item) => item.id === linkedLeadId);
+            return matchesActor(lead?.assigned_to);
+          }
+          return matchesActor(task.assigned_to) || matchesActor(task.created_by);
+        });
+        const canGrant = canActorGrantShareAccess({
+          actor: {
+            role,
+            isActive: true,
+            isLeadOwner: allLeadLinked && canGrantForTasks,
+            isTaskAssignee: allTaskAssignedOrCreated,
+            isTaskCreator: allTaskAssignedOrCreated,
+          },
+          entityType: "task",
+          isLeadLinkedTask: allLeadLinked,
+        });
+        return (
+          <ShareCrmDialog
+            open={bulkShareOpen}
+            onOpenChange={setBulkShareOpen}
+            entityType="task"
+            items={shareItems}
+            canGrantAccess={canGrant}
+            onShared={() => setSelectedTasks([])}
+          />
+        );
+      })()}
 
       {/* Lead Detail View Modal */}
       <LeadDetailView

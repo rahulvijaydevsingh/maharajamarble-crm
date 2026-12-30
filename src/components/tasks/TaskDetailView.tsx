@@ -12,6 +12,11 @@ import { useToast } from "@/hooks/use-toast";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
+import { useAuth } from "@/contexts/AuthContext";
+import { useDesktopWindow } from "@/contexts/DesktopWindowContext";
+import { openProfileWindowOrFallback } from "@/components/desktop-windows/profileWindowFallback";
+import { ShareCrmDialog } from "@/components/shared/ShareCrmDialog";
+import { canActorGrantShareAccess } from "@/lib/crmShare";
 import { createTaskMutationId } from "@/lib/taskLifecycleService";
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -102,6 +107,8 @@ export function TaskDetailView({
   const { customers } = useCustomers();
   const { professionals, deleteProfessional } = useProfessionals();
   const { staffMembers } = useActiveStaff();
+  const { role, profile, user } = useAuth();
+  const { openProfileWindow } = useDesktopWindow();
   const { zIndex } = useZLayer(
     taskId ? `task-${taskId}` : '',
     'task_panel',
@@ -113,6 +120,7 @@ export function TaskDetailView({
   const [related, setRelated] = useState<RelatedPerson>(null);
 
   const [editOpen, setEditOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [completeOpen, setCompleteOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [addReminderOpen, setAddReminderOpen] = useState(false);
@@ -383,7 +391,7 @@ export function TaskDetailView({
   const canEditTask = canEdit("tasks");
   const canDeleteTask = canDelete("tasks");
 
-  const openLeadDetailById = async (leadId: string) => {
+  const openLeadDetailLegacyDialog = async (leadId: string) => {
     const leadFromStore = leads.find((l) => l.id === leadId);
     if (leadFromStore) {
       setSelectedLead(leadFromStore);
@@ -410,7 +418,7 @@ export function TaskDetailView({
     }
   };
 
-  const openCustomerDetailById = async (customerId: string) => {
+  const openCustomerDetailLegacyDialog = async (customerId: string) => {
     const customerFromStore = customers.find((c) => c.id === customerId);
     if (customerFromStore) {
       setSelectedCustomer(customerFromStore);
@@ -437,7 +445,7 @@ export function TaskDetailView({
     }
   };
 
-  const openProfessionalDetailById = async (professionalId: string) => {
+  const openProfessionalDetailLegacyDialog = async (professionalId: string) => {
     const fromStore = professionals.find((p) => p.id === professionalId);
     if (fromStore) {
       setSelectedProfessional(fromStore);
@@ -463,15 +471,63 @@ export function TaskDetailView({
     }
   };
 
-  const handleShare = async () => {
-    if (!taskId) return;
-    const url = `${window.location.origin}/tasks/${taskId}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      toast({ title: "Link copied", description: "Paste it in Messages to share internally." });
-    } catch {
-      window.prompt("Copy task link:", url);
+  const openLeadDetailById = async (leadId: string) => {
+    const leadFromStore = leads.find((item) => item.id === leadId);
+    const result = openProfileWindowOrFallback(
+      openProfileWindow,
+      {
+        entityType: "lead",
+        entityId: leadId,
+        title: leadFromStore?.name || "Lead",
+        subtitle: leadFromStore?.phone || undefined,
+        mode: "view",
+      },
+      "",
+    );
+    if (result.status === "invalid") {
+      await openLeadDetailLegacyDialog(leadId);
     }
+  };
+
+  const openCustomerDetailById = async (customerId: string) => {
+    const customerFromStore = customers.find((item) => item.id === customerId);
+    const result = openProfileWindowOrFallback(
+      openProfileWindow,
+      {
+        entityType: "customer",
+        entityId: customerId,
+        title: customerFromStore?.name || "Customer",
+        subtitle: customerFromStore?.phone || undefined,
+        mode: "view",
+      },
+      "",
+    );
+    if (result.status === "invalid") {
+      await openCustomerDetailLegacyDialog(customerId);
+    }
+  };
+
+  const openProfessionalDetailById = async (professionalId: string) => {
+    const professionalFromStore = professionals.find((item) => item.id === professionalId);
+    const result = openProfileWindowOrFallback(
+      openProfileWindow,
+      {
+        entityType: "professional",
+        entityId: professionalId,
+        title: professionalFromStore?.name || "Professional",
+        subtitle: professionalFromStore?.phone || undefined,
+        mode: "view",
+      },
+      "",
+    );
+    if (result.status === "invalid") {
+      await openProfessionalDetailLegacyDialog(professionalId);
+    }
+  };
+
+  const handleShare = () => {
+    if (!taskId) return;
+    setShareOpen(true);
   };
 
   const handleOpenRelated = () => {
@@ -964,6 +1020,39 @@ export function TaskDetailView({
             createNextRecurringInstance={createNextRecurringInstance}
             previewNextRecurringDueDate={previewNextRecurringDueDate}
           />
+
+          {(() => {
+            const linkedLeadId = task.lead_id ?? (isEntityTypeMatch(task.related_entity_type, "lead") ? task.related_entity_id : null);
+            const actorName = String(profile?.full_name ?? "").trim().toLowerCase();
+            const actorEmail = String(profile?.email ?? "").trim().toLowerCase();
+            const actorId = String(user?.id ?? "").trim().toLowerCase();
+            const matchesActor = (value: string | null | undefined) => {
+              const normalized = String(value ?? "").trim().toLowerCase();
+              return normalized.length > 0 && (normalized === actorName || normalized === actorEmail || normalized === actorId);
+            };
+            const linkedLead = linkedLeadId ? leads.find((lead) => lead.id === linkedLeadId) : null;
+            const canGrant = canActorGrantShareAccess({
+              actor: {
+                role,
+                isActive: true,
+                isLeadOwner: matchesActor(linkedLead?.assigned_to),
+                isTaskAssignee: matchesActor(task.assigned_to),
+                isTaskCreator: matchesActor(task.created_by),
+              },
+              entityType: "task",
+              isLeadLinkedTask: Boolean(linkedLeadId),
+            });
+            return (
+              <ShareCrmDialog
+                open={shareOpen}
+                onOpenChange={setShareOpen}
+                entityType="task"
+                items={[{ id: task.id, label: task.title || "Task" }]}
+                canGrantAccess={canGrant}
+                copyUrl={`${window.location.origin}/tasks/${task.id}`}
+              />
+            );
+          })()}
 
           <AddReminderDialog
             open={addReminderOpen}

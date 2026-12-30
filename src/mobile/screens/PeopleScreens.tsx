@@ -78,6 +78,9 @@ import { useLeadCollaboration } from '@/hooks/useLeadCollaboration';
 import { useToast } from '@/hooks/use-toast';
 import { useWeakSignalOutbox } from '@/mobile/outbox/WeakSignalOutboxContext';
 import { usePermissions } from '@/hooks/usePermissions';
+import { ShareCrmDialog } from '@/components/shared/ShareCrmDialog';
+import { canActorGrantShareAccess } from '@/lib/crmShare';
+import { Share2 } from 'lucide-react';
 
 import { SecureAttachmentUploader } from '@/components/customers/SecureAttachmentUploader';
 import { EntityProfileTaskCard } from '@/mobile/components/EntityProfileTaskCard';
@@ -275,7 +278,35 @@ export const PeoplePage: React.FC<{
   const { getOptionLabel } = useMobileControlPanel();
 
   const [filter, setFilter] = useState<PeopleFilter>(initialFilter);
+  const [lostLeads, setLostLeads] = useState<ReturnType<typeof toMobileLead>[]>([]);
+  const [lostLoading, setLostLoading] = useState(false);
   const [rawSearch, setRawSearch] = useState('');
+
+  // The Lost pill is loaded on demand and RLS-scoped to the caller's leads.
+  useEffect(() => {
+    if (filter !== 'lost') return undefined;
+    let cancelled = false;
+    setLostLoading(true);
+    void supabase
+      .from('leads')
+      .select('*')
+      .eq('status', 'lost')
+      .is('deleted_at', null)
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) {
+          console.error('[mobile people] failed to load lost leads', error);
+          setLostLeads([]);
+        } else {
+          setLostLeads((data ?? []).map((row) => toMobileLead(row)));
+        }
+        setLostLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [filter]);
+
   /** The long directory is windowed — the first chunk is rendered. */
   const [visibleCount, setVisibleCount] = useState(PEOPLE_LIST_WINDOW_CHUNK);
 
@@ -369,8 +400,30 @@ export const PeoplePage: React.FC<{
     });
   }, [leads, customers, professionals, getOptionLabel]);
 
+  const lostItems = useMemo<UnifiedPersonItem[]>(() => {
+    return lostLeads.map((lead) => {
+      const designationLabel =
+        getOptionLabel('leads', 'designation', lead.designation) || humanizeToken(lead.designation);
+      return {
+        key: `lost-lead:${lead.id}`,
+        entityType: 'lead' as EntityKind,
+        entityId: lead.id,
+        fullName: lead.full_name,
+        phone: lead.phone ?? '',
+        alternatePhone: lead.alternate_phone ?? '',
+        firmName: lead.firm_name ?? '',
+        location: lead.site_location ?? '',
+        subtitle: [designationLabel, lead.firm_name, 'Lost'].filter(Boolean).join(' · '),
+        roleLabel: leadRoleLabel(lead.designation, designationLabel),
+        statusTag: 'Lost',
+        updatedAt: lead.updated_at ?? '',
+      };
+    });
+  }, [lostLeads, getOptionLabel]);
+
   const filtered = useMemo(() => {
-    return allPeople.filter((item) => {
+    const source = filter === 'lost' ? lostItems : allPeople;
+    return source.filter((item) => {
       if (filter === 'leads' && item.entityType !== 'lead') return false;
       if (filter === 'customers' && item.entityType !== 'customer') return false;
       if (filter === 'professionals' && item.entityType !== 'professional') return false;
@@ -388,7 +441,7 @@ export const PeoplePage: React.FC<{
         .toLowerCase();
       return haystack.includes(searchTerm);
     });
-  }, [allPeople, filter, searchTerm]);
+  }, [allPeople, lostItems, filter, searchTerm]);
 
   const filterPills: { id: PeopleFilter; label: string; count: number }[] = [
     { id: 'recent', label: 'Recent', count: allPeople.length },
@@ -407,6 +460,7 @@ export const PeoplePage: React.FC<{
       label: 'Professionals',
       count: allPeople.filter((person) => person.entityType === 'professional').length,
     },
+    { id: 'lost', label: 'Lost', count: lostLeads.length },
   ];
 
   // A new filter or a new search starts from the top of the list again.
@@ -414,7 +468,7 @@ export const PeoplePage: React.FC<{
     setVisibleCount(PEOPLE_LIST_WINDOW_CHUNK);
   }, [filter, searchTerm]);
 
-  const isLoading = leadsLoading || customersLoading || professionalsLoading;
+  const isLoading = leadsLoading || customersLoading || professionalsLoading || (filter === 'lost' && lostLoading);
 
   return (
     <div className="flex-1 p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-4">
@@ -617,6 +671,7 @@ export const EntityProfilePage: React.FC<{
   entityType: EntityKind;
   entityId: string;
   initialTab?: EntityProfileTab;
+  sourceTaskId?: string | null;
   openTaskId?: string | null;
   onOpenTask: (taskId: string) => void;
   onBack: () => void;
@@ -635,6 +690,7 @@ export const EntityProfilePage: React.FC<{
   entityType,
   entityId,
   initialTab = 'overview',
+  sourceTaskId = null,
   openTaskId = null,
   onOpenTask,
   onBack,
@@ -685,6 +741,7 @@ export const EntityProfilePage: React.FC<{
   const [fileError, setFileError] = useState<string | null>(null);
   const [attachmentPreview, setAttachmentPreview] = useState<ActiveAttachmentPreview | null>(null);
   const [addActivityOpen, setAddActivityOpen] = useState(false);
+  const [leadShareOpen, setLeadShareOpen] = useState(false);
   const [logVisitOpen, setLogVisitOpen] = useState(false);
   const [downloadingEntityFileId, setDownloadingEntityFileId] = useState<string | null>(null);
   const [deletingEntityFileId, setDeletingEntityFileId] = useState<string | null>(null);
@@ -1686,6 +1743,7 @@ export const EntityProfilePage: React.FC<{
                     entityId,
                     entityName,
                     phone: entityPhone,
+                    sourceTaskId: entityType === 'lead' ? sourceTaskId : null,
                   };
                   // This is a `tel:` link: it must only record the intent to
                   // call. The outcome sheet opens when the user comes back.
@@ -1753,7 +1811,40 @@ export const EntityProfilePage: React.FC<{
               <span className="font-utility text-[11px] font-semibold whitespace-nowrap">Edit</span>
             </button>
           </div>
+          {lead ? (
+            <button
+              type="button"
+              onClick={() => setLeadShareOpen(true)}
+              className="w-full min-h-[44px] rounded-[10px] border border-border bg-background text-xs font-semibold text-foreground flex items-center justify-center gap-1.5"
+            >
+              <Share2 className="w-4 h-4 shrink-0" />
+              Share Lead
+            </button>
+          ) : null}
         </section>
+
+        {lead ? (
+          <ShareCrmDialog
+            open={leadShareOpen}
+            onOpenChange={setLeadShareOpen}
+            entityType="lead"
+            items={[{ id: lead.id, label: lead.full_name }]}
+            canGrantAccess={(() => {
+              const assigned = String((lead as { assigned_to?: string | null }).assigned_to ?? '').trim().toLowerCase();
+              const actorName = String(profile?.full_name ?? '').trim().toLowerCase();
+              const actorEmail = String(profile?.email ?? '').trim().toLowerCase();
+              const actorId = String(user?.id ?? '').trim().toLowerCase();
+              return canActorGrantShareAccess({
+                actor: {
+                  role,
+                  isActive: true,
+                  isLeadOwner: Boolean(assigned) && (assigned === actorName || assigned === actorEmail || assigned === actorId),
+                },
+                entityType: 'lead',
+              });
+            })()}
+          />
+        ) : null}
 
         {/* Lead lifecycle — only for a lead record. */}
         {lead && canManageLeadFields && (conversionAction !== 'hidden' || canMarkLost) ? (
@@ -1872,11 +1963,11 @@ export const EntityProfilePage: React.FC<{
                   <DetailRow label="Firm" value={lead.firm_name || '—'} />
                   <DetailRow
                     label="Phone"
-                    value={<MobilePhoneLink phone={lead.phone} target={{ entityType: 'lead', entityId: lead.id, entityName: lead.full_name }} onBeginCall={onBeginCall} onOpenCallOutcome={onOpenCallOutcome} />}
+                    value={<MobilePhoneLink phone={lead.phone} target={{ entityType: 'lead', entityId: lead.id, entityName: lead.full_name, sourceTaskId }} onBeginCall={onBeginCall} onOpenCallOutcome={onOpenCallOutcome} />}
                   />
                   <DetailRow
                     label="Alternate phone"
-                    value={<MobilePhoneLink phone={lead.alternate_phone} target={{ entityType: 'lead', entityId: lead.id, entityName: lead.full_name }} onBeginCall={onBeginCall} onOpenCallOutcome={onOpenCallOutcome} />}
+                    value={<MobilePhoneLink phone={lead.alternate_phone} target={{ entityType: 'lead', entityId: lead.id, entityName: lead.full_name, sourceTaskId }} onBeginCall={onBeginCall} onOpenCallOutcome={onOpenCallOutcome} />}
                   />
                   <DetailRow label="Email" value={lead.email || '—'} />
                   <DetailRow label="Site location" value={lead.site_location || '—'} />
@@ -2090,7 +2181,7 @@ export const EntityProfilePage: React.FC<{
                         <span aria-hidden="true">·</span>
                         <MobilePhoneLink
                           phone={contact.phone}
-                          target={{ entityType, entityId, entityName: contact.name }}
+                          target={{ entityType, entityId, entityName: contact.name, sourceTaskId: entityType === 'lead' ? sourceTaskId : null }}
                           onBeginCall={onBeginCall}
                           onOpenCallOutcome={onOpenCallOutcome}
                           displayText={formatPhoneDisplay(contact.phone)}

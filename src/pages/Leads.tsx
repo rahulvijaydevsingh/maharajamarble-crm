@@ -61,9 +61,14 @@ const Leads = () => {
   const { logStaffAction } = useStaffActivityLog();
   const { role, roleResolved, isAdmin, user, profile } = useAuth();
   const canSeeRecycleBin = isAdmin() || role === "manager";
-  const canSeeArchive = isAdmin() || role === "manager";
+  // Lost-lead archive is visible to every active staff member; RLS scopes the
+  // rows to leads they own, created, or collaborate on. Restore/Delete/Reassign
+  // stay gated to Admin/Manager inside LeadArchive.
+  const canSeeArchive = roleResolved;
   const [searchParams, setSearchParams] = useSearchParams();
-  const [activeTab, setActiveTab] = useState<"active" | "archive" | "recycle-bin">("active");
+  const [activeTab, setActiveTab] = useState<"active" | "archive" | "recycle-bin">(
+    searchParams.get("archive") === "true" ? "archive" : "active"
+  );
   const [readOnlyLostLead, setReadOnlyLostLead] = useState<any | null>(null);
   const [readOnlyLostLeadActivity, setReadOnlyLostLeadActivity] = useState<any[]>([]);
   const [readOnlyLostLeadLoading, setReadOnlyLostLeadLoading] = useState(false);

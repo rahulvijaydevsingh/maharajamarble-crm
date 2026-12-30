@@ -49,6 +49,8 @@ import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { supabase } from "@/integrations/supabase/client";
 import { isProfessionalDesignation, normalizePhone } from "@/lib/professionalResolver";
 import { isEntityTypeMatch } from "@/lib/entityType";
+import { useDesktopWindow } from '@/contexts/DesktopWindowContext';
+import { openProfileWindowOrFallback } from '@/components/desktop-windows/profileWindowFallback';
 
 interface LeadTasksTabProps {
   lead: Lead;
@@ -79,6 +81,7 @@ const isTaskOpen = (calculatedStatus: string | null | undefined) =>
 
 export function LeadTasksTab({ lead, highlightTaskId }: LeadTasksTabProps) {
   const { tasks, loading, updateTask, addTask, deleteTask, refetch } = useTasks();
+  const { openProfileWindow } = useDesktopWindow();
   const { staffMembers } = useActiveStaff();
   const [addDialogOpen, setAddDialogOpen] = useState(false);
   const [editDialogOpen, setEditDialogOpen] = useState(false);
@@ -348,8 +351,15 @@ export function LeadTasksTab({ lead, highlightTaskId }: LeadTasksTabProps) {
                         variant="link"
                         className="h-auto p-0 justify-start"
                         onClick={() => {
-                          setDetailTaskId(task.id);
-                          setDetailOpen(true);
+                          const result = openProfileWindowOrFallback(
+                            openProfileWindow,
+                            { entityType: 'task', entityId: task.id, title: task.title, mode: 'view' },
+                            '',
+                          );
+                          if (result.status === 'invalid') {
+                            setDetailTaskId(task.id);
+                            setDetailOpen(true);
+                          }
                         }}
                       >
                         {task.title}

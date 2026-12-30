@@ -12,6 +12,12 @@ function normalizeSearch(search: string): string {
 }
 
 /** Parse the archive deep link without granting archive UI access. */
+export function canManageLostLeadArchive(role: string | null | undefined, isAdmin: boolean | null | undefined): boolean {
+  if (isAdmin === true) return true;
+  const normalized = String(role ?? "").trim().toLowerCase();
+  return normalized === "admin" || normalized === "super_admin" || normalized === "manager";
+}
+
 export function resolveLostLeadDeepLinkState(
   search: string,
   canViewArchive: boolean,

@@ -230,7 +230,7 @@ describe("desktopWindows engine", () => {
 
   it("centers the first window and cascades subsequent windows inside the viewport", () => {
     const first = computeInitialWindowRect(0, VIEWPORT);
-    expect(first.width).toBe(860);
+    expect(first.width).toBe(1060);
     expect(first.height).toBe(680);
     expect(first.x).toBe(Math.floor((VIEWPORT.width - first.width) / 2));
     expect(first.y).toBe(

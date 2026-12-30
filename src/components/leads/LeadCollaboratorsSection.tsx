@@ -4,6 +4,7 @@ import { usePermissions } from "@/hooks/usePermissions";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { useLeadCollaboration } from "@/hooks/useLeadCollaboration";
 import type { CollaborationRoleTag } from "@/lib/leadCollaboration";
+import { formatCollaboratorExpiryIst, isCollaboratorExpired } from "@/lib/crmShare";
 
 const WORKING_ROLES = new Set(["admin", "super_admin", "manager", "sales_user", "field_agent"]);
 const ROLE_LABELS: Record<CollaborationRoleTag, string> = {
@@ -76,13 +77,14 @@ export function LeadCollaboratorsSection({ leadId, assignedTo }: { leadId: strin
       </div>
       {isLoading ? <p className="text-sm text-muted-foreground">Loading collaborators…</p> : isError ? <p role="alert" className="text-sm text-destructive">{error instanceof Error ? error.message : "Could not load collaborators."}</p> : collaborators.length === 0 ? <p className="text-sm text-muted-foreground">No collaborators yet.</p> : (
         <ul className="space-y-2">
-          {collaborators.map((collaborator) => {
+          {collaborators.filter((collaborator) => !isCollaboratorExpired(collaborator.expires_at)).map((collaborator) => {
             const staff = staffMembers.find((member) => member.id === collaborator.user_id);
+            const expiryLabel = formatCollaboratorExpiryIst(collaborator.expires_at);
             return <li key={collaborator.id} className="flex items-center justify-between gap-3 rounded-md border p-2.5">
               {/* REVIEW FIX: a collaborator whose profile is gone (deactivated
                   or deleted staff) renders as "Former staff" — never a raw
                   UUID (INVARIANT-04). */}
-              <div className="min-w-0"><p className="truncate text-sm font-medium">{staff?.name || "Former staff"}</p><p className="text-xs text-muted-foreground">{ROLE_LABELS[collaborator.role_tag]} · added by {collaborator.added_by_name}</p></div>
+              <div className="min-w-0"><p className="truncate text-sm font-medium">{staff?.name || "Former staff"}</p><p className="text-xs text-muted-foreground">{ROLE_LABELS[collaborator.role_tag]} · added by {collaborator.added_by_name}</p>{expiryLabel ? <span className="mt-1 inline-flex items-center rounded-full border border-accent/60 bg-accent/15 px-2 py-0.5 text-[10px] font-semibold text-foreground">{expiryLabel}</span> : null}</div>
               {canManage && <button type="button" disabled={isMutating} className="min-h-[44px] sm:min-h-0 rounded-md border px-2.5 py-1.5 text-xs" onClick={async () => {
                 setMessage(null);
                 try { const result = await manageCollaborators({ leadIds: [leadId], userIds: [collaborator.user_id], action: "remove" }); setMessage(result.removedCount > 0 ? "Collaborator access removed." : "Could not remove collaborator."); }

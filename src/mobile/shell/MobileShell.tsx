@@ -1762,7 +1762,7 @@ export const NotificationsDrawer: React.FC<{
               alerts.map((alert) => (
                 <div
                   key={alert.id}
-                  className={`p-3.5 ${alert.is_read ? 'bg-white' : 'bg-[#FFFBEB]/60'}`}
+                  className={`p-3.5 ${alert.priority === 'urgent' ? 'bg-destructive/5 border-l-4 border-l-destructive' : alert.is_read ? 'bg-card' : 'bg-accent/10'}`}
                 >
                   <button
                     type="button"
@@ -1787,6 +1787,12 @@ export const NotificationsDrawer: React.FC<{
                           {formatRelativeIstTimestamp(alert.created_at)}
                         </span>
                       </div>
+                      {alert.priority === 'urgent' ? (
+                        <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-destructive px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-destructive-foreground">
+                          <AlertCircle className="h-3 w-3 shrink-0" />
+                          Special Attention
+                        </span>
+                      ) : null}
                       {alert.message && (
                         <p className="text-xs text-[#47464C] mt-0.5 leading-relaxed">
                           {alert.message}

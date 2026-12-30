@@ -33,6 +33,12 @@ import { useConversations, useUnreadCounts } from "@/hooks/useChat";
 import { useAuth } from "@/contexts/AuthContext";
 import { cn } from "@/lib/utils";
 import { useTaskDetailModal } from "@/contexts/TaskDetailModalContext";
+import { useDesktopWindow } from "@/contexts/DesktopWindowContext";
+import { openProfileWindowOrFallback } from "@/components/desktop-windows/profileWindowFallback";
+import {
+  isUrgentNotification,
+  resolveDesktopNotificationAction,
+} from "@/lib/notificationRouting";
 import { normalizeEntityType } from "@/lib/entityType";
 import { resolveReminderRoute } from "@/lib/reminderRoutes";
 
@@ -42,6 +48,7 @@ export function NotificationDropdown() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const { openTask } = useTaskDetailModal();
+  const { openProfileWindow } = useDesktopWindow();
   const [open, setOpen] = useState(false);
   
   // Force re-render every 60s so overdue badge count updates
@@ -142,34 +149,29 @@ export function NotificationDropdown() {
     }
     setOpen(false);
 
-    const entityType = (notification.entity_type || '').toLowerCase();
-    const entityId = notification.entity_id;
-    const isAutomation = notification.type === 'automation';
-    const text = `${notification.title || ''} ${notification.message || ''}`.toLowerCase();
-    const looksLikePendingLost = /pending|approval|lost/.test(text);
-
-    if (entityType === 'lead' || entityType === 'leads') {
-      if (looksLikePendingLost) {
-        navigate('/leads?status=pending_lost');
-      } else if (entityId) {
-        navigate(`/leads?view=${entityId}`);
-      } else {
-        navigate('/leads');
+    const action = resolveDesktopNotificationAction(notification);
+    if (action.kind === 'route') {
+      navigate(action.url);
+      return;
+    }
+    if (action.kind === 'profile_window') {
+      const request = {
+        entityType: action.entityType,
+        entityId: action.entityId,
+        title: notification.title || undefined,
+        mode: 'view' as const,
+      };
+      if (action.entityType === 'task') {
+        openTask(action.entityId);
       }
-      return;
-    }
-    if (entityType === 'activity') {
-      if (entityId) navigate(`/leads?view=${entityId}`);
-      else navigate('/leads');
-      return;
-    }
-    if (entityType === 'customer' || entityType === 'customers') {
-      if (entityId) navigate(`/customers?view=${entityId}`);
-      else navigate('/customers');
-      return;
-    }
-    if (entityType === 'task' || entityType === 'tasks') {
-      if (entityId) openTask(entityId);
+      openProfileWindowOrFallback(
+        openProfileWindow,
+        request,
+        action.entityType === 'lead'
+          ? `/leads?view=${encodeURIComponent(action.entityId)}`
+          : `/tasks?view=${encodeURIComponent(action.entityId)}`,
+        (url) => navigate(url),
+      );
       return;
     }
   };
@@ -439,6 +441,12 @@ export function NotificationDropdown() {
                           <p className={cn("text-sm", !notification.is_read && "font-medium")}>
                             {notification.title}
                           </p>
+                          {isUrgentNotification(notification) ? (
+                            <Badge variant="destructive" className="mt-1 gap-1 text-[10px]">
+                              <AlertCircle className="h-3 w-3" />
+                              Special Attention
+                            </Badge>
+                          ) : null}
                           {notification.message && (
                             <p className="text-xs text-muted-foreground truncate">
                               {notification.message}
