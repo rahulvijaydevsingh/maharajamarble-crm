@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
+import { isCollaboratorExpired } from "@/lib/crmShare";
 import {
   appendLeadMaterialInterests,
   fillLeadSitePlusCodeIfEmpty,
@@ -49,6 +50,7 @@ function parseCollaborators(value: unknown): LeadCollaboratorRecord[] {
       role_tag: roleTag as CollaborationRoleTag,
       added_by_user_id: nullableStringField(item, "added_by_user_id"),
       added_by_name: addedByName, created_at: createdAt,
+      expires_at: nullableStringField(item, "expires_at"),
     }];
   });
 }
@@ -84,10 +86,10 @@ export function useLeadCollaboration(leadId: string | null | undefined) {
     queryFn: async () => {
       if (!cleanLeadId) return [];
       const { data, error } = await collaborationDb.from("lead_collaborators")
-        .select("id,lead_id,user_id,role_tag,added_by_user_id,added_by_name,created_at")
+        .select("id,lead_id,user_id,role_tag,added_by_user_id,added_by_name,created_at,expires_at")
         .eq("lead_id", cleanLeadId).order("created_at", { ascending: true });
       if (error) throw new Error(error.message || "Could not load lead collaborators.");
-      return parseCollaborators(data);
+      return parseCollaborators(data).filter((collaborator) => !isCollaboratorExpired(collaborator.expires_at));
     },
   });
   const requestsQuery = useQuery({

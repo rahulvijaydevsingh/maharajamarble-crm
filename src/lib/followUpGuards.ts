@@ -172,3 +172,59 @@ export function findExistingOpenTasksForEntity<T extends ExistingOpenTaskLike>(
     compareNullable(left.due_time, right.due_time)
   );
 }
+
+export interface CallerTaskIdentity {
+  userId?: string | null;
+  profileId?: string | null;
+  fullName?: string | null;
+  email?: string | null;
+}
+
+export interface AssignedOpenTaskLike extends ExistingOpenTaskLike {
+  assigned_to?: string | null;
+  assigned_to_user_id?: string | null;
+  assignee_id?: string | null;
+}
+
+/**
+ * Open tasks attached to an entity that are assigned to the signed-in caller.
+ * A colleague's task never enters the caller's call-outcome selector.
+ */
+export function findCallerOpenTasksForEntity<T extends AssignedOpenTaskLike>(
+  tasks: readonly T[],
+  entityType: "lead" | "customer" | "professional",
+  entityId: string,
+  caller: CallerTaskIdentity | null | undefined,
+): T[] {
+  const aliases = new Set(
+    [caller?.userId, caller?.profileId, caller?.fullName, caller?.email]
+      .map((value) => String(value ?? "").trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (aliases.size === 0) return [];
+  return findExistingOpenTasksForEntity(tasks, entityType, entityId).filter((task) => {
+    const idCandidates = [task.assigned_to_user_id, task.assignee_id]
+      .map((value) => String(value ?? "").trim().toLowerCase())
+      .filter(Boolean);
+    if (idCandidates.some((value) => aliases.has(value))) return true;
+    const assigned = String(task.assigned_to ?? "").trim().toLowerCase();
+    return assigned.length > 0 && aliases.has(assigned);
+  });
+}
+
+/**
+ * Initial selected task for the mobile call-outcome sheet.
+ * A `sourceTaskId` from the originating task card auto-selects only when it
+ * belongs to the caller's open tasks; otherwise the sheet defaults to
+ * "Log call only" (`null`).
+ */
+export function resolveInitialCallOutcomeTaskId(params: {
+  targetTaskId?: string | null;
+  sourceTaskId?: string | null;
+  callerOpenTasks: readonly { id: string }[];
+}): string | null {
+  if (params.targetTaskId) return params.targetTaskId;
+  const sourceTaskId = String(params.sourceTaskId ?? "").trim();
+  if (!sourceTaskId) return null;
+  return params.callerOpenTasks.some((task) => task.id === sourceTaskId) ? sourceTaskId : null;
+}

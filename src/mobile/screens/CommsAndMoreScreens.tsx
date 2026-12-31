@@ -63,6 +63,9 @@ import {
   type Message,
 } from '@/hooks/useChat';
 import { useAuth } from '@/contexts/AuthContext';
+import { CrmShareMessageCard } from '@/components/shared/CrmShareMessageCard';
+import { parseCrmShareMessageMetadata } from '@/lib/crmShare';
+import type { CrmShareCardItem } from '@/lib/crmShare';
 import { usePermissions } from '@/hooks/usePermissions';
 import { useActiveStaffOptions } from '@/hooks/useActiveStaff';
 import { useReminders } from '@/hooks/useReminders';
@@ -147,7 +150,8 @@ function conversationPreview(conversation: Conversation): string {
 export const MessagesPage: React.FC<{
   initialThreadId?: string | null;
   onBackToShell: () => void;
-}> = ({ initialThreadId = null, onBackToShell }) => {
+  onNavigate?: (route: MobileRoute) => void;
+}> = ({ initialThreadId = null, onBackToShell, onNavigate }) => {
   const navigate = useNavigate();
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -342,6 +346,20 @@ export const MessagesPage: React.FC<{
                 message.sender?.full_name || message.sender?.email || 'Unknown sender';
               const isRead =
                 Array.isArray(message.read_by) && message.read_by.length > 0;
+              const sharePayload = parseCrmShareMessageMetadata(message.metadata);
+              const handleOpenShareItem = (item: CrmShareCardItem) => {
+                if (!onNavigate) return;
+                if (item.entityType === 'lead') {
+                  onNavigate({
+                    name: 'entity_profile',
+                    entityType: 'lead',
+                    entityId: item.entityId,
+                    initialTab: 'overview',
+                  });
+                } else {
+                  onNavigate({ name: 'work', taskId: item.entityId });
+                }
+              };
 
               return (
                 <div
@@ -362,6 +380,13 @@ export const MessagesPage: React.FC<{
                     )}
                     {message.is_deleted ? (
                       <p className="text-sm italic">Message deleted</p>
+                    ) : sharePayload ? (
+                      <div className="text-card-foreground">
+                        <CrmShareMessageCard
+                          metadata={message.metadata}
+                          onOpenItem={handleOpenShareItem}
+                        />
+                      </div>
                     ) : (
                       <p className="text-sm leading-relaxed whitespace-pre-wrap break-words">
                         {message.content}

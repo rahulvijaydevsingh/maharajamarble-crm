@@ -46,6 +46,8 @@ import { isTerminalTaskStatus } from '@/lib/taskTerminal';
 import { isEntityTypeMatch } from '@/lib/entityType';
 import { isTaskSoftDeleted } from '@/lib/taskPartition';
 import { TaskDetailView } from '@/components/tasks/TaskDetailView';
+import { useDesktopWindow } from '@/contexts/DesktopWindowContext';
+import { openProfileWindowOrFallback } from '@/components/desktop-windows/profileWindowFallback';
 
 interface CustomerTasksTabProps {
   customer: Customer;
@@ -82,6 +84,7 @@ export function CustomerTasksTab({ customer, onOpenAddTask }: CustomerTasksTabPr
   const [selectedTask, setSelectedTask] = useState<any>(null);
   const [filter, setFilter] = useState<'all' | 'open' | 'completed' | 'overdue'>('all');
 
+  const { openProfileWindow } = useDesktopWindow();
   const [detailTaskId, setDetailTaskId] = useState<string | null>(null);
   const [detailOpen, setDetailOpen] = useState(false);
 
@@ -251,8 +254,15 @@ export function CustomerTasksTab({ customer, onOpenAddTask }: CustomerTasksTabPr
                         variant="link"
                         className="h-auto p-0 justify-start"
                         onClick={() => {
-                          setDetailTaskId(task.id);
-                          setDetailOpen(true);
+                          const result = openProfileWindowOrFallback(
+                            openProfileWindow,
+                            { entityType: 'task', entityId: task.id, title: task.title, mode: 'view' },
+                            '',
+                          );
+                          if (result.status === 'invalid') {
+                            setDetailTaskId(task.id);
+                            setDetailOpen(true);
+                          }
                         }}
                       >
                         {task.title}

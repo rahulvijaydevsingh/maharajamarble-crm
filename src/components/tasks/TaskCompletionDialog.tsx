@@ -29,7 +29,7 @@ import {
 import { Calendar } from "@/components/ui/calendar";
 import { cn } from "@/lib/utils";
 import { format } from "date-fns";
-import { Calendar as CalendarIcon, Loader2, ChevronDown, ChevronUp, Bell } from "lucide-react";
+import { Calendar as CalendarIcon, Loader2, ChevronDown, ChevronUp, Bell, X } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useTasks } from "@/hooks/useTasks";
 import { createTaskMutationId } from "@/lib/taskLifecycleService";
@@ -713,12 +713,28 @@ export function TaskCompletionDialog({
   if (!task) {
     return (
       <Dialog open={open} onOpenChange={onOpenChange}>
-<DialogContent className="z-[100]" overlayClassName="z-[100]">
-          <DialogHeader>
-            <DialogTitle>Complete Task</DialogTitle>
-            <DialogDescription>No task selected.</DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
+        <DialogContent
+          className="z-[110] max-w-lg p-0 overflow-hidden rounded-[10px] [&>button]:hidden"
+          overlayClassName="z-[110]"
+        >
+          <div className="min-h-[40px] shrink-0 bg-primary text-primary-foreground border-t-2 border-t-accent px-3.5 py-1.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center rounded-full bg-accent/20 text-accent px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider">
+                COMPLETE TASK
+              </span>
+              <DialogTitle className="text-sm font-semibold text-primary-foreground truncate">Complete Task</DialogTitle>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              aria-label="Close complete task dialog"
+              className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md hover:bg-primary-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-primary"
+            >
+              <X className="h-4 w-4 pointer-events-none" />
+            </button>
+          </div>
+          <DialogDescription className="px-4 pt-3 text-sm text-muted-foreground">No task selected.</DialogDescription>
+          <DialogFooter className="px-4 py-3">
             <Button variant="outline" onClick={() => onOpenChange(false)}>Close</Button>
           </DialogFooter>
         </DialogContent>
@@ -881,17 +897,35 @@ export function TaskCompletionDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-<DialogContent className="sm:max-w-[720px] max-h-[90vh] overflow-y-auto z-[100]" overlayClassName="z-[100]">
-        <DialogHeader>
-          <DialogTitle>{closeTask ? "Close Task" : "Record Outcome"}</DialogTitle>
-          <DialogDescription>
-            {closeTask
-              ? `Close "${task.title}" with an outcome and notes.`
-              : `Record outcome for "${task.title}". Task will stay open unless you check "Close Task".`}
-          </DialogDescription>
-        </DialogHeader>
+      <DialogContent
+        className="sm:max-w-[1060px] max-h-[90vh] flex flex-col p-0 overflow-hidden rounded-[10px] z-[110] [&>button]:hidden"
+        overlayClassName="z-[110]"
+      >
+        <div className="min-h-[40px] shrink-0 bg-primary text-primary-foreground border-t-2 border-t-accent px-3.5 py-1.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center rounded-full bg-accent/20 text-accent px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider">
+              COMPLETE TASK
+            </span>
+            <DialogTitle className="text-sm font-semibold text-primary-foreground truncate">
+              {closeTask ? "Close Task" : "Record Outcome"}
+            </DialogTitle>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            aria-label="Close complete task dialog"
+            className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md hover:bg-primary-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-primary"
+          >
+            <X className="h-4 w-4 pointer-events-none" />
+          </button>
+        </div>
+        <DialogDescription className="sr-only">
+          {closeTask
+            ? `Close "${task.title}" with an outcome and notes.`
+            : `Record outcome for "${task.title}". Task will stay open unless you check "Close Task".`}
+        </DialogDescription>
 
-        <div className="space-y-4">
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {/* Template selector */}
           {hasTemplates && (
             <div className="space-y-2">
@@ -1425,7 +1459,7 @@ export function TaskCompletionDialog({
           </div>
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="px-4 py-3 border-t shrink-0">
           <Button variant="outline" onClick={() => onOpenChange(false)} disabled={saving}>Cancel</Button>
           <Button onClick={handleSubmit} disabled={saving}>
             {closeTask ? "Close Task" : "Save Outcome"}

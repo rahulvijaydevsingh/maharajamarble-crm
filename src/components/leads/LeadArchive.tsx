@@ -37,6 +37,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { fetchAllPages } from "@/lib/supabasePagination";
 import { buildDynamicFilterOptions, matchesDynamicOptionFilter } from "@/lib/filterOptions";
 import {
+  canManageLostLeadArchive,
   cleanLostLeadDeepLinkSearch,
   resolveLostLeadDeepLinkState,
 } from "@/lib/lostLeadDeepLink";
@@ -44,6 +45,8 @@ import {
   DESKTOP_MIN_LAYOUT_WIDTH,
   useDesktopWindow,
 } from "@/contexts/DesktopWindowContext";
+import { openProfileWindowOrFallback } from "@/components/desktop-windows/profileWindowFallback";
+import { useAuth } from "@/contexts/AuthContext";
 
 interface ArchivedLead {
   id: string;
@@ -97,6 +100,8 @@ const formatIstDateTime = (value: string | null | undefined): string =>
 export function LeadArchive() {
   const { openProfileWindow, viewport } = useDesktopWindow();
   const isDesktopLayout = viewport.width >= DESKTOP_MIN_LAYOUT_WIDTH;
+  const { role, isAdmin } = useAuth();
+  const canManageArchive = canManageLostLeadArchive(role, isAdmin());
   const { toast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const deepLinkRequestIdRef = useRef(0);
@@ -115,24 +120,22 @@ export function LeadArchive() {
 
   const handleOpenArchivedLead = useCallback(
     (lead: ArchivedLead) => {
-      if (isDesktopLayout) {
-        const result = openProfileWindow({
+      const result = openProfileWindowOrFallback(
+        openProfileWindow,
+        {
           entityType: "lead",
           entityId: lead.id,
           title: lead.name,
           subtitle: lead.phone || undefined,
           isArchived: true,
           mode: "view",
-        });
-        if (
-          result.status === "opened" ||
-          result.status === "focused" ||
-          result.status === "limit_reached"
-        ) {
-          return;
-        }
+        },
+        isDesktopLayout ? "" : "#archived-lead",
+        () => setViewingLead(lead),
+      );
+      if (result.status === "invalid" && !isDesktopLayout) {
+        setViewingLead(lead);
       }
-      setViewingLead(lead);
     },
     [isDesktopLayout, openProfileWindow],
   );
@@ -292,6 +295,10 @@ export function LeadArchive() {
   }, [leads, searchQuery, reasonFilter]);
 
   const handleReengage = async (lead: ArchivedLead) => {
+    if (!canManageArchive) {
+      toast({ title: "Only admins and managers can re-engage lost leads.", variant: "destructive" });
+      return;
+    }
     setIsReengaging(true);
     try {
       const { error } = await supabase
@@ -457,42 +464,46 @@ export function LeadArchive() {
                           <TooltipContent>View Lead</TooltipContent>
                         </Tooltip>
                       </TooltipProvider>
-                      <TooltipProvider>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-8 w-8"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setReengageLead(lead);
-                              }}
-                            >
-                              <RefreshCw className="h-4 w-4" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Re-engage</TooltipContent>
-                        </Tooltip>
-                      </TooltipProvider>
-                      <TooltipProvider>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="h-8 w-8"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleSetReengageDate(lead);
-                              }}
-                            >
-                              <CalendarIcon className="h-4 w-4" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>Set Re-engagement Date</TooltipContent>
-                        </Tooltip>
-                      </TooltipProvider>
+                      {canManageArchive && (
+                        <>
+                          <TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-8 w-8"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setReengageLead(lead);
+                                  }}
+                                >
+                                  <RefreshCw className="h-4 w-4" />
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>Re-engage</TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
+                          <TooltipProvider>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-8 w-8"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleSetReengageDate(lead);
+                                  }}
+                                >
+                                  <CalendarIcon className="h-4 w-4" />
+                                </Button>
+                              </TooltipTrigger>
+                              <TooltipContent>Set Re-engagement Date</TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
+                        </>
+                      )}
                     </div>
                   </TableCell>
                 </TableRow>

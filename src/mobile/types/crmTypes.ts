@@ -17,6 +17,7 @@ export interface MobileCallTarget {
   entityName: string;
   phone: string;
   taskId?: string | null;
+  sourceTaskId?: string | null;
 }
 export type WorkspacePref = 'mobile' | 'desktop';
 
@@ -24,7 +25,7 @@ export type MainTab = 'today' | 'work' | 'people' | 'more';
 
 export type WorkFilter = 'today' | 'overdue' | 'upcoming' | 'completed' | 'cancelled';
 
-export type PeopleFilter = 'recent' | 'leads' | 'customers' | 'professionals';
+export type PeopleFilter = 'recent' | 'leads' | 'customers' | 'professionals' | 'lost';
 
 export type EntityProfileTab = 'overview' | 'leads' | 'tasks' | 'notes' | 'files';
 
@@ -360,6 +361,7 @@ export type MobileRoute =
       entityType: EntityKind;
       entityId: string;
       initialTab?: EntityProfileTab;
+      sourceTaskId?: string | null;
     }
   | { name: 'customer_edit'; customerId: string }
   | { name: 'professional_edit'; professionalId: string }

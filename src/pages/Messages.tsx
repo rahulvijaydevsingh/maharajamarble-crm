@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { MessageSquare, Megaphone } from "lucide-react";
@@ -9,9 +10,18 @@ import { useUnreadCounts } from "@/hooks/useChat";
 import { Badge } from "@/components/ui/badge";
 
 export default function Messages() {
-  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
+  const [searchParams] = useSearchParams();
+  const conversationParam = searchParams.get("conversation");
+  const [selectedConversationId, setSelectedConversationId] = useState<string | null>(conversationParam);
   const [activeTab, setActiveTab] = useState("messages");
   const { data: unreadCounts } = useUnreadCounts();
+
+  useEffect(() => {
+    if (conversationParam) {
+      setSelectedConversationId(conversationParam);
+      setActiveTab("messages");
+    }
+  }, [conversationParam]);
 
   return (
     <DashboardLayout>

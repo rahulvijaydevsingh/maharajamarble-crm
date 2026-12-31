@@ -463,6 +463,10 @@ const MobileWorkspaceController: React.FC = () => {
 
   const workTaskId = route.name === 'work' ? route.taskId ?? null : null;
   const profileTaskId = route.name === 'entity_profile' ? readEntityProfileTaskId(location.search) : null;
+  const profileSourceTaskId =
+    route.name === 'entity_profile'
+      ? (route.sourceTaskId ?? new URLSearchParams(location.search).get('sourceTaskId'))
+      : null;
 
   const openEntityProfileTask = useCallback((taskId: string) => {
     navigate(buildEntityProfileTaskUrl(location.pathname, location.search, taskId), { state: { taskOverlay: true } });
@@ -758,7 +762,7 @@ const MobileWorkspaceController: React.FC = () => {
           )}
 
           {route.name === 'messages' && (
-            <MessagesPage initialThreadId={route.threadId} onBackToShell={goBack} />
+            <MessagesPage initialThreadId={route.threadId} onBackToShell={goBack} onNavigate={onNavigate} />
           )}
 
           {route.name === 'lead_form' && (
@@ -785,6 +789,7 @@ const MobileWorkspaceController: React.FC = () => {
               entityType={route.entityType}
               entityId={route.entityId}
               initialTab={route.initialTab}
+              sourceTaskId={profileSourceTaskId}
               openTaskId={profileTaskId}
               onOpenTask={openEntityProfileTask}
               excludeTaskId={

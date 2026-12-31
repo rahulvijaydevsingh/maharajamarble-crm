@@ -180,8 +180,12 @@ export function buildMobilePath(route: MobileRoute): string {
       return route.mode === 'create'
         ? `${MOBILE_ROOT}/lead/new`
         : `${MOBILE_ROOT}/lead/${encodeURIComponent(route.leadId ?? '')}/edit`;
-    case 'entity_profile':
-      return `${MOBILE_ROOT}/people/${route.entityType}/${encodeURIComponent(route.entityId)}`;
+    case 'entity_profile': {
+      const base = `${MOBILE_ROOT}/people/${route.entityType}/${encodeURIComponent(route.entityId)}`;
+      return route.sourceTaskId
+        ? `${base}?sourceTaskId=${encodeURIComponent(route.sourceTaskId)}`
+        : base;
+    }
     case 'customer_edit':
       return `${MOBILE_ROOT}/customer/${encodeURIComponent(route.customerId)}/edit`;
     case 'professional_edit':

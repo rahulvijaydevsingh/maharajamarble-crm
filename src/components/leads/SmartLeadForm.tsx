@@ -12,7 +12,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { useToast } from "@/hooks/use-toast";
-import { Loader2, CheckCircle, AlertTriangle } from "lucide-react";
+import { Loader2, CheckCircle, AlertTriangle, X } from "lucide-react";
 import { addDays, format } from "date-fns";
 
 import { ContactDetailsSection, ContactPerson } from "./smart-form/ContactDetailsSection";
@@ -456,7 +456,7 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   return (
     <Dialog open={open} onOpenChange={onOpenChange} modal={!yieldToFloatingWindows}>
       <DialogContent
-        className={`sm:max-w-[800px] h-[90vh] max-h-[90vh] flex flex-col p-0${yieldToFloatingWindows ? "" : " z-[85]"}`}
+        className={`sm:max-w-[1060px] h-[90vh] max-h-[90vh] flex flex-col p-0 overflow-hidden rounded-[10px] [&>button]:hidden${yieldToFloatingWindows ? "" : " z-[85]"}`}
         overlayClassName={yieldToFloatingWindows ? undefined : "z-[85]"}
         onInteractOutside={(e) => {
           if (hasOpenFloatingWindows) e.preventDefault();
@@ -466,12 +466,25 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
         }}
       >
         <form onSubmit={handleSubmit} className="flex flex-col h-full overflow-hidden">
-          <DialogHeader className="px-6 pt-6 pb-2 shrink-0">
-            <DialogTitle className="text-xl">Smart Lead Entry</DialogTitle>
-            <DialogDescription>
-              Create a new lead with intelligent workflow automation. The system will auto-generate tasks and set follow-up priorities.
-            </DialogDescription>
-          </DialogHeader>
+          <div className="min-h-[40px] shrink-0 bg-primary text-primary-foreground border-t-2 border-t-accent px-3.5 py-1.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="inline-flex items-center rounded-full bg-accent/20 text-accent px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider">
+                NEW LEAD
+              </span>
+              <DialogTitle className="text-sm font-semibold text-primary-foreground truncate">Smart Lead Entry</DialogTitle>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              aria-label="Close new lead form"
+              className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md hover:bg-primary-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-primary"
+            >
+              <X className="h-4 w-4 pointer-events-none" />
+            </button>
+          </div>
+          <DialogDescription className="sr-only">
+            Create a new lead with intelligent workflow automation. The system will auto-generate tasks and set follow-up priorities.
+          </DialogDescription>
 
           <div className="flex-1 overflow-y-auto px-6">
             <div className="space-y-6 py-4 pb-6">

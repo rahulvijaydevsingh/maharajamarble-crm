@@ -38,6 +38,7 @@ export interface Message {
   read_by: string[];
   delivered_at: string | null;
   read_at: string | null;
+  metadata?: unknown;
   created_at: string;
   sender?: {
     id: string;
@@ -259,8 +260,10 @@ export const useMessages = (conversationId: string | null) => {
             .eq("id", msg.sender_id)
             .maybeSingle();
           
+          const rawMetadata = (msg as { metadata?: unknown }).metadata;
           return {
             ...msg,
+            metadata: rawMetadata ?? null,
             sender: senderData || undefined,
           };
         })

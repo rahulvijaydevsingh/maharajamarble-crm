@@ -1,4 +1,9 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
+import { ShareCrmDialog } from "@/components/shared/ShareCrmDialog";
+import { canActorGrantShareAccess } from "@/lib/crmShare";
+import { isEntityTypeMatch } from "@/lib/entityType";
+import { useAuth } from "@/contexts/AuthContext";
+import { Share2 } from "lucide-react";
 import { formatDateOnlyLocal, parseCalendarDateLocal } from "@/lib/dateRange";
 import { buildDynamicFilterOptions, UNSPECIFIED_FILTER_VALUE } from "@/lib/filterOptions";
 import { filterOptionLabel } from "@/lib/filterOptionLabels";
@@ -464,6 +469,7 @@ export function EnhancedTaskTable({
   } = useTablePreferences("tasks");
   const { toast } = useToast();
   const { canEdit, canDelete, canBulkAction, hasPermission, role } = usePermissions();
+  const { profile, user } = useAuth();
   const isAdmin = role === "admin" || role === "super_admin";
   const navigate = useNavigate();
   const { openTask } = useTaskDetailModal();
@@ -561,6 +567,7 @@ export function EnhancedTaskTable({
 
   // Selection state
   const [selectedTasks, setSelectedTasks] = useState<string[]>([]);
+  const [bulkShareOpen, setBulkShareOpen] = useState(false);
 
   // Bulk action dialog and complete reschedule form.
   const [bulkActionDialogOpen, setBulkActionDialogOpen] = useState(false);
@@ -1754,6 +1761,10 @@ export function EnhancedTaskTable({
             </>
           )}
 
+          <Button variant="outline" size="sm" onClick={() => setBulkShareOpen(true)}>
+            <Share2 className="mr-1 h-3 w-3" /> Share
+          </Button>
+
           {/* More Actions Dropdown */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -2154,6 +2165,48 @@ export function EnhancedTaskTable({
         onDelete={removeSavedFilter}
         getFilterCount={getFilterCount}
       />
+
+      {(() => {
+        const shareItems = selectedTasks.map((id) => ({
+          id,
+          label: tasks.find((task) => task.id === id)?.title || "Task",
+        }));
+        const actorName = String(profile?.full_name ?? "").trim().toLowerCase();
+        const actorEmail = String(profile?.email ?? "").trim().toLowerCase();
+        const actorId = String(user?.id ?? "").trim().toLowerCase();
+        const matchesActor = (value: string | null | undefined) => {
+          const normalized = String(value ?? "").trim().toLowerCase();
+          return normalized.length > 0 && (normalized === actorName || normalized === actorEmail || normalized === actorId);
+        };
+        const selectedTaskRows = tasks.filter((task) => selectedTasks.includes(task.id));
+        const canGrant = selectedTaskRows.length > 0 && selectedTaskRows.every((task) => {
+          const linkedLeadId = task.lead_id ?? (isEntityTypeMatch(task.related_entity_type, "lead") ? task.related_entity_id : null);
+          const leadAssignedTo =
+            leads.find((item) => item.id === linkedLeadId)?.assigned_to ??
+            (task as { lead?: { assigned_to?: string | null } | null }).lead?.assigned_to;
+          return canActorGrantShareAccess({
+            actor: {
+              role,
+              isActive: true,
+              isLeadOwner: matchesActor(leadAssignedTo),
+              isTaskAssignee: matchesActor(task.assigned_to),
+              isTaskCreator: matchesActor(task.created_by),
+            },
+            entityType: "task",
+            isLeadLinkedTask: Boolean(linkedLeadId),
+          });
+        });
+        return (
+          <ShareCrmDialog
+            open={bulkShareOpen}
+            onOpenChange={setBulkShareOpen}
+            entityType="task"
+            items={shareItems}
+            canGrantAccess={canGrant}
+            onShared={() => setSelectedTasks([])}
+          />
+        );
+      })()}
 
       {/* Lead Detail View Modal */}
       <LeadDetailView

@@ -1,6 +1,11 @@
 import React, { useState, useRef, useEffect } from "react";
 import { useMessages, useSendMessage, useMarkMessagesRead, Message } from "@/hooks/useChat";
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "@/contexts/AuthContext";
+import { useDesktopWindow } from "@/contexts/DesktopWindowContext";
+import { openProfileWindowOrFallback } from "@/components/desktop-windows/profileWindowFallback";
+import { CrmShareMessageCard } from "@/components/shared/CrmShareMessageCard";
+import { parseCrmShareMessageMetadata, type CrmShareCardItem } from "@/lib/crmShare";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -32,6 +37,24 @@ interface ChatAreaProps {
 
 export function ChatArea({ conversationId }: ChatAreaProps) {
   const { user } = useAuth();
+  const navigate = useNavigate();
+  const { openProfileWindow } = useDesktopWindow();
+  const handleOpenShareItem = (item: CrmShareCardItem) => {
+    const fallbackUrl = item.entityType === 'lead'
+      ? `/leads?view=${encodeURIComponent(item.entityId)}`
+      : `/tasks?view=${encodeURIComponent(item.entityId)}`;
+    openProfileWindowOrFallback(
+      openProfileWindow,
+      {
+        entityType: item.entityType,
+        entityId: item.entityId,
+        title: item.label,
+        mode: 'view',
+      },
+      fallbackUrl,
+      (url) => navigate(url),
+    );
+  };
   const { data: messages, isLoading } = useMessages(conversationId);
   const sendMessage = useSendMessage();
   const markRead = useMarkMessagesRead();
@@ -144,6 +167,7 @@ export function ChatArea({ conversationId }: ChatAreaProps) {
                         setReplyTo(message);
                         inputRef.current?.focus();
                       }}
+                      onOpenShareItem={handleOpenShareItem}
                     />
                   ))}
                 </div>
@@ -202,9 +226,11 @@ interface MessageBubbleProps {
   message: Message;
   isOwn: boolean;
   onReply: () => void;
+  onOpenShareItem: (item: CrmShareCardItem) => void;
 }
 
-function MessageBubble({ message, isOwn, onReply }: MessageBubbleProps) {
+function MessageBubble({ message, isOwn, onReply, onOpenShareItem }: MessageBubbleProps) {
+  const sharePayload = parseCrmShareMessageMetadata(message.metadata);
   const getInitials = (name: string | null | undefined) => {
     if (!name) return "?";
     return name.split(" ").map(n => n[0]).join("").toUpperCase().slice(0, 2);
@@ -248,6 +274,8 @@ function MessageBubble({ message, isOwn, onReply }: MessageBubbleProps) {
           >
             {message.is_deleted ? (
               <p className="italic text-muted-foreground">Message deleted</p>
+            ) : sharePayload ? (
+              <CrmShareMessageCard metadata={message.metadata} onOpenItem={onOpenShareItem} />
             ) : (
               <p className="whitespace-pre-wrap break-words">{message.content}</p>
             )}

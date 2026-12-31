@@ -565,6 +565,15 @@ function useProfessionalLeadIds(professionalId: string) {
 
 function ProfessionalTasksTab({ professional }: { professional: Professional }) {
   const { openTask } = useTaskDetailModal();
+  const { openProfileWindow } = useDesktopWindow();
+  const handleOpenTask = (task: { id: string; title: string }) => {
+    const result = openProfileWindowOrFallback(
+      openProfileWindow,
+      { entityType: 'task', entityId: task.id, title: task.title, mode: 'view' },
+      '',
+    );
+    if (result.status === 'invalid') openTask(task.id);
+  };
   const { tasks, loading, updateTask, addTask, deleteTask, refetch } = useTasks();
   const { staffMembers } = useActiveStaff();
   const [addDialogOpen, setAddDialogOpen] = useState(false);
@@ -687,7 +696,7 @@ function ProfessionalTasksTab({ professional }: { professional: Professional }) 
                       />
                     </TableCell>
                     <TableCell className={task.status === 'Completed' ? 'line-through text-muted-foreground' : 'font-medium'}>
-                      <Button variant="link" className="h-auto p-0 justify-start" onClick={() => openTask(task.id)}>
+                      <Button variant="link" className="h-auto p-0 justify-start" onClick={() => handleOpenTask(task)}>
                         {task.title}
                       </Button>
                     </TableCell>

@@ -10,7 +10,7 @@ export const DESKTOP_PORTAL_Z_INDEX = 220;
 
 export const MIN_WINDOW_WIDTH = 480;
 export const MIN_WINDOW_HEIGHT = 420;
-export const DEFAULT_WINDOW_WIDTH = 860;
+export const DEFAULT_WINDOW_WIDTH = 1060;
 export const DEFAULT_WINDOW_HEIGHT = 680;
 export const MIN_VISIBLE_TITLEBAR_X = 160;
 

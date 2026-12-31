@@ -273,6 +273,9 @@ export function resolveAlertTargetRoute(alert: MobileAlertTarget): MobileRoute |
   const entityId = (alert.entity_id ?? '').trim();
   if (!entityId) return undefined;
 
+  if (entityType === 'conversation') {
+    return { name: 'messages', threadId: entityId };
+  }
   if (entityType === 'lead' || entityType === 'leads') {
     return { name: 'entity_profile', entityType: 'lead', entityId, initialTab: 'overview' };
   }

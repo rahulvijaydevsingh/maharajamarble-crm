@@ -87,6 +87,7 @@ export interface LeadCollaboratorRecord {
   added_by_user_id: string | null;
   added_by_name: string;
   created_at: string;
+  expires_at: string | null;
 }
 
 export interface LeadCollaborationRequestRecord {
