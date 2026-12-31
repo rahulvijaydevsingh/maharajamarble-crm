@@ -83,7 +83,9 @@ describe("PR #185 hotfix regressions", () => {
     expect(useLeads.slice(0, refreshStart)).toContain(nonConvertedFilter);
     expect(refreshHandler).toContain(nonConvertedFilter);
     expect(refreshHandler).toContain('.is("deleted_at", null)');
-    expect(refreshHandler).toContain(".not(\"status\", \"in\", '(\"lost\",\"deleted\")')");
+    // PR #193: won leads also exit Active Leads, in both queries.
+    expect(useLeads.slice(0, refreshStart)).toContain(".not(\"status\", \"in\", '(\"lost\",\"deleted\",\"won\")')");
+    expect(refreshHandler).toContain(".not(\"status\", \"in\", '(\"lost\",\"deleted\",\"won\")')");
     expect(refreshHandler).not.toContain('.eq("is_converted", false)');
   });
 

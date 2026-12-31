@@ -118,7 +118,7 @@ function useLeadsStore(): LeadsStore {
         .from("leads")
         .select("*")
         .or("is_converted.is.null,is_converted.eq.false")
-        .not("status", "in", '("lost","deleted")')
+        .not("status", "in", '("lost","deleted","won")')
         .order("created_at", { ascending: false });
 
       if (error) throw error;
@@ -155,7 +155,7 @@ function useLeadsStore(): LeadsStore {
           .select("*")
           .in("id", batchIds)
           .is("deleted_at", null)
-          .not("status", "in", '("lost","deleted")')
+          .not("status", "in", '("lost","deleted","won")')
           .or("is_converted.is.null,is_converted.eq.false");
 
         if (error) throw error;

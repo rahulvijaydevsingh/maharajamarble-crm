@@ -2,6 +2,11 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { verifyInternalSecret } from "../_shared/internalSecretAuth.ts";
 import { toAuditFlaggedBoolean } from "../_shared/siteVisitAudit.ts";
 import { resolveActiveProfilesByRoles } from "../_shared/staffRecipients.ts";
+import {
+  interpolateLeadTokens,
+  resolveLinkedLeadIdFromRow,
+  shouldSkipFieldUpdate,
+} from "../_shared/dealReadyAutomation.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -633,7 +638,7 @@ async function executeAction(
   entityType: string,
   entityId: string,
   ruleId: string
-): Promise<{ status: "success" | "failed"; details?: string; error?: string; created_record_id?: string }> {
+): Promise<{ status: "success" | "failed"; details?: string; error?: string; created_record_id?: string; skipped?: boolean; reason?: string }> {
   try {
     const config = action.config;
 
@@ -644,8 +649,45 @@ async function executeAction(
         const specificUsers = config.specific_users as string | undefined;
         const rawTitle = String(config.title || "Automation Notification");
         const rawMessage = String(config.message || "");
-        const title = entityType === "activity" ? interpolateActivityTemplate(rawTitle, newRow) : rawTitle;
-        const message = entityType === "activity" ? interpolateActivityTemplate(rawMessage, newRow) : rawMessage;
+        // Resolve the linked lead once so {{lead_name}} tokens and the
+        // notification deep link point at the same lead.
+        const notificationLeadId = resolveLinkedLeadIdFromRow(entityType, entityId, newRow);
+        let notificationLeadName: string | null = null;
+        if (notificationLeadId) {
+          try {
+            const leadContext = await resolveAutomationLeadContext(supabase, entityType, newRow);
+            notificationLeadName = leadContext.lead?.name ?? null;
+          } catch (leadError) {
+            console.error("[Automation] Could not load the lead for the notification:", leadError);
+          }
+        }
+        const notificationTokenContext = {
+          leadName: notificationLeadName ?? (entityType === "leads" ? String(newRow.name ?? "") : null),
+          entityName: String(newRow.entity_name ?? newRow.name ?? newRow.title ?? "") || null,
+        };
+        const usedLeadToken = /\{\{\s*lead_name\s*\}\}|\{lead_name\}/i.test(rawTitle) ||
+          /\{\{\s*lead_name\s*\}\}|\{lead_name\}/i.test(rawMessage);
+        const title = interpolateLeadTokens(
+          entityType === "activity" ? interpolateActivityTemplate(rawTitle, newRow) : rawTitle,
+          notificationTokenContext,
+        );
+        const message = interpolateLeadTokens(
+          entityType === "activity" ? interpolateActivityTemplate(rawMessage, newRow) : rawMessage,
+          notificationTokenContext,
+        );
+        const relatedEntityTypeForNotification = String(newRow.related_entity_type ?? "").trim().toLowerCase();
+        const leadScopedNotification = entityType === "tasks" &&
+          Boolean(notificationLeadId) &&
+          (usedLeadToken || relatedEntityTypeForNotification === "lead" || relatedEntityTypeForNotification === "leads");
+        const activityLeadId = entityType === "activity" && String(newRow.lead_id ?? "").trim()
+          ? String(newRow.lead_id)
+          : "";
+        const notificationEntityType = activityLeadId
+          ? "lead"
+          : leadScopedNotification ? "lead" : entityType;
+        const notificationEntityId = activityLeadId
+          ? activityLeadId
+          : leadScopedNotification ? String(notificationLeadId) : entityId;
 
         
 
@@ -753,8 +795,8 @@ async function executeAction(
           message,
           type: "automation",
           priority: String(config.priority || "normal"),
-          entity_type: entityType === "activity" && String(newRow.lead_id ?? "").trim() ? "lead" : entityType,
-          entity_id: entityType === "activity" && String(newRow.lead_id ?? "").trim() ? String(newRow.lead_id) : entityId,
+          entity_type: notificationEntityType,
+          entity_id: notificationEntityId,
           related_automation_rule_id: ruleId,
         }));
 
@@ -764,9 +806,29 @@ async function executeAction(
       }
 
       case "create_task": {
-        const taskTitle = String(config.title || "Automated Task");
         const priority = String(config.priority || "Medium");
         const taskType = String(config.type || "Follow-up Call");
+
+        // Resolve the linked lead once (token interpolation, lead linkage and
+        // the duplicate-delivery guard all use the same id and name).
+        const linkedLeadId = resolveLinkedLeadIdFromRow(entityType, entityId, newRow);
+        let linkedLeadName: string | null = null;
+        if (linkedLeadId) {
+          try {
+            const leadContext = await resolveAutomationLeadContext(supabase, entityType, newRow);
+            linkedLeadName = leadContext.lead?.name ?? null;
+          } catch (leadError) {
+            console.error("[Automation] Could not load the lead for the task:", leadError);
+          }
+        }
+        const taskTokenContext = {
+          leadName: linkedLeadName ?? (entityType === "leads" ? String(newRow.name ?? "") : null),
+          entityName: String(newRow.entity_name ?? newRow.name ?? newRow.title ?? "") || null,
+        };
+        const taskTitle = interpolateLeadTokens(String(config.title || "Automated Task"), taskTokenContext);
+        const taskDescription = config.description
+          ? interpolateLeadTokens(String(config.description), taskTokenContext)
+          : null;
 
         // Resolve assigned_to
         let assignedTo = "";
@@ -815,7 +877,7 @@ async function executeAction(
 
         const taskData: Record<string, unknown> = {
           title: taskTitle,
-          description: config.description || null,
+          description: taskDescription,
           type: taskType,
           priority,
           assigned_to: assignedTo,
@@ -824,6 +886,41 @@ async function executeAction(
           status: "Pending",
           is_starred: config.is_starred || false,
         };
+
+        // Preserve the default reminder behavior unless config.reminder is set.
+        if (config.reminder === true) {
+          taskData.reminder = true;
+        }
+
+        // Link the task to the lead (Deal Ready delivery task).
+        if (config.link_to_lead === true && linkedLeadId) {
+          taskData.lead_id = linkedLeadId;
+          taskData.related_entity_type = "lead";
+          taskData.related_entity_id = linkedLeadId;
+          if (entityType === "tasks" && entityId) {
+            taskData.parent_task_id = entityId;
+          }
+          // Idempotency guard: task webhooks can deliver the same event more
+          // than once. One open linked task per parent task + type is enough.
+          if (entityType === "tasks" && entityId) {
+            const { data: alreadyCreatedForParent } = await supabase
+              .from("tasks")
+              .select("id")
+              .eq("parent_task_id", entityId)
+              .eq("type", taskType)
+              .eq("is_deleted", false)
+              .not("status", "in", ["Completed", "Cancelled"])
+              .maybeSingle();
+            if (alreadyCreatedForParent) {
+              return {
+                status: "success",
+                skipped: true,
+                reason: "already_created_for_parent_task",
+                details: "Task already created for this parent task — skipped duplicate creation",
+              };
+            }
+          }
+        }
 
         // Link to trigger entity if configured
         if (config.link_to_trigger && entityId) {
@@ -918,6 +1015,26 @@ async function executeAction(
         if (target === "trigger_record") {
           const tableName = ENTITY_TABLE_MAP[entityType] || entityType;
 
+          // Skip guard: never overwrite a protected value on the trigger row.
+          const triggerRecord = newRow as Record<string, unknown>;
+          const triggerIsLead = tableName === "leads" || entityType === "leads";
+          if (shouldSkipFieldUpdate(triggerRecord[field], config.skip_if_current_values, {
+            isLeadStatus: triggerIsLead && field === "status",
+            deletedAt: triggerRecord.deleted_at,
+            isConverted: triggerRecord.is_converted,
+          })) {
+            return {
+              status: "success",
+              skipped: true,
+              reason: triggerIsLead && triggerRecord.is_converted === true
+                ? "lead_already_converted"
+                : triggerIsLead && triggerRecord.deleted_at != null
+                  ? "lead_soft_deleted"
+                  : `skip_if_current_values:${String(triggerRecord[field] ?? "")}`,
+              details: `Skipped: ${tableName}.${field} is "${String(triggerRecord[field] ?? "")}"`,
+            };
+          }
+
           // Capture old value before update (for status changes)
           let oldValue: string | null = null;
           if (field === "status" && entityType === "lead") {
@@ -969,18 +1086,49 @@ async function executeAction(
             return { status: "success", details: `No ${relatedField} on trigger row — skipped` };
           }
           const relatedTable = ENTITY_TABLE_MAP[relatedType] || relatedType;
+          const relatedIsLead = relatedTable === "leads" ||
+            relatedType.trim().toLowerCase() === "lead" ||
+            relatedType.trim().toLowerCase() === "leads";
+          const isLeadStatusField = relatedIsLead && field === "status";
+          const skipValues = config.skip_if_current_values;
+          const hasSkipValues = Array.isArray(skipValues) && skipValues.length > 0;
 
           // Optional guard: only update when current value matches expected_current_value
           const expectedCurrent = config.expected_current_value;
-          if (expectedCurrent !== undefined && expectedCurrent !== null && expectedCurrent !== "") {
+          const needsCurrentValue = (expectedCurrent !== undefined && expectedCurrent !== null && expectedCurrent !== "") ||
+            hasSkipValues || isLeadStatusField;
+
+          if (needsCurrentValue) {
+            const selectColumns = relatedIsLead ? `${field}, deleted_at, is_converted` : field;
             const { data: currentRow } = await supabase
               .from(relatedTable)
-              .select(field)
+              .select(selectColumns)
               .eq("id", relatedId)
               .maybeSingle();
-            const currentVal = currentRow ? (currentRow as Record<string, unknown>)[field] : undefined;
-            if (String(currentVal ?? "") !== String(expectedCurrent)) {
+            const row = (currentRow ?? {}) as Record<string, unknown>;
+            const currentVal = currentRow ? row[field] : undefined;
+            if (
+              expectedCurrent !== undefined && expectedCurrent !== null && expectedCurrent !== "" &&
+              String(currentVal ?? "") !== String(expectedCurrent)
+            ) {
               return { status: "success", details: `Skipped: ${field} is "${currentVal}", expected "${expectedCurrent}"` };
+            }
+            if (shouldSkipFieldUpdate(currentVal, skipValues, {
+              isLeadStatus: isLeadStatusField,
+              deletedAt: row.deleted_at,
+              isConverted: row.is_converted,
+            })) {
+              const skipReason = isLeadStatusField && row.is_converted === true
+                ? "lead_already_converted"
+                : isLeadStatusField && row.deleted_at != null
+                  ? "lead_soft_deleted"
+                  : `skip_if_current_values:${String(currentVal ?? "")}`;
+              return {
+                status: "success",
+                skipped: true,
+                reason: skipReason,
+                details: `Skipped: ${relatedTable}.${field} is "${String(currentVal ?? "")}"`,
+              };
             }
           }
 
@@ -1378,6 +1526,8 @@ Deno.serve(async (req) => {
           details: result.details,
           error: result.error,
           created_record_id: result.created_record_id,
+          skipped: result.skipped === true,
+          reason: result.reason,
         });
 
         if (result.status === "success") succeeded++;

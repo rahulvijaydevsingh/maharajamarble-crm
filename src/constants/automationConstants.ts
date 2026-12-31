@@ -22,6 +22,7 @@ export const LEAD_STATUS_FIELD_OPTIONS = [
   { value: "in-progress", label: "In Progress" },
   { value: "negotiation", label: "Negotiation" },
   { value: "quoted", label: "Quoted" },
+  { value: "deal_ready", label: "Deal Ready" },
   { value: "on-hold", label: "On Hold" },
   { value: "pending_lost", label: "Pending Lost" },
   { value: "won", label: "Won" },
@@ -343,6 +344,16 @@ export const ENTITY_FIELDS: Record<EntityType, EntityField[]> = {
     { name: "due_time", label: "Due Time", type: "text", editable: true },
     { name: "is_starred", label: "Starred", type: "boolean", editable: true },
     { name: "is_recurring", label: "Recurring", type: "boolean", editable: true },
+    { name: "deal_ready", label: "Deal Ready", type: "select", editable: true, options: [
+      { value: "true", label: "Yes" },
+      { value: "false", label: "No" },
+    ]},
+    { name: "next_action_type", label: "Next Action Type", type: "select", editable: true, options: [
+      { value: "reschedule", label: "Reschedule" },
+      { value: "follow_up", label: "Follow Up" },
+      { value: "convert_to_deal", label: "Convert to Deal" },
+      { value: "none", label: "None" },
+    ]},
     { name: "reminder", label: "Reminder Enabled", type: "boolean", editable: true },
     { name: "reminder_time", label: "Reminder Time", type: "text", editable: true },
     { name: "related_entity_type", label: "Related Entity Type", type: "select", editable: true, options: [

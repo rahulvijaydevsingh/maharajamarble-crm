@@ -15,7 +15,16 @@ export function getIstOffsetDateString(daysOffset: number, baseDate: Date = new 
   return addDaysToDateString(getIstDateString(baseDate), daysOffset);
 }
 
-export type ConversionOption = 'convert_and_remove' | 'convert_and_keep';
+/**
+ * Every lead conversion is a full conversion: the lead becomes `won`,
+ * `is_converted: true`, gets `converted_at` and moves out of Active Leads.
+ *
+ * `convert_and_keep` is retired: it used to leave `is_converted: false` and
+ * keep the lead active, which created won/active orphans.
+ */
+export type ConversionOption = 'convert_and_remove';
+/** Retired option, kept only so legacy callers type-check; it executes as a full conversion. */
+export type LegacyConversionOption = 'convert_and_keep';
 export type DuplicateResolutionMode = 'create_new' | 'link_existing';
 
 export interface ConversionSourceOption {
@@ -290,18 +299,14 @@ export function buildUnifiedCustomerPayload(params: {
 
 /** Pure builder for the lead row update patch. */
 export function buildLeadConversionPatch(params: {
-  option: ConversionOption;
+  option?: ConversionOption | LegacyConversionOption;
   customerId: string;
   actorName: string;
   nowIso: string;
 }): Database['public']['Tables']['leads']['Update'] {
-  const { option, customerId, actorName, nowIso } = params;
-  if (option === 'convert_and_keep') {
-    return {
-      converted_to_customer_id: customerId,
-      updated_by: actorName,
-    };
-  }
+  const { customerId, actorName, nowIso } = params;
+  // A full conversion patch is written for every option, including the
+  // retired `convert_and_keep`, so no conversion can leave `is_converted: false`.
   return {
     is_converted: true,
     converted_at: nowIso,
@@ -560,14 +565,8 @@ export async function executeLeadConversion(
   }
 
   // Stage 4 — exact Desktop two-sweep relink and intent-based task routing.
-  // Option A (convert_and_keep): the lead stays active, so its open tasks stay untouched on the lead.
-  if (request.conversionOption === 'convert_and_keep') {
-    steps.push({
-      stage: 'relink_and_route_tasks',
-      status: 'skipped',
-      message: 'Lead remains active (convert_and_keep); existing lead tasks were left on the lead.',
-    });
-  } else {
+  // Every conversion runs this stage: converted leads always exit Active Leads.
+  {
     try {
       const salesTaskTypes = [
         'Follow-up Call',
@@ -809,9 +808,7 @@ export async function executeLeadConversion(
       activity_type: 'lead_converted',
       activity_category: 'conversion',
       title: 'Lead Linked to Existing Customer',
-      description: request.conversionOption === 'convert_and_remove'
-        ? `Lead #${request.lead.id.slice(0, 8)} - ${request.lead.name} linked to existing customer record ${customerId.slice(0, 8)} instead of creating a duplicate.`
-        : 'Lead linked to existing customer record. Lead remains active.',
+      description: `Lead #${request.lead.id.slice(0, 8)} - ${request.lead.name} linked to existing customer record ${customerId.slice(0, 8)} instead of creating a duplicate.`,
       metadata: {
         customer_id: customerId,
         conversion_type: 'link_to_existing',
@@ -833,14 +830,10 @@ export async function executeLeadConversion(
   } else {
     activityPayloads.push({
       lead_id: request.lead.id,
-      activity_type: request.conversionOption === 'convert_and_remove' ? 'lead_converted' : 'customer_created',
+      activity_type: 'lead_converted',
       activity_category: 'conversion',
-      title: request.conversionOption === 'convert_and_remove'
-        ? 'Lead Converted to Customer'
-        : 'Customer Created from Lead',
-      description: request.conversionOption === 'convert_and_remove'
-        ? `Lead #${request.lead.id.slice(0, 8)} - ${request.lead.name} converted to customer by user. Lead data transferred successfully.`
-        : 'Customer record created from lead. Lead remains active.',
+      title: 'Lead Converted to Customer',
+      description: `Lead #${request.lead.id.slice(0, 8)} - ${request.lead.name} converted to customer by user. Lead data transferred successfully.`,
       metadata: {
         customer_id: customerId,
         conversion_type: request.conversionOption,

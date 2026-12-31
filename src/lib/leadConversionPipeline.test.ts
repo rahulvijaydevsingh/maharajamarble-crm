@@ -353,7 +353,7 @@ describe('unified Lead → Customer conversion pipeline', () => {
     expect(result.warnings.some((warning) => warning.includes('edge function unavailable'))).toBe(true);
   });
 
-  it('writes exact remove-versus-keep lead patches', () => {
+  it('always writes the full conversion patch, including the retired keep option', () => {
     expect(
       buildLeadConversionPatch({
         option: 'convert_and_remove',
@@ -369,15 +369,20 @@ describe('unified Lead → Customer conversion pipeline', () => {
       updated_by: 'Alice Smith',
     });
 
+    // PR #193 (Decision 1A): convert_and_keep is retired and can never leave
+    // a lead with is_converted: false.
     expect(
       buildLeadConversionPatch({
-        option: 'convert_and_keep',
+        option: 'convert_and_keep' as unknown as 'convert_and_remove',
         customerId: 'customer-1',
         actorName: 'Alice Smith',
         nowIso: '2026-12-03T12:00:00.000Z',
       }),
     ).toEqual({
+      is_converted: true,
+      converted_at: '2026-12-03T12:00:00.000Z',
       converted_to_customer_id: 'customer-1',
+      status: 'won',
       updated_by: 'Alice Smith',
     });
   });
@@ -561,11 +566,17 @@ describe('unified Lead → Customer conversion pipeline', () => {
     expect(deps.importLeadFiles).not.toHaveBeenCalled();
   });
 
-  it('executes convert_and_keep end-to-end with only the link and updated_by patch', async () => {
+  it('executes the retired convert_and_keep option as a full conversion', async () => {
     const { deps, database } = makeDeps();
-    await executeLeadConversion(makeRequest({ conversionOption: 'convert_and_keep' }), deps);
+    await executeLeadConversion(
+      makeRequest({ conversionOption: 'convert_and_keep' as unknown as 'convert_and_remove' }),
+      deps,
+    );
     expect(database.leadUpdates[0]).toEqual({
+      is_converted: true,
+      converted_at: expect.any(String),
       converted_to_customer_id: 'customer-1',
+      status: 'won',
       updated_by: 'Alice Smith',
     });
     expect(database.events.indexOf('importLeadFiles')).toBeGreaterThan(
@@ -748,7 +759,7 @@ describe('unified Lead → Customer conversion pipeline', () => {
     expect(result.customerId).toBe('customer-1');
   });
 
-  it('skips task relinking and routing entirely for convert_and_keep (Option A)', async () => {
+  it('relinks and routes tasks even when the retired convert_and_keep option is passed', async () => {
     const { deps, database } = makeDeps({
       sweep1: [{ id: 'keep-task', type: 'Follow-up Call', status: 'Pending' }],
       sweep2: [{ id: 'keep-task', type: 'Follow-up Call', status: 'Pending' }],
@@ -756,21 +767,18 @@ describe('unified Lead → Customer conversion pipeline', () => {
     });
 
     const result = await executeLeadConversion(
-      makeRequest({ conversionOption: 'convert_and_keep' }),
+      makeRequest({ conversionOption: 'convert_and_keep' as unknown as 'convert_and_remove' }),
       deps,
     );
 
     expect(
-      database.queries.filter((query) => query.table === 'tasks' && query.operation === 'update'),
-    ).toHaveLength(0);
-    expect(database.taskStatusUpdates).toHaveLength(0);
-    expect(result.taskSummary.relinkedCount).toBe(0);
-    expect(result.taskSummary.autoCompletedCount).toBe(0);
-    expect(result.taskSummary.autoCancelledCount).toBe(0);
-    expect(result.taskSummary.preservedFeedbackCount).toBe(0);
+      database.queries.filter((query) => query.table === 'tasks' && query.operation === 'update').length,
+    ).toBeGreaterThan(0);
+    expect(database.taskStatusUpdates.length).toBeGreaterThan(0);
+    expect(result.taskSummary.relinkedCount).toBe(1);
+    expect(result.taskSummary.autoCompletedCount).toBe(1);
     expect(result.steps.find((step) => step.stage === 'relink_and_route_tasks')).toMatchObject({
-      status: 'skipped',
-      message: 'Lead remains active (convert_and_keep); existing lead tasks were left on the lead.',
+      status: 'completed',
     });
     expect(database.events.indexOf('importLeadFiles')).toBeGreaterThan(
       database.events.indexOf('leads.update'),

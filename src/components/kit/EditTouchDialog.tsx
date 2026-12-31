@@ -46,7 +46,7 @@ export function EditTouchDialog({
   const [assignedTo, setAssignedTo] = useState('');
   const { toast } = useToast();
 
-  const { staffMembers } = useActiveStaff();
+  const { staffMembers, loading: staffLoading } = useActiveStaff();
   const staffGroups = buildCanonicalStaffGroups(staffMembers);
   const assigneeTouchedRef = useRef(false);
 
@@ -62,14 +62,17 @@ export function EditTouchDialog({
   }, [touch]);
 
   // Normalize the assignee selector value without touching other fields.
+  // PR #189-F6: wait until the staff list finished loading. A late list must
+  // resolve against the saved assignee, never blank it and block Save.
   useEffect(() => {
     if (!touch) return;
+    if (staffLoading) return;
     setAssignedTo((current) => {
-      const resolved = resolveCanonicalStaffOptionName(staffMembers, current);
-      if (resolved) return resolved;
-      return assigneeTouchedRef.current ? current : '';
+      const base = assigneeTouchedRef.current ? current : (touch.assigned_to || '');
+      const resolved = resolveCanonicalStaffOptionName(staffMembers, base);
+      return resolved || base;
     });
-  }, [touch?.id, staffMembers]);
+  }, [touch?.id, touch?.assigned_to, staffMembers, staffLoading]);
 
   const handleSubmit = async () => {
     if (!scheduledDate) return;

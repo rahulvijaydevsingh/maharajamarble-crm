@@ -21,7 +21,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import {
   Select,
   SelectContent,
@@ -33,7 +32,6 @@ import { Textarea } from '@/components/ui/textarea';
 import { useToast } from '@/hooks/use-toast';
 import {
   formatConversionToastSummary,
-  type ConversionOption,
   type ConversionFollowUpInput,
   type DuplicateCustomerMatch,
   type LeadConversionSource,
@@ -41,7 +39,6 @@ import {
   getIstOffsetDateString,
 } from '@/lib/leadConversionPipeline';
 import { useLeadConversion } from '@/hooks/useLeadConversion';
-import { cn } from '@/lib/utils';
 
 interface AddToCustomerDialogProps {
   open: boolean;
@@ -87,7 +84,6 @@ export function AddToCustomerDialog({
   } = useLeadConversion();
   const { toast } = useToast();
 
-  const [conversionOption, setConversionOption] = useState<ConversionOption>('convert_and_remove');
   const [existingCustomer, setExistingCustomer] = useState<DuplicateCustomerMatch | null>(null);
   const [dupChoice, setDupChoice] = useState<DuplicateChoice | null>(null);
   const [dupCheckDone, setDupCheckDone] = useState(false);
@@ -109,7 +105,6 @@ export function AddToCustomerDialog({
 
   useEffect(() => {
     if (!open) return;
-    setConversionOption('convert_and_remove');
     setExistingCustomer(null);
     setDupChoice(null);
     setDupCheckDone(false);
@@ -236,7 +231,7 @@ export function AddToCustomerDialog({
           lead_source: leadData.lead_source,
           assigned_to: leadData.assigned_to,
         } satisfies LeadConversionSource,
-        conversionOption,
+        conversionOption: 'convert_and_remove',
         duplicateResolution: dupChoice || 'create_new',
         existingCustomerId: dupChoice === 'link_existing' ? existingCustomer?.id : null,
         existingCustomerName: dupChoice === 'link_existing' ? existingCustomer?.name : null,
@@ -350,44 +345,12 @@ export function AddToCustomerDialog({
           <section className="space-y-3">
             <div>
               <h3 className="text-sm font-semibold">Conversion Mode</h3>
-              <p className="text-xs text-muted-foreground">Choose whether the source lead remains visible after conversion.</p>
+              <p className="text-xs text-muted-foreground">
+                Converting moves this lead out of Active Leads: it becomes Won, is marked converted, and its
+                open tasks are relinked to the customer. Repeat orders can be opened anytime with Convert to Lead
+                on the Customer profile.
+              </p>
             </div>
-            <RadioGroup
-              value={conversionOption}
-              onValueChange={(value) => setConversionOption(value as ConversionOption)}
-              className="space-y-3"
-            >
-              <label
-                htmlFor="convert_remove"
-                className={cn(
-                  'flex cursor-pointer items-start gap-3 rounded-lg border-2 p-4 transition-colors',
-                  conversionOption === 'convert_and_remove' ? 'border-primary bg-primary/5' : 'border-border',
-                )}
-              >
-                <RadioGroupItem value="convert_and_remove" id="convert_remove" className="mt-1" />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-semibold">Convert & Remove from Leads</span>
-                  <span className="mt-1 block text-xs text-muted-foreground">
-                    Mark the lead as converted, set its status to Won, and move it out of the active Leads list.
-                  </span>
-                </span>
-              </label>
-              <label
-                htmlFor="convert_keep"
-                className={cn(
-                  'flex cursor-pointer items-start gap-3 rounded-lg border-2 p-4 transition-colors',
-                  conversionOption === 'convert_and_keep' ? 'border-primary bg-primary/5' : 'border-border',
-                )}
-              >
-                <RadioGroupItem value="convert_and_keep" id="convert_keep" className="mt-1" />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-sm font-semibold">Convert & Keep in Leads</span>
-                  <span className="mt-1 block text-xs text-muted-foreground">
-                    Create or link the customer while keeping the lead active and changing only its customer link and updated-by attribution.
-                  </span>
-                </span>
-              </label>
-            </RadioGroup>
           </section>
 
           <section className="rounded-lg border p-4">
@@ -560,9 +523,7 @@ export function AddToCustomerDialog({
           <div className="flex items-start gap-2 rounded-lg bg-muted/40 p-3 text-xs text-muted-foreground">
             <CheckCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              {conversionOption === 'convert_and_keep'
-                ? 'Existing lead tasks remain active on this lead.'
-                : 'Existing lead tasks will be relinked to the customer and open sales tasks routed automatically.'}
+              Existing lead tasks will be relinked to the customer and open sales tasks routed automatically.
             </span>
           </div>
         </div>

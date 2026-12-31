@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useCallback, useRef } from "react"
 import { formatDateOnlyLocal, parseCalendarDateLocal } from "@/lib/dateRange";
 import { buildDynamicFilterOptions } from "@/lib/filterOptions";
 import { filterOptionLabel } from "@/lib/filterOptionLabels";
+import { isManualLeadStatusSelectable, MANUAL_WON_BLOCKED_HINT } from "@/lib/leadStatusOptions";
 import { buildAssigneeFilterOptions, UNASSIGNED_FILTER_VALUE } from "@/lib/staffIdentity";
 import { evaluateSavedFilter, normalizeSavedFilterConfig } from "@/lib/savedFilterEvaluation";
 import { useNavigate, useSearchParams } from "react-router-dom";
@@ -175,6 +176,7 @@ const statuses: Record<string, { label: string; className: string }> = {
   'new': { label: 'New', className: 'bg-blue-50 text-blue-600 hover:bg-blue-50' },
   'in-progress': { label: 'In Progress', className: 'bg-yellow-50 text-yellow-600 hover:bg-yellow-50' },
   'quoted': { label: 'Quoted', className: 'bg-purple-50 text-purple-600 hover:bg-purple-50' },
+  'deal_ready': { label: 'Deal Ready', className: 'bg-teal-50 text-teal-700 hover:bg-teal-50' },
   'won': { label: 'Won', className: 'bg-green-50 text-green-600 hover:bg-green-50' },
   'pending_lost': { label: 'Pending Approval', className: 'bg-violet-50 text-violet-600 hover:bg-violet-50' },
   'lost': { label: 'Lost', className: 'bg-red-50 text-red-600 hover:bg-red-50' },
@@ -1465,16 +1467,21 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
           {bulkActionType !== "delete" && bulkActionType !== "convert_customer" && (
             <div className="py-4">
               {bulkActionType === "status" && (
-                <Select value={bulkActionValue} onValueChange={setBulkActionValue}>
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {Object.entries(statuses).map(([key, { label }]) => (
-                      <SelectItem key={key} value={key}>{label}</SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <div className="space-y-2">
+                  <Select value={bulkActionValue} onValueChange={setBulkActionValue}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select status" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {Object.entries(statuses)
+                        .filter(([key]) => isManualLeadStatusSelectable(key, null))
+                        .map(([key, { label }]) => (
+                          <SelectItem key={key} value={key}>{label}</SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">{MANUAL_WON_BLOCKED_HINT}</p>
+                </div>
               )}
               {bulkActionType === "priority" && (
                 <Select value={bulkActionValue} onValueChange={setBulkActionValue}>
