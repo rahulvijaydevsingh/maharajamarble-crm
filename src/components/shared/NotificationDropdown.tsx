@@ -155,21 +155,19 @@ export function NotificationDropdown() {
       return;
     }
     if (action.kind === 'profile_window') {
-      const request = {
-        entityType: action.entityType,
-        entityId: action.entityId,
-        title: notification.title || undefined,
-        mode: 'view' as const,
-      };
       if (action.entityType === 'task') {
         openTask(action.entityId);
+        return;
       }
       openProfileWindowOrFallback(
         openProfileWindow,
-        request,
-        action.entityType === 'lead'
-          ? `/leads?view=${encodeURIComponent(action.entityId)}`
-          : `/tasks?view=${encodeURIComponent(action.entityId)}`,
+        {
+          entityType: action.entityType,
+          entityId: action.entityId,
+          title: notification.title || undefined,
+          mode: 'view' as const,
+        },
+        `/leads?view=${encodeURIComponent(action.entityId)}`,
         (url) => navigate(url),
       );
       return;

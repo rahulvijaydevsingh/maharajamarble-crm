@@ -1031,11 +1031,14 @@ export function TaskDetailView({
               return normalized.length > 0 && (normalized === actorName || normalized === actorEmail || normalized === actorId);
             };
             const linkedLead = linkedLeadId ? leads.find((lead) => lead.id === linkedLeadId) : null;
+            const linkedLeadAssignedTo =
+              linkedLead?.assigned_to ??
+              (task as { lead?: { assigned_to?: string | null } | null }).lead?.assigned_to;
             const canGrant = canActorGrantShareAccess({
               actor: {
                 role,
                 isActive: true,
-                isLeadOwner: matchesActor(linkedLead?.assigned_to),
+                isLeadOwner: matchesActor(linkedLeadAssignedTo),
                 isTaskAssignee: matchesActor(task.assigned_to),
                 isTaskCreator: matchesActor(task.created_by),
               },

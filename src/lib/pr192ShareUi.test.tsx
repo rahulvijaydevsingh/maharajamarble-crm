@@ -186,6 +186,43 @@ describe("ShareCrmDialog", () => {
     );
   });
 
+  it("fails closed and stays open when the share RPC reports failure", async () => {
+    shareCrmEntitiesMock.mockResolvedValue({
+      success: false,
+      entityType: "lead",
+      sharedEntityCount: 0,
+      recipientCount: 0,
+      skippedRecipientCount: 0,
+      skippedRecipientIds: [],
+      accessGrantsSkipped: 0,
+      entityShareCount: 0,
+      messageCount: 0,
+      notificationCount: 0,
+    });
+    const onShared = vi.fn();
+    const onOpenChange = vi.fn();
+    render(
+      <ShareCrmDialog
+        open
+        onOpenChange={onOpenChange}
+        entityType="lead"
+        items={[{ id: "lead-1", label: "Aarav Mehta" }]}
+        canGrantAccess={false}
+        onShared={onShared}
+      />,
+    );
+    fireEvent.click(screen.getByLabelText("Select Riya Shah"));
+    fireEvent.click(screen.getByRole("button", { name: /^Share$/ }));
+
+    await waitFor(() => expect(shareCrmEntitiesMock).toHaveBeenCalledTimes(1));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Could not complete share. Please try again.");
+    expect(screen.getByText("SHARE LEAD")).toBeTruthy();
+    expect(onShared).not.toHaveBeenCalled();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(toastMock).not.toHaveBeenCalled();
+  });
+
   it("blocks submission without recipients", () => {
     render(
       <ShareCrmDialog

@@ -66,6 +66,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { useZLayer } from '@/contexts/ZLayerContext';
 import { ShareCrmDialog } from '@/components/shared/ShareCrmDialog';
 import { canActorGrantShareAccess } from '@/lib/crmShare';
+import { canManageLostLeadArchive } from '@/lib/lostLeadDeepLink';
 import { Share2 } from 'lucide-react';
 
 type ConversionAwareLead = Lead & {
@@ -201,6 +202,9 @@ export function LeadDetailView({
 
   // Get the fresh lead data from the leads array (to ensure we have latest after refetch)
   const currentLead = (leads.find(l => l.id === lead?.id) || lead) as ConversionAwareLead | null;
+  const isLostLead = Boolean(isArchived || String(currentLead?.status ?? "").trim().toLowerCase() === "lost");
+  const canManageArchivedLead = canManageLostLeadArchive(role, isAdmin());
+  const canMutateLostLead = !isLostLead || canManageArchivedLead;
   const conversionAction = currentLead
     ? getLeadConversionAction(currentLead, hasPermission('leads.convert'), Boolean(onConvertToCustomer))
     : 'hidden';
@@ -283,14 +287,15 @@ export function LeadDetailView({
     if (currentLead && !initialEditHandledRef.current) {
       // Archived leads and unauthorized roles must never be auto-entered
       // into Edit mode by an initialMode="edit" deep link.
+      if (!canMutateLostLead) return;
       if (isArchived || !canManageLeadFields) return;
       initialEditHandledRef.current = true;
       setIsEditing(true);
     }
-  }, [currentLead, initialMode, isArchived, canManageLeadFields]);
+  }, [currentLead, initialMode, isArchived, canManageLeadFields, canMutateLostLead]);
 
   const handleEditClick = () => {
-    if (isArchived) return;
+    if (isArchived || !canMutateLostLead) return;
     setIsEditing(true);
   };
 
@@ -524,7 +529,7 @@ export function LeadDetailView({
                   </Button>
                 )}
 
-                {canManageLeadFields && !isArchived && <Button variant="outline" size="sm" className="h-7" onClick={handleEditClick}>
+                {canManageLeadFields && !isArchived && canMutateLostLead && <Button variant="outline" size="sm" className="h-7" onClick={handleEditClick}>
                   <Edit className="h-4 w-4 mr-1" />
                   Edit
                 </Button>}
@@ -539,7 +544,7 @@ export function LeadDetailView({
                   Print
                 </Button>
 
-                {conversionAction === 'converted' ? (
+                {canMutateLostLead && (conversionAction === 'converted' ? (
                   <Button size="sm" variant="outline" className="h-7" disabled title="This lead already has a customer record">
                     <UserPlus className="h-4 w-4 mr-1" />
                     Converted to Customer
@@ -553,7 +558,7 @@ export function LeadDetailView({
                     <UserPlus className="h-4 w-4 mr-1" />
                     Convert to Customer
                   </Button>
-                )}
+                ))}
 
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
@@ -563,14 +568,16 @@ export function LeadDetailView({
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end" className="z-[130]">
-                    {canManageLeadFields && !isArchived && <DropdownMenuItem onClick={handleEditClick}>
+                    {canManageLeadFields && !isArchived && canMutateLostLead && <DropdownMenuItem onClick={handleEditClick}>
                       <Edit className="h-4 w-4 mr-2" />
                       Edit Lead
                     </DropdownMenuItem>}
-                    <DropdownMenuItem>
-                      <Copy className="h-4 w-4 mr-2" />
-                      Duplicate
-                    </DropdownMenuItem>
+                    {canMutateLostLead && (
+                      <DropdownMenuItem>
+                        <Copy className="h-4 w-4 mr-2" />
+                        Duplicate
+                      </DropdownMenuItem>
+                    )}
                     <DropdownMenuItem>
                       <Mail className="h-4 w-4 mr-2" />
                       Send Email
@@ -580,13 +587,13 @@ export function LeadDetailView({
                       Export
                     </DropdownMenuItem>
                     <DropdownMenuSeparator />
-                    {canManageLeadFields && !['won', 'lost', 'deleted', 'pending_lost'].includes(currentLead.status) && (
+                    {canManageLeadFields && canMutateLostLead && !['won', 'lost', 'deleted', 'pending_lost'].includes(currentLead.status) && (
                       <DropdownMenuItem onClick={() => setMarkLostOpen(true)}>
                         <XOctagon className="h-4 w-4 mr-2" />
                         Mark as Lost
                       </DropdownMenuItem>
                     )}
-                    {onDelete && isAdmin() && !['deleted'].includes(currentLead.status) && (
+                    {onDelete && isAdmin() && canMutateLostLead && !['deleted'].includes(currentLead.status) && (
                       <DropdownMenuItem
                         className="text-destructive"
                         onClick={() => onDelete(currentLead.id)}
@@ -630,7 +637,7 @@ export function LeadDetailView({
                 </Button>
               )}
 
-              {canManageLeadFields && !isArchived && <Button variant="outline" size="sm" onClick={handleEditClick}>
+              {canManageLeadFields && !isArchived && canMutateLostLead && <Button variant="outline" size="sm" onClick={handleEditClick}>
                 <Edit className="h-4 w-4 mr-1" />
                 Edit
               </Button>}
@@ -640,7 +647,7 @@ export function LeadDetailView({
                 Print
               </Button>
 
-              {conversionAction === 'converted' ? (
+              {canMutateLostLead && (conversionAction === 'converted' ? (
                 <Button size="sm" variant="outline" disabled title="This lead already has a customer record">
                   <UserPlus className="h-4 w-4 mr-1" />
                   Converted to Customer
@@ -654,7 +661,7 @@ export function LeadDetailView({
                   <UserPlus className="h-4 w-4 mr-1" />
                   Convert to Customer
                 </Button>
-              )}
+              ))}
 
               <Button variant="outline" size="sm" onClick={() => setShareOpen(true)}>
                 <Share2 className="h-4 w-4 mr-1" />
@@ -669,14 +676,16 @@ export function LeadDetailView({
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="z-[130]">
-                  {canManageLeadFields && !isArchived && <DropdownMenuItem onClick={handleEditClick}>
+                  {canManageLeadFields && !isArchived && canMutateLostLead && <DropdownMenuItem onClick={handleEditClick}>
                     <Edit className="h-4 w-4 mr-2" />
                     Edit Lead
                   </DropdownMenuItem>}
-                  <DropdownMenuItem>
-                    <Copy className="h-4 w-4 mr-2" />
-                    Duplicate
-                  </DropdownMenuItem>
+                  {canMutateLostLead && (
+                    <DropdownMenuItem>
+                      <Copy className="h-4 w-4 mr-2" />
+                      Duplicate
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem>
                     <Mail className="h-4 w-4 mr-2" />
                     Send Email
@@ -686,13 +695,13 @@ export function LeadDetailView({
                     Export
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  {canManageLeadFields && !['won', 'lost', 'deleted', 'pending_lost'].includes(currentLead.status) && (
+                  {canManageLeadFields && canMutateLostLead && !['won', 'lost', 'deleted', 'pending_lost'].includes(currentLead.status) && (
                     <DropdownMenuItem onClick={() => setMarkLostOpen(true)}>
                       <XOctagon className="h-4 w-4 mr-2" />
                       Mark as Lost
                     </DropdownMenuItem>
                   )}
-                  {onDelete && isAdmin() && !['deleted'].includes(currentLead.status) && (
+                  {onDelete && isAdmin() && canMutateLostLead && !['deleted'].includes(currentLead.status) && (
                     <DropdownMenuItem
                       className="text-destructive"
                       onClick={() => onDelete(currentLead.id)}

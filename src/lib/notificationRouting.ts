@@ -29,8 +29,12 @@ export function resolveDesktopNotificationAction(
   }
 
   if (entityType === "lead" || entityType === "leads") {
-    const text = `${notification.title ?? ""} ${notification.message ?? ""}`.toLowerCase();
-    if (/pending|approval|lost/.test(text)) {
+    const titleLower = String(notification.title ?? "").trim().toLowerCase();
+    const isShareOrCollaboratorAlert = /(lead|task) shared with you|collaborator activity on your lead/i.test(titleLower);
+    const isPendingLostApproval =
+      !isShareOrCollaboratorAlert &&
+      /\bpending[\s_-]?lost\b|lost.*approval|approval.*lost|pending.*lost/.test(titleLower);
+    if (isPendingLostApproval) {
       return { kind: "route", url: "/leads?status=pending_lost" };
     }
     if (entityId) return { kind: "profile_window", entityType: "lead", entityId };

@@ -477,7 +477,7 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
               type="button"
               onClick={() => onOpenChange(false)}
               aria-label="Close new lead form"
-              className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md hover:bg-primary-foreground/10"
+              className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md hover:bg-primary-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-primary"
             >
               <X className="h-4 w-4 pointer-events-none" />
             </button>

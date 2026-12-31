@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { ShareCrmDialog } from "@/components/shared/ShareCrmDialog";
 import { canActorGrantShareAccess } from "@/lib/crmShare";
+import { isEntityTypeMatch } from "@/lib/entityType";
 import { useAuth } from "@/contexts/AuthContext";
 import { Share2 } from "lucide-react";
 import { formatDateOnlyLocal, parseCalendarDateLocal } from "@/lib/dateRange";
@@ -2178,26 +2179,22 @@ export function EnhancedTaskTable({
           return normalized.length > 0 && (normalized === actorName || normalized === actorEmail || normalized === actorId);
         };
         const selectedTaskRows = tasks.filter((task) => selectedTasks.includes(task.id));
-        const allLeadLinked = selectedTaskRows.length > 0 && selectedTaskRows.every((task) => Boolean(task.lead_id || task.related_entity_type?.toLowerCase() === "lead"));
-        const allTaskAssignedOrCreated = selectedTaskRows.length > 0 && selectedTaskRows.every((task) => matchesActor(task.assigned_to) || matchesActor(task.created_by));
-        const canGrantForTasks = selectedTaskRows.length > 0 && selectedTaskRows.every((task) => {
-          const linkedLeadId = task.lead_id ?? (task.related_entity_type?.toLowerCase() === "lead" ? task.related_entity_id : null);
-          if (linkedLeadId) {
-            const lead = leads.find((item) => item.id === linkedLeadId);
-            return matchesActor(lead?.assigned_to);
-          }
-          return matchesActor(task.assigned_to) || matchesActor(task.created_by);
-        });
-        const canGrant = canActorGrantShareAccess({
-          actor: {
-            role,
-            isActive: true,
-            isLeadOwner: allLeadLinked && canGrantForTasks,
-            isTaskAssignee: allTaskAssignedOrCreated,
-            isTaskCreator: allTaskAssignedOrCreated,
-          },
-          entityType: "task",
-          isLeadLinkedTask: allLeadLinked,
+        const canGrant = selectedTaskRows.length > 0 && selectedTaskRows.every((task) => {
+          const linkedLeadId = task.lead_id ?? (isEntityTypeMatch(task.related_entity_type, "lead") ? task.related_entity_id : null);
+          const leadAssignedTo =
+            leads.find((item) => item.id === linkedLeadId)?.assigned_to ??
+            (task as { lead?: { assigned_to?: string | null } | null }).lead?.assigned_to;
+          return canActorGrantShareAccess({
+            actor: {
+              role,
+              isActive: true,
+              isLeadOwner: matchesActor(leadAssignedTo),
+              isTaskAssignee: matchesActor(task.assigned_to),
+              isTaskCreator: matchesActor(task.created_by),
+            },
+            entityType: "task",
+            isLeadLinkedTask: Boolean(linkedLeadId),
+          });
         });
         return (
           <ShareCrmDialog

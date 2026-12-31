@@ -135,6 +135,10 @@ export function ShareCrmDialog({
         customDateIst: customDate,
         customTimeIst: customTime,
       });
+      if (result.success !== true) {
+        setError("Could not complete share. Please try again.");
+        return;
+      }
       const extras: string[] = [];
       if (result.skippedRecipientCount > 0) {
         extras.push(`${result.skippedRecipientCount} recipient${result.skippedRecipientCount === 1 ? "" : "s"} skipped`);
@@ -145,7 +149,6 @@ export function ShareCrmDialog({
       toast({
         title: items.length > 1 ? "Items shared" : `${entityType === "lead" ? "Lead" : "Task"} shared`,
         description: `Shared with ${result.recipientCount || recipientIds.length} staff member${(result.recipientCount || recipientIds.length) === 1 ? "" : "s"}.${extras.length ? ` ${extras.join(" · ")}.` : ""}`,
-        variant: result.success === false ? "destructive" : undefined,
       });
       onOpenChange(false);
       onShared?.();
@@ -162,7 +165,7 @@ export function ShareCrmDialog({
         className="z-[115] max-w-2xl max-h-[90vh] p-0 overflow-hidden flex flex-col rounded-[10px] gap-0 [&>button]:hidden"
         overlayClassName="z-[115]"
       >
-        <div className="h-[40px] shrink-0 bg-primary text-primary-foreground border-t-2 border-t-accent px-3 flex items-center justify-between gap-2">
+        <div className="min-h-[44px] sm:h-[40px] shrink-0 bg-primary text-primary-foreground border-t-2 border-t-accent px-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <span className="inline-flex items-center rounded-full bg-accent/20 text-accent px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider">
               {title}
@@ -175,7 +178,7 @@ export function ShareCrmDialog({
             type="button"
             onClick={() => onOpenChange(false)}
             aria-label="Close share dialog"
-            className="min-w-[28px] min-h-[28px] inline-flex items-center justify-center rounded-md hover:bg-primary-foreground/10"
+            className="min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px] inline-flex items-center justify-center rounded-md hover:bg-primary-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-primary"
           >
             <X className="h-4 w-4 pointer-events-none" />
           </button>

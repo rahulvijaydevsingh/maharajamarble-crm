@@ -12,6 +12,7 @@ import {
   resolveDesktopNotificationAction,
 } from "./notificationRouting";
 import { resolveAlertTargetRoute } from "@/mobile/lib/mobileNotifications";
+import { canActorGrantShareAccess } from "./crmShare";
 import { DEFAULT_WINDOW_WIDTH } from "./desktopWindows";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -71,7 +72,12 @@ describe("CallOutcomeSheet task context helpers", () => {
 
     const people = readSource("src/mobile/screens/PeopleScreens.tsx");
     expect(people).toContain("sourceTaskId");
-    expect(people).toContain("sourceTaskId: entityType === 'lead' ? sourceTaskId : null");
+    expect(people).not.toContain("sourceTaskId: entityType === 'lead' ? sourceTaskId : null");
+    expect(people).toContain("entityName,\n                    phone: entityPhone,\n                    sourceTaskId,");
+    expect(people).toContain("target={{ entityType, entityId, entityName: contact.name, sourceTaskId }}");
+    expect(people).toContain("target={{ entityType: 'customer', entityId: customer.id, entityName: customer.full_name, sourceTaskId }}");
+    expect(people).toContain("target={{ entityType: 'customer', entityId: customer.id, entityName: customer.full_name, sourceTaskId }}");
+    expect(people).toContain("target={{ entityType: 'professional', entityId: professional.id, entityName: professional.full_name, sourceTaskId }}");
 
     const types = readSource("src/mobile/types/crmTypes.ts");
     expect(types).toContain("sourceTaskId?: string | null;");
@@ -92,9 +98,11 @@ describe("Lost leads archive access", () => {
     expect(canManageLostLeadArchive(null, false)).toBe(false);
   });
 
-  it("unlocks the Archive tab for all active staff behind roleResolved", () => {
+  it("unlocks the Archive tab for working staff roles behind roleResolved and excludes sales_viewer", () => {
     const leads = readSource("src/pages/Leads.tsx");
-    expect(leads).toContain("const canSeeArchive = roleResolved;");
+    const archiveGate = 'const canSeeArchive = roleResolved && (isAdmin() || role === "manager" || role === "sales_user" || role === "field_agent");';
+    expect(leads).toContain(archiveGate);
+    expect(archiveGate).not.toContain("sales_viewer");
     expect(leads).toContain("if (!roleResolved) return;");
 
     const archive = readSource("src/components/leads/LeadArchive.tsx");
@@ -105,12 +113,22 @@ describe("Lost leads archive access", () => {
     expect(archive).toContain("fetchAllPages");
   });
 
-  it("adds the mobile Lost pill with an RLS-scoped on-demand query", () => {
+  it("adds the mobile Lost pill with paginated, ordered on-demand loading and error recovery", () => {
     const people = readSource("src/mobile/screens/PeopleScreens.tsx");
     expect(people).toContain("if (filter !== 'lost') return undefined;");
     expect(people).toContain(".eq('status', 'lost')");
     expect(people).toContain(".is('deleted_at', null)");
-    expect(people).toContain("{ id: 'lost', label: 'Lost', count: lostLeads.length }");
+    expect(people).toContain("fetchAllPages");
+    expect(people).toContain(".order('updated_at', { ascending: false })");
+    expect(people).toContain(".order('id', { ascending: true })");
+    expect(people).toContain("lostReloadSeq");
+    expect(people).toContain("setLostError('Could not load lost leads. Please try again.')");
+    expect(people).toContain("count: lostLoaded ? lostLeads.length : undefined");
+    expect(people).toContain("typeof pill.count === 'number'");
+    expect(people).toContain("role=\"alert\"");
+    expect(people).toContain("setLostReloadSeq((value) => value + 1);");
+    expect(people).toContain("Retry");
+    expect(people).toContain("min-h-[44px] rounded-[10px] bg-primary px-4");
   });
 });
 
@@ -144,6 +162,25 @@ describe("Notification routing", () => {
     ).toEqual({ kind: "route", url: "/leads?status=pending_lost" });
   });
 
+  it("does not let share notes hijack share and collaborator alerts", () => {
+    expect(
+      resolveDesktopNotificationAction({
+        entity_type: "lead",
+        entity_id: "lead-5",
+        title: "Special Attention: Lead shared with you",
+        message: "Note: follow up on pending lost docs",
+      }),
+    ).toEqual({ kind: "profile_window", entityType: "lead", entityId: "lead-5" });
+    expect(
+      resolveDesktopNotificationAction({
+        entity_type: "lead",
+        entity_id: "lead-6",
+        title: "Collaborator activity on your lead",
+        message: "pending lost approval is not relevant",
+      }),
+    ).toEqual({ kind: "profile_window", entityType: "lead", entityId: "lead-6" });
+  });
+
   it("detects urgent notifications for Special Attention badges", () => {
     expect(isUrgentNotification({ priority: "urgent" })).toBe(true);
     expect(isUrgentNotification({ priority: "high" })).toBe(false);
@@ -155,6 +192,9 @@ describe("Notification routing", () => {
     expect(dropdown).toContain("resolveDesktopNotificationAction");
     expect(dropdown).toContain("openProfileWindowOrFallback");
     expect(dropdown).toContain("Special Attention");
+    expect(dropdown).toContain("if (action.entityType === 'task') {\n        openTask(action.entityId);\n        return;\n      }");
+    expect(dropdown).toContain("`/leads?view=${encodeURIComponent(action.entityId)}`");
+    expect(dropdown).not.toContain("`/tasks?view=${encodeURIComponent(action.entityId)}`");
 
     const messages = readSource("src/pages/Messages.tsx");
     expect(messages).toContain('searchParams.get("conversation")');
@@ -283,8 +323,11 @@ describe("Floating window fixes and z-index ladder contract", () => {
     expect(share).toContain("SHARE LEAD");
     expect(share).toContain("SHARE TASK");
     expect(share).toContain("BULK SHARE");
-    expect(share).toContain("min-w-[28px] min-h-[28px]");
+    expect(share).toContain("min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px]");
+    expect(share).toContain("min-h-[44px] sm:h-[40px]");
     expect(share).toContain("bg-accent/20 text-accent");
+    expect(share).toContain("Could not complete share. Please try again.");
+    expect(share).not.toContain('variant: result.success === false ? "destructive" : undefined,');
     expect(share).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
 
     expect(readSource("src/components/leads/MarkAsLostDialog.tsx")).toContain(
@@ -296,5 +339,103 @@ describe("Floating window fixes and z-index ladder contract", () => {
     expect(readSource("src/components/tasks/TaskDetailView.tsx")).toContain(
       'overlayClassName="z-[130]"',
     );
+  });
+});
+
+describe("PR 192 audit polish regressions", () => {
+  const focusRing = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-primary";
+  const countOccurrences = (source: string, needle: string) => source.split(needle).length - 1;
+
+  it("uses effectiveTaskId for CallOutcomeSheet follow-up and handoff gating", () => {
+    const daily = readSource("src/mobile/screens/DailyWorkScreens.tsx");
+    expect(daily).toContain("const shouldCreateFollowUp = canEditTasks && (effectiveTaskId");
+    expect(daily).toContain("effectiveTaskId && canEditTasks && taskAction === 'complete' &&");
+    expect(daily).not.toContain("const shouldCreateFollowUp = canEditTasks && (target.taskId");
+    expect(daily).not.toContain("target.taskId && canEditTasks && taskAction === 'complete'");
+  });
+
+  it("keys the CallOutcomeSheet session by sourceTaskId and resolves the initial task directly", () => {
+    const daily = readSource("src/mobile/screens/DailyWorkScreens.tsx");
+    expect(daily).toContain("`${mode}:${target.taskId ?? 'no-task'}:${target.sourceTaskId ?? ''}:${target.entityType}:${target.entityId}`");
+    expect(daily).toContain("sourceTaskId: initTarget.sourceTaskId");
+    expect(daily).toContain("tasksRef.current.find((item) => item.id === initialResolvedTaskId)");
+  });
+
+  it("resets and re-derives selector state when the open task changes", () => {
+    const daily = readSource("src/mobile/screens/DailyWorkScreens.tsx");
+    expect(daily).toContain("onChange={(event) => handleOpenTaskSelectChange(event.target.value)}");
+    expect(daily).toContain("setSelectedOpenTaskId(nextTaskId);");
+    expect(daily).toContain("setSaveError(null);");
+    expect(daily).toContain("setTaskAction(nextTaskId && canEditTasks ? 'reschedule' : 'keep_open');");
+    expect(daily).toContain("setNextStep(requiresLeadNextStep ? 'create' : 'none');");
+    expect(daily).toContain("setRescheduleReason('');");
+    expect(daily).toContain("setReminderAlarm(chosenTask.reminder ?? defaultRemindersEnabled);");
+  });
+
+  it("gates desktop lost-lead mutations behind canManageLostLeadArchive", () => {
+    const leadDetail = readSource("src/components/leads/LeadDetailView.tsx");
+    expect(leadDetail).toContain('const isLostLead = Boolean(isArchived || String(currentLead?.status ?? "").trim().toLowerCase() === "lost");');
+    expect(leadDetail).toContain("const canManageArchivedLead = canManageLostLeadArchive(role, isAdmin());");
+    expect(leadDetail).toContain("const canMutateLostLead = !isLostLead || canManageArchivedLead;");
+    expect(countOccurrences(leadDetail, "canManageLeadFields && !isArchived && canMutateLostLead")).toBeGreaterThanOrEqual(4);
+    expect(countOccurrences(leadDetail, "{canMutateLostLead && (conversionAction === 'converted' ? (")).toBe(2);
+    expect(countOccurrences(leadDetail, "{canMutateLostLead && (\n")).toBe(2);
+    expect(countOccurrences(leadDetail, "canManageLeadFields && canMutateLostLead && !['won', 'lost', 'deleted', 'pending_lost']")).toBe(2);
+    expect(countOccurrences(leadDetail, "onDelete && isAdmin() && canMutateLostLead && !['deleted']")).toBe(2);
+    expect(leadDetail).toContain("<Share2 className=\"h-4 w-4 mr-1\" />");
+  });
+
+  it("gates mobile lost-lead edit and lifecycle controls while keeping read actions", () => {
+    const people = readSource("src/mobile/screens/PeopleScreens.tsx");
+    expect(people).toContain("const isLostLead = Boolean(lead && String(lead.status ?? '').trim().toLowerCase() === 'lost');");
+    expect(people).toContain("const canManageArchivedLead = canManageLostLeadArchive(role, checkIsAdmin());");
+    expect(people).toContain("disabled={entityType === 'lead' && (!canManageLeadFields || (isLostLead && !canManageArchivedLead))}");
+    expect(people).toContain("{lead && canManageLeadFields && (!isLostLead || canManageArchivedLead) && (conversionAction !== 'hidden' || canMarkLost) ? (");
+    expect(people).toContain("if (isLostLead && !canManageArchivedLead) return;");
+    expect(people).toContain("Share Lead");
+    expect(people).toContain("Log Visit");
+    expect(people).toContain("onOpenCallOutcome");
+  });
+
+  it("computes task share grants per selected row and fails closed on mixed selections", () => {
+    const table = readSource("src/components/tasks/EnhancedTaskTable.tsx");
+    expect(table).toContain('import { isEntityTypeMatch } from "@/lib/entityType";');
+    expect(table).toContain("const canGrant = selectedTaskRows.length > 0 && selectedTaskRows.every((task) => {");
+    expect(table).toContain('isEntityTypeMatch(task.related_entity_type, "lead")');
+    expect(table).toContain("leads.find((item) => item.id === linkedLeadId)?.assigned_to ??");
+    expect(table).toContain("isLeadLinkedTask: Boolean(linkedLeadId),");
+    expect(table).not.toContain("allLeadLinked");
+
+    const detail = readSource("src/components/tasks/TaskDetailView.tsx");
+    expect(detail).toContain("(task as { lead?: { assigned_to?: string | null } | null }).lead?.assigned_to;");
+    expect(readSource("src/mobile/screens/DailyWorkScreens.tsx")).toContain(
+      "(liveTask as { lead?: { assigned_to?: string | null } | null }).lead?.assigned_to;",
+    );
+
+    const baseActor = { role: "sales_user", isActive: true, isTaskAssignee: false, isTaskCreator: false };
+    const nonOwnedLeadTaskGrant = canActorGrantShareAccess({
+      actor: { ...baseActor, isLeadOwner: false },
+      entityType: "task",
+      isLeadLinkedTask: true,
+    });
+    const assignedNonLeadTaskGrant = canActorGrantShareAccess({
+      actor: { ...baseActor, isTaskAssignee: true },
+      entityType: "task",
+      isLeadLinkedTask: false,
+    });
+    expect(nonOwnedLeadTaskGrant).toBe(false);
+    expect(assignedNonLeadTaskGrant).toBe(true);
+    expect(nonOwnedLeadTaskGrant && assignedNonLeadTaskGrant).toBe(false);
+  });
+
+  it("adds WCAG focus rings to all four custom close buttons", () => {
+    const smartLead = readSource("src/components/leads/SmartLeadForm.tsx");
+    const completion = readSource("src/components/tasks/TaskCompletionDialog.tsx");
+    const share = readSource("src/components/shared/ShareCrmDialog.tsx");
+    expect(countOccurrences(smartLead, focusRing)).toBeGreaterThanOrEqual(1);
+    expect(countOccurrences(completion, focusRing)).toBeGreaterThanOrEqual(2);
+    expect(countOccurrences(share, focusRing)).toBeGreaterThanOrEqual(1);
+    expect(share).toContain("min-w-[44px] min-h-[44px] sm:min-w-[28px] sm:min-h-[28px]");
+    expect(share).toContain("focus-visible:ring-offset-primary");
   });
 });

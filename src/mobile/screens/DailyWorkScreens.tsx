@@ -2492,6 +2492,9 @@ export const TaskDetailSheet: React.FC<{
           canGrantAccess={(() => {
             const linkedLeadId = liveTask.lead_id ?? (isEntityTypeMatch(liveTask.related_entity_type, 'lead') ? liveTask.related_entity_id : null);
             const linkedLead = linkedLeadId ? taskSheetLeads.find((item) => item.id === linkedLeadId) : null;
+            const linkedLeadAssignedTo =
+              (linkedLead as { assigned_to?: string | null } | null)?.assigned_to ??
+              (liveTask as { lead?: { assigned_to?: string | null } | null }).lead?.assigned_to;
             const actorName = String(profile?.full_name ?? '').trim().toLowerCase();
             const actorEmail = String(profile?.email ?? '').trim().toLowerCase();
             const actorId = String(user?.id ?? '').trim().toLowerCase();
@@ -2503,7 +2506,7 @@ export const TaskDetailSheet: React.FC<{
               actor: {
                 role,
                 isActive: true,
-                isLeadOwner: matchesActor((linkedLead as { assigned_to?: string | null } | null)?.assigned_to),
+                isLeadOwner: matchesActor(linkedLeadAssignedTo),
                 isTaskAssignee: matchesActor(liveTask.assigned_to),
                 isTaskCreator: matchesActor(liveTask.created_by),
               },
@@ -2631,7 +2634,7 @@ export const CallOutcomeSheet: React.FC<{
 
   const openSessionKey =
     open && target
-      ? `${mode}:${target.taskId ?? 'no-task'}:${target.entityType}:${target.entityId}`
+      ? `${mode}:${target.taskId ?? 'no-task'}:${target.sourceTaskId ?? ''}:${target.entityType}:${target.entityId}`
       : null;
   const latestInitRef = useRef({
     mode,
@@ -2642,6 +2645,10 @@ export const CallOutcomeSheet: React.FC<{
     staffName,
     defaultFollowUpType,
     defaultFollowUpLabel,
+    userId: user?.id,
+    profileId: profile?.id,
+    profileName: profile?.full_name,
+    profileEmail: profile?.email,
   });
   latestInitRef.current = {
     mode,
@@ -2652,6 +2659,10 @@ export const CallOutcomeSheet: React.FC<{
     staffName,
     defaultFollowUpType,
     defaultFollowUpLabel,
+    userId: user?.id,
+    profileId: profile?.id,
+    profileName: profile?.full_name,
+    profileEmail: profile?.email,
   };
 
   useEffect(() => {
@@ -2668,10 +2679,31 @@ export const CallOutcomeSheet: React.FC<{
     setNote('');
     setOutcome('');
     setSelectedOpenTaskId(undefined);
+    const initCallerOpenTasks = initTarget && !initTarget.taskId
+      ? findCallerOpenTasksForEntity(
+          tasksRef.current,
+          initTarget.entityType,
+          initTarget.entityId,
+          {
+            userId: init.userId,
+            profileId: init.profileId,
+            fullName: init.profileName,
+            email: init.profileEmail,
+          },
+        )
+      : [];
+    const initialResolvedTaskId = resolveInitialCallOutcomeTaskId({
+      targetTaskId: initTarget.taskId,
+      sourceTaskId: initTarget.sourceTaskId,
+      callerOpenTasks: initCallerOpenTasks,
+    });
+    const initialTask = initialResolvedTaskId
+      ? tasksRef.current.find((item) => item.id === initialResolvedTaskId) ?? null
+      : null;
     setTaskAction(
       init.mode === 'complete'
         ? 'complete'
-        : (initTarget.taskId || init.targetTask) && init.canEditTasks
+        : (initTarget.taskId || initialTask) && init.canEditTasks
           ? 'reschedule'
           : 'keep_open',
     );
@@ -2679,12 +2711,12 @@ export const CallOutcomeSheet: React.FC<{
     setCreateAdHocFollowUp(false);
     const initialLeadId = initTarget.entityType === 'lead'
       ? initTarget.entityId
-      : init.targetTask?.lead_id ??
-        (init.targetTask?.related_entity_type === 'lead' ? init.targetTask.related_entity_id : null);
+      : initialTask?.lead_id ??
+        (initialTask?.related_entity_type === 'lead' ? initialTask.related_entity_id : null);
     const requiresLeadNextStep = Boolean(
-      init.targetTask &&
+      initialTask &&
       initialLeadId &&
-      isLeadOnlyOpenNonRecurringTask(init.targetTask, tasksRef.current, initialLeadId),
+      isLeadOnlyOpenNonRecurringTask(initialTask, tasksRef.current, initialLeadId),
     );
     setNextStep(requiresLeadNextStep ? 'create' : 'none');
     setFollowUpTaskType(init.defaultFollowUpType);
@@ -2703,8 +2735,8 @@ export const CallOutcomeSheet: React.FC<{
     setDateStr(toIstDateInputValue(tomorrowIso));
     setTimeStr('10:00');
     setReminderAlarm(
-      init.mode === 'call' && init.targetTask
-        ? (init.targetTask.reminder ?? init.defaultRemindersEnabled)
+      init.mode === 'call' && initialTask
+        ? (initialTask.reminder ?? init.defaultRemindersEnabled)
         : init.defaultRemindersEnabled,
     );
     setSaveError(null);
@@ -2770,13 +2802,39 @@ export const CallOutcomeSheet: React.FC<{
   const leadOnlyOpenTask = Boolean(
     linkedLeadId && liveTask && isLeadOnlyOpenNonRecurringTask(liveTask, tasks, linkedLeadId),
   );
-  const shouldCreateFollowUp = canEditTasks && (target.taskId
+  const shouldCreateFollowUp = canEditTasks && (effectiveTaskId
     ? taskAction === 'complete' && nextStep === 'create'
     : createAdHocFollowUp);
   const shouldHandoffTaskCompletion = Boolean(
-    target.taskId && canEditTasks && taskAction === 'complete' &&
+    effectiveTaskId && canEditTasks && taskAction === 'complete' &&
     (nextStep === 'convert' || nextStep === 'lost') && linkedLeadId,
   );
+
+  const handleOpenTaskSelectChange = (value: string) => {
+    const nextTaskId = value ? value : null;
+    setSelectedOpenTaskId(nextTaskId);
+    setSaveError(null);
+    setTaskAction(nextTaskId && canEditTasks ? 'reschedule' : 'keep_open');
+    const chosenTask = nextTaskId
+      ? tasksRef.current.find((item) => item.id === nextTaskId) ?? null
+      : null;
+    if (!chosenTask) {
+      setNextStep('none');
+      setRescheduleReason('');
+      setReminderAlarm(defaultRemindersEnabled);
+      return;
+    }
+    const linkedLeadForTask = target.entityType === 'lead'
+      ? target.entityId
+      : chosenTask.lead_id ??
+        (isEntityTypeMatch(chosenTask.related_entity_type, 'lead') ? chosenTask.related_entity_id : null);
+    const requiresLeadNextStep = Boolean(
+      linkedLeadForTask &&
+      isLeadOnlyOpenNonRecurringTask(chosenTask, tasksRef.current, linkedLeadForTask),
+    );
+    setNextStep(requiresLeadNextStep ? 'create' : 'none');
+    setReminderAlarm(chosenTask.reminder ?? defaultRemindersEnabled);
+  };
 
   const taskActions: { value: CallOutcomeAction; label: string }[] = [
     ...(mode === 'call' ? [{ value: 'keep_open' as const, label: 'Keep Open' }] : []),
@@ -3270,9 +3328,7 @@ export const CallOutcomeSheet: React.FC<{
                 id="call-outcome-task-select"
                 aria-label="Select open task for this call"
                 value={effectiveTaskId ?? ''}
-                onChange={(event) =>
-                  setSelectedOpenTaskId(event.target.value ? event.target.value : null)
-                }
+                onChange={(event) => handleOpenTaskSelectChange(event.target.value)}
                 className="min-h-[44px] w-full rounded-[10px] border border-border bg-background px-3 text-base text-foreground"
               >
                 <option value="">Log call only</option>
