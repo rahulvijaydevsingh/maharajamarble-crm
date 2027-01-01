@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Dialog,
   DialogContent,
@@ -36,6 +36,9 @@ import { createTaskMutationId } from "@/lib/taskLifecycleService";
 import { useTaskCompletionTemplates } from "@/hooks/useTaskCompletionTemplates";
 import { useSystemSettings } from "@/hooks/useSystemSettings";
 import { useAuth } from "@/contexts/AuthContext";
+import { useLeads } from "@/hooks/useLeads";
+import { isEntityTypeMatch } from "@/lib/entityType";
+import { isLeadEligibleForDealReady } from "@/lib/leadStatusOptions";
 import { resolveSafeStaffName } from "@/lib/staffAttribution";
 import { isTerminalTaskStatus } from "@/lib/taskTerminal";
 import { supabase } from "@/integrations/supabase/client";
@@ -124,6 +127,7 @@ export function TaskCompletionDialog({
   const { toast } = useToast();
   const { runTaskLifecycleAction } = useTasks();
   const { user, profile } = useAuth();
+  const { leads } = useLeads();
   const actorFullName = resolveSafeStaffName(null, profile?.full_name ?? null) ?? "";
   const { defaultRemindersEnabled } = useSystemSettings();
   const { templates, hasTemplates, loading: templatesLoading } = useTaskCompletionTemplates(task?.type || null);
@@ -165,6 +169,8 @@ export function TaskCompletionDialog({
   const [notes, setNotes] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [closeTask, setCloseTask] = useState(false);
+  const closeTaskBeforeConvertRef = useRef(false);
+  const wasConvertToDealRef = useRef(false);
 
   const [nextDate, setNextDate] = useState<Date | undefined>(undefined);
   const [nextTime, setNextTime] = useState<string>("10:00");
@@ -276,6 +282,8 @@ export function TaskCompletionDialog({
     setNextDate(undefined);
     setNextTime("10:00");
     setCloseTask(false);
+    closeTaskBeforeConvertRef.current = false;
+    wasConvertToDealRef.current = false;
     // Completion reschedules are task scheduling actions, so honor the same
     // organization-wide default used by the New Task form. One hour is the
     // first available quick option in this compact reminder control.
@@ -345,17 +353,56 @@ export function TaskCompletionDialog({
     if (selectedTemplate.default_next_action_type) setNextAction(selectedTemplate.default_next_action_type as NextActionType);
   }, [selectedTemplate]);
 
+  // Convert to Deal always closes the task so the Deal Ready workflow fires
+  // from a completed task — never a Pending task with deal_ready = true.
+  const convertToDealSelected = nextAction === "convert_to_deal";
+  useEffect(() => {
+    if (convertToDealSelected && !wasConvertToDealRef.current) {
+      closeTaskBeforeConvertRef.current = closeTask;
+      setCloseTask(true);
+    } else if (!convertToDealSelected && wasConvertToDealRef.current) {
+      setCloseTask(closeTaskBeforeConvertRef.current);
+    }
+    wasConvertToDealRef.current = convertToDealSelected;
+    // closeTask is read only on the selection edge.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [convertToDealSelected]);
+
   const isUnsuccessful = outcomeKind(outcome) === "unsuccessful";
+  useEffect(() => {
+    if (isUnsuccessful && nextAction === "convert_to_deal") {
+      setNextAction("");
+    }
+  }, [isUnsuccessful, nextAction]);
   const minNotes = 30;
 
-  const nextActionOptions = useMemo(() => {
-    return [
+  const linkedLeadId = task
+    ? task.lead_id ?? (isEntityTypeMatch(task.related_entity_type, "lead") ? task.related_entity_id : null)
+    : null;
+  const linkedLead = linkedLeadId
+    ? leads.find((lead) => lead.id === linkedLeadId) ??
+      ((task as unknown as {
+        lead?: { status?: string | null; is_converted?: boolean | null; deleted_at?: string | null } | null;
+      })?.lead ?? null)
+    : null;
+  const canConvertToDeal = Boolean(linkedLeadId) && (!linkedLead || isLeadEligibleForDealReady(linkedLead));
+  useEffect(() => {
+    if (!canConvertToDeal && nextAction === "convert_to_deal") {
+      setNextAction("");
+    }
+  }, [canConvertToDeal, nextAction]);
+
+  const nextActionOptions = useMemo<Array<{ value: string; label: string; disabled?: boolean }>>(() => {
+    const options: Array<{ value: string; label: string; disabled?: boolean }> = [
       { value: "__none__", label: "— None / Close without follow-up —", disabled: false },
-      { value: "follow_up" as NextActionType, label: "Create Follow-up" },
-      { value: "reschedule" as NextActionType, label: "Reschedule" },
-      { value: "convert_to_deal" as NextActionType, label: "Convert to Deal", disabled: isUnsuccessful },
+      { value: "follow_up", label: "Create Follow-up" },
+      { value: "reschedule", label: "Reschedule" },
     ];
-  }, [isUnsuccessful]);
+    if (canConvertToDeal) {
+      options.push({ value: "convert_to_deal", label: "Convert to Deal", disabled: isUnsuccessful });
+    }
+    return options;
+  }, [isUnsuccessful, canConvertToDeal]);
 
   const nextDateTime = useMemo(() => {
     if (!nextDate) return null;
@@ -539,7 +586,7 @@ export function TaskCompletionDialog({
       // Lifecycle state, outcome, audit rows and optional child creation are
       // committed by one server-side RPC. Keep the legacy non-lifecycle
       // outcome-only / deal-handoff path below for tasks intentionally left open.
-      if (closeTask || nextAction === "reschedule" || nextAction === "follow_up") {
+      if (closeTask || nextAction === "reschedule" || nextAction === "follow_up" || nextAction === "convert_to_deal") {
         const action = nextAction === "reschedule" ? "outcome_reschedule" : "complete";
         const result = await runTaskLifecycleAction({
           action,
@@ -598,7 +645,7 @@ export function TaskCompletionDialog({
               : null,
             recurrenceOccurrencesLimit: followUpRecurrence.occurrencesLimit,
           } : null,
-          createNextRecurring: true,
+          createNextRecurring: nextAction !== "convert_to_deal",
         });
 
         if (result.child_task_id && followUpSubtasks.length > 0) {
@@ -647,8 +694,6 @@ export function TaskCompletionDialog({
         last_attempt_at: nowIso,
         next_action_type: nextAction || null,
         next_action_payload,
-        deal_ready: nextAction === "convert_to_deal" ? true : task.deal_ready ?? false,
-        deal_ready_at: nextAction === "convert_to_deal" ? nowIso : task.deal_ready_at ?? null,
       };
 
       // 1) Update the task
@@ -690,10 +735,7 @@ export function TaskCompletionDialog({
 
       toast({
         title: "Outcome saved",
-        description:
-          nextAction === "convert_to_deal"
-            ? "Marked as ready to convert to deal."
-            : "Outcome recorded, task stays open.",
+        description: "Outcome recorded, task stays open.",
       });
 
       onOpenChange(false);
@@ -1426,8 +1468,10 @@ export function TaskCompletionDialog({
           <div className="flex items-center space-x-2 rounded-md border border-border p-3 bg-muted/30">
             <Checkbox
               id="close-task"
-              checked={closeTask}
+              checked={convertToDealSelected ? true : closeTask}
+              disabled={convertToDealSelected}
               onCheckedChange={(checked) => {
+                if (convertToDealSelected) return;
                 const on = checked === true;
                 setCloseTask(on);
                 if (on) {
@@ -1453,7 +1497,9 @@ export function TaskCompletionDialog({
                 Close Task
               </Label>
               <p className="text-xs text-muted-foreground">
-                Mark as completed and set closure timestamp. Leave unchecked to save outcome only.
+                {convertToDealSelected
+                  ? "Convert to Deal automatically closes this task and triggers the Deal Ready workflow"
+                  : "Mark as completed and set closure timestamp. Leave unchecked to save outcome only."}
               </p>
             </div>
           </div>

@@ -56,6 +56,7 @@ import {
   isSnoozedFollowUp,
 } from '@/lib/leadFollowUpDisplay';
 import { getMissingProfessionalIds, shouldRefreshLeadProfessionalLinks } from '@/lib/leadProfessionalProfileState';
+import { isManualLeadStatusSelectable, MANUAL_WON_BLOCKED_HINT } from '@/lib/leadStatusOptions';
 
 type LeadProfessionalLinkRow = ProfessionalLeadLink & { id?: string };
 
@@ -70,6 +71,7 @@ const LEAD_STATUSES: Record<string, { label: string; className: string }> = {
   'new': { label: 'New', className: 'bg-blue-100 text-blue-700' },
   'in-progress': { label: 'In Progress', className: 'bg-yellow-100 text-yellow-700' },
   'quoted': { label: 'Quoted', className: 'bg-purple-100 text-purple-700' },
+  'deal_ready': { label: 'Deal Ready', className: 'bg-teal-100 text-teal-700' },
   'won': { label: 'Won', className: 'bg-green-100 text-green-700' },
   'pending_lost': { label: 'Pending Approval', className: 'bg-violet-100 text-violet-700' },
   'lost': { label: 'Lost', className: 'bg-red-100 text-red-700' },
@@ -493,6 +495,7 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
               <SelectContent>
                 {Object.entries(LEAD_STATUSES)
                   .filter(([value]) => !['lost', 'pending_lost', 'deleted'].includes(value))
+                  .filter(([value]) => isManualLeadStatusSelectable(value, lead.status))
                   .map(([value, config]) => (
                     <SelectItem key={value} value={value}>
                       <Badge variant="secondary" className={config.className}>
@@ -502,6 +505,9 @@ export function LeadProfileTab({ lead, onEdit, onViewActivityLog, onMarkAsLost }
                   ))}
               </SelectContent>
             </Select>
+            {lead.status !== 'won' && (
+              <p className="mt-2 text-xs text-muted-foreground">{MANUAL_WON_BLOCKED_HINT}</p>
+            )}
           </CardContent>
         </Card>
 

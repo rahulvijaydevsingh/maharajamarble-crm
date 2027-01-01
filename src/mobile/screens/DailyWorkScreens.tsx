@@ -76,6 +76,7 @@ import { useActiveStaffOptions } from '@/hooks/useActiveStaff';
 
 import { normalizePhone10 } from '@/lib/phone';
 import { isEntityTypeMatch } from '@/lib/entityType';
+import { isLeadEligibleForDealReady } from '@/lib/leadStatusOptions';
 import {
   isProfessionalDesignation,
   resolveProfessionalForProfessionalLead,
@@ -2570,7 +2571,7 @@ export const CallOutcomeSheet: React.FC<{
   const [note, setNote] = useState('');
   const [rescheduleReason, setRescheduleReason] = useState('');
   const [createAdHocFollowUp, setCreateAdHocFollowUp] = useState(false);
-  const [nextStep, setNextStep] = useState<'create' | 'none' | 'convert' | 'lost'>('create');
+  const [nextStep, setNextStep] = useState<'create' | 'none' | 'convert' | 'lost' | 'convert_to_deal'>('create');
   const [followUpTaskType, setFollowUpTaskType] = useState('');
   const [followUpAssignee, setFollowUpAssignee] = useState('');
   const [followUpTitle, setFollowUpTitle] = useState('');
@@ -2790,13 +2791,24 @@ export const CallOutcomeSheet: React.FC<{
     liveLead,
     hasPermission('leads.convert'),
   );
-  const leadNextStepOptions: Array<{ value: 'create' | 'convert' | 'lost'; label: string }> = [
+  // Convert to Deal is offered for every task completion that has a linked
+  // lead. It completes the task through the shared lifecycle RPC, so it also
+  // works offline through the task_action outbox queue.
+  const canConvertToDealOption = Boolean(
+    effectiveTaskId && canEditTasks && taskAction === 'complete' && linkedLeadId &&
+    (!liveLead || isLeadEligibleForDealReady(liveLead)),
+  );
+  const convertToDealDisabled = Boolean(outcome) && outcome !== OUTCOME_OPTIONS[0];
+  const leadNextStepOptions: Array<{ value: 'create' | 'convert' | 'lost' | 'convert_to_deal'; label: string }> = [
     { value: 'create', label: 'Create Next Task' },
     ...(lifecycleOptions.canConvertToCustomer
       ? [{ value: 'convert' as const, label: 'Convert to Customer' }]
       : []),
     ...(lifecycleOptions.canMarkLost
       ? [{ value: 'lost' as const, label: 'Mark as Lost' }]
+      : []),
+    ...(canConvertToDealOption
+      ? [{ value: 'convert_to_deal' as const, label: 'Convert to Deal' }]
       : []),
   ];
   const leadOnlyOpenTask = Boolean(
@@ -2873,9 +2885,19 @@ export const CallOutcomeSheet: React.FC<{
       setSaveError('Pick a call outcome before saving.');
       return;
     }
-    if (effectiveTaskId && canEditTasks && taskAction === 'complete' && leadOnlyOpenTask && !['create', 'convert', 'lost'].includes(nextStep)) {
+    if (effectiveTaskId && canEditTasks && taskAction === 'complete' && leadOnlyOpenTask && !['create', 'convert', 'lost', 'convert_to_deal'].includes(nextStep)) {
       setSaveError('Choose a required next step before completing this lead task.');
       return;
+    }
+    if (effectiveTaskId && canEditTasks && taskAction === 'complete' && nextStep === 'convert_to_deal') {
+      if (convertToDealDisabled) {
+        setSaveError('Convert to Deal needs a successful outcome.');
+        return;
+      }
+      if (!linkedLeadId) {
+        setSaveError('This task has no linked lead to convert.');
+        return;
+      }
     }
     if (shouldCreateFollowUp) {
       const followUpValidation = validateFutureFollowUpDateTime(dateStr, timeStr);
@@ -2938,14 +2960,17 @@ export const CallOutcomeSheet: React.FC<{
       const nowIso = new Date().toISOString();
       const completionStatus = outcome === OUTCOME_OPTIONS[0] ? 'success' : 'unsuccessful';
       const attemptCount = ((liveTask as unknown as { attempt_count?: number } | null)?.attempt_count ?? 0) + 1;
+      const convertToDeal = taskAction === 'complete' && nextStep === 'convert_to_deal' && Boolean(linkedLeadId);
       const nextActionType = taskAction === 'reschedule'
         ? 'reschedule'
-        : shouldCreateFollowUp ? 'follow_up' : null;
+        : shouldCreateFollowUp
+          ? 'follow_up'
+          : convertToDeal ? 'convert_to_deal' : null;
       const nextActionPayload = taskAction === 'reschedule'
         ? { due_date: dateStr, due_time: timeStr }
         : shouldCreateFollowUp
           ? { due_date: dateStr, due_time: timeStr, task_type: followUpTaskType, assigned_to: followUpAssignee }
-          : null;
+          : convertToDeal ? { source: 'mobile_call_outcome' } : null;
 
       // The lifecycle RPC owns task state, outcome activity, entity activity
       // and optional child creation in one idempotent transaction.
@@ -2961,8 +2986,9 @@ export const CallOutcomeSheet: React.FC<{
           newDueTime: taskAction === 'reschedule' ? timeStr : null,
           rescheduleReason: taskAction === 'reschedule' ? rescheduleReason.trim() : null,
           rescheduleReminder: taskAction === 'reschedule' ? { reminder: reminderAlarm } : null,
-          nextActionType: taskAction,
+          nextActionType: convertToDeal ? 'convert_to_deal' : taskAction,
           nextActionPayload,
+          dealReady: convertToDeal,
           followUp: shouldCreateFollowUp ? {
             title: followUpTitle.trim(),
             type: followUpTaskType,
@@ -2971,7 +2997,7 @@ export const CallOutcomeSheet: React.FC<{
             dueTime: timeStr,
             reminder: reminderAlarm,
           } : null,
-          createNextRecurring: true,
+          createNextRecurring: !convertToDeal,
         });
         if (!isOnline) {
           const queued = enqueue({
@@ -3355,7 +3381,12 @@ export const CallOutcomeSheet: React.FC<{
                   <button
                     key={option.value}
                     type="button"
-                    onClick={() => setOutcome(option.value)}
+                    onClick={() => {
+                      setOutcome(option.value);
+                      if (option.value !== OUTCOME_OPTIONS[0] && nextStep === 'convert_to_deal') {
+                        setNextStep(leadOnlyOpenTask ? 'create' : 'none');
+                      }
+                    }}
                     className={`min-h-[44px] px-2.5 rounded-[12px] border text-sm font-semibold flex items-center justify-between gap-2 text-left transition-colors ${
                       active
                         ? 'bg-[#1A1A2E] text-white border-[#1A1A2E]'
@@ -3447,15 +3478,24 @@ export const CallOutcomeSheet: React.FC<{
 
           {effectiveTaskId && taskAction === 'complete' ? (
             <div className="space-y-2 rounded-[12px] border border-[#E2E8F0] bg-[#F8F9FA] p-3">
-              {liveTask?.is_recurring ? (
+              {liveTask?.is_recurring && nextStep !== 'convert_to_deal' ? (
                 <p className="rounded-[10px] border border-emerald-200 bg-emerald-50 p-3 text-sm font-medium text-emerald-800">Next recurring occurrence will be created automatically</p>
               ) : null}
               <div className="text-xs font-bold text-[#1A1A2E]">Next Step</div>
               {leadOnlyOpenTask ? (
                 <div className="grid grid-cols-1 gap-1.5">
-                  {leadNextStepOptions.map((option) => (
-                    <button key={option.value} type="button" onClick={() => setNextStep(option.value)} className={`min-h-[44px] rounded-[10px] border px-3 text-sm font-semibold ${nextStep === option.value ? 'border-[#1A1A2E] bg-[#1A1A2E] text-white' : 'border-[#E2E8F0] bg-white text-[#1A1A2E]'}`}>{option.label}</button>
-                  ))}
+                  {leadNextStepOptions.map((option) => {
+                    const disabled = option.value === 'convert_to_deal' && convertToDealDisabled;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => { if (!disabled) setNextStep(option.value); }}
+                        className={`min-h-[44px] rounded-[10px] border px-3 text-sm font-semibold disabled:opacity-50 ${nextStep === option.value ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-foreground'}`}
+                      >{option.label}</button>
+                    );
+                  })}
                   <p className="text-xs text-[#B45309]">This lead has no other open task. Select a next step to continue.</p>
                 </div>
               ) : liveTask?.is_recurring ? (
@@ -3466,6 +3506,9 @@ export const CallOutcomeSheet: React.FC<{
                   ] as const).map((option) => (
                     <button key={option.value} type="button" onClick={() => setNextStep(option.value)} className={`min-h-[44px] rounded-[10px] border px-3 text-xs font-semibold ${nextStep === option.value ? 'border-[#1A1A2E] bg-[#1A1A2E] text-white' : 'border-[#E2E8F0] bg-white text-[#1A1A2E]'}`}>{option.label}</button>
                   ))}
+                  {canConvertToDealOption ? (
+                    <button type="button" disabled={convertToDealDisabled} onClick={() => { if (!convertToDealDisabled) setNextStep('convert_to_deal'); }} className={`min-h-[44px] rounded-[10px] border px-3 text-xs font-semibold disabled:opacity-50 ${nextStep === 'convert_to_deal' ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-foreground'}`}>Convert to Deal</button>
+                  ) : null}
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-1.5">
@@ -3475,6 +3518,9 @@ export const CallOutcomeSheet: React.FC<{
                   ] as const).map((option) => (
                     <button key={option.value} type="button" onClick={() => setNextStep(option.value)} className={`min-h-[44px] rounded-[10px] border px-3 text-xs font-semibold ${nextStep === option.value ? 'border-[#1A1A2E] bg-[#1A1A2E] text-white' : 'border-[#E2E8F0] bg-white text-[#1A1A2E]'}`}>{option.label}</button>
                   ))}
+                  {canConvertToDealOption ? (
+                    <button type="button" disabled={convertToDealDisabled} onClick={() => { if (!convertToDealDisabled) setNextStep('convert_to_deal'); }} className={`min-h-[44px] rounded-[10px] border px-3 text-xs font-semibold disabled:opacity-50 ${nextStep === 'convert_to_deal' ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-foreground'}`}>Convert to Deal</button>
+                  ) : null}
                 </div>
               )}
             </div>

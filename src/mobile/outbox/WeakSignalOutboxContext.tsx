@@ -552,12 +552,27 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
             if (conflict) return { ok: false, conflict };
           }
           const { forceSave, ...updates } = toRecord(payload.updates);
+          const updatedLeadId = String(payload.leadId ?? '');
           await updateLead(
-            payload.leadId as string,
+            updatedLeadId,
             updates as unknown as Parameters<typeof updateLead>[1],
             // The outbox reports the failure once, through the drawer.
             { suppressToast: true },
           );
+          // PR #189-F2: replay the photos staged during an offline Edit save.
+          // Per-photo failures are non-fatal, exactly like create_lead.
+          const editAttachmentUpload = await uploadOfflineLeadAttachments({
+            attachments: payload.offline_attachments ?? payload.offlineAttachments,
+            leadId: updatedLeadId,
+            uploadedBy: creatorValue,
+          });
+          if (editAttachmentUpload.failed > 0) {
+            toast({
+              title: 'Lead updated',
+              description: `Lead updated; ${editAttachmentUpload.failed} photo(s) failed to upload — attach from the lead profile`,
+              variant: 'destructive',
+            });
+          }
           return { ok: true };
         }
         case 'create_task': {
@@ -1186,6 +1201,8 @@ export const WeakSignalOutboxProvider: React.FC<{ children: React.ReactNode }> =
   const discardOutboxMutation = useCallback(
     async (mutationId: string) => {
       const queue = await loadOutbox(userIdRef.current);
+      // Offline lead photos are stored inside the queued payload itself, so
+      // removing the mutation also discards every staged photo it carried.
       commitQueueRef.current(removeFromOutbox(queue, mutationId));
     },
     [],

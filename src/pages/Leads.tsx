@@ -35,6 +35,7 @@ import { useStaffActivityLog } from "@/hooks/useStaffActivityLog";
 import { isProfessionalDesignation, mapDesignationToProfessionalType, normalizePhone } from "@/lib/professionalResolver";
 import { buildReferralLinkInsert } from "@/lib/professionalLeadAssociations";
 import { isDuplicateLeadDbError } from "@/lib/leadDuplicateCheck";
+import { notifyAssignedStaff } from "@/lib/assigneeNotification";
 import { useSearchParams } from "react-router-dom";
 import {
   cleanLostLeadDeepLinkSearch,
@@ -287,18 +288,21 @@ const Leads = () => {
         })();
 
         const assignedStaff = staffMembers.find(m => m.id === formData.assignedTo);
-        if (assignedStaff?.email && user?.id && formData.assignedTo !== user.id) {
-          try {
-            await supabase.from("notifications").insert({
-              user_id: assignedStaff.email,
+        if (assignedStaff && user?.id && formData.assignedTo !== user.id) {
+          const recipientIdentifier = assignedStaff.id || assignedStaff.email || assignedStaff.name || "";
+          if (recipientIdentifier) {
+            const { error: notifyError } = await notifyAssignedStaff({
+              entityType: "lead",
+              entityId: newLead.id,
+              recipientIdentifier,
               title: formData.followUpPriority === "urgent" ? "Hot Lead Assigned" : "New Lead Assigned",
               message: `${formData.fullName || formData.primaryPhone} — visit at ${formData.siteLocation || "site location not set"}.`,
-              type: "lead_assigned",
-              entity_type: "lead",
-              entity_id: newLead.id,
+              type: "info",
+              priority: "normal",
             });
-          } catch (notifyErr) {
-            console.error("Failed to notify assigned staff:", notifyErr);
+            if (notifyError) {
+              console.error("Failed to notify assigned staff:", notifyError);
+            }
           }
         }
       }

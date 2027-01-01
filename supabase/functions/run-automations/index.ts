@@ -2,6 +2,15 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { verifyInternalSecret } from "../_shared/internalSecretAuth.ts";
 import { toAuditFlaggedBoolean } from "../_shared/siteVisitAudit.ts";
 import { resolveActiveProfilesByRoles } from "../_shared/staffRecipients.ts";
+import {
+  interpolateLeadTokens,
+  resolveLinkedLeadIdFromRow,
+  shouldSkipFieldUpdate,
+} from "../_shared/dealReadyAutomation.ts";
+
+// Leads in these statuses, or a soft-deleted/converted lead, must never
+// receive new Delivery tasks or Deal Ready notifications.
+const TERMINAL_LEAD_SKIP_STATUSES = ["won", "lost", "pending_lost", "deleted"];
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -633,7 +642,7 @@ async function executeAction(
   entityType: string,
   entityId: string,
   ruleId: string
-): Promise<{ status: "success" | "failed"; details?: string; error?: string; created_record_id?: string }> {
+): Promise<{ status: "success" | "failed"; details?: string; error?: string; created_record_id?: string; skipped?: boolean; reason?: string }> {
   try {
     const config = action.config;
 
@@ -644,10 +653,63 @@ async function executeAction(
         const specificUsers = config.specific_users as string | undefined;
         const rawTitle = String(config.title || "Automation Notification");
         const rawMessage = String(config.message || "");
-        const title = entityType === "activity" ? interpolateActivityTemplate(rawTitle, newRow) : rawTitle;
-        const message = entityType === "activity" ? interpolateActivityTemplate(rawMessage, newRow) : rawMessage;
+        // Resolve the linked lead once so {{lead_name}} tokens and the
+        // notification deep link point at the same lead.
+        const notificationLeadId = resolveLinkedLeadIdFromRow(entityType, entityId, newRow);
+        let notificationLeadName: string | null = null;
+        if (notificationLeadId) {
+          try {
+            const leadContext = await resolveAutomationLeadContext(supabase, entityType, newRow);
+            notificationLeadName = leadContext.lead?.name ?? null;
+          } catch (leadError) {
+            console.error("[Automation] Could not load the lead for the notification:", leadError);
+          }
+        }
+        const notificationTokenContext = {
+          leadName: notificationLeadName ?? (entityType === "leads" ? String(newRow.name ?? "") : null),
+          entityName: String(newRow.entity_name ?? newRow.name ?? newRow.title ?? "") || null,
+        };
+        const usedLeadToken = /\{\{\s*lead_name\s*\}\}|\{lead_name\}/i.test(rawTitle) ||
+          /\{\{\s*lead_name\s*\}\}|\{lead_name\}/i.test(rawMessage);
+        const title = interpolateLeadTokens(
+          entityType === "activity" ? interpolateActivityTemplate(rawTitle, newRow) : rawTitle,
+          notificationTokenContext,
+        );
+        const message = interpolateLeadTokens(
+          entityType === "activity" ? interpolateActivityTemplate(rawMessage, newRow) : rawMessage,
+          notificationTokenContext,
+        );
+        const leadScopedNotification = entityType === "tasks" &&
+          Boolean(notificationLeadId) &&
+          usedLeadToken;
+        const activityLeadId = entityType === "activity" && String(newRow.lead_id ?? "").trim()
+          ? String(newRow.lead_id)
+          : "";
+        const notificationEntityType = activityLeadId
+          ? "lead"
+          : leadScopedNotification ? "lead" : entityType;
+        const notificationEntityId = activityLeadId
+          ? activityLeadId
+          : leadScopedNotification ? String(notificationLeadId) : entityId;
 
-        
+        // Terminal, soft-deleted and converted leads never receive Deal Ready
+        // delivery notifications. The lead lookup fails closed.
+        if (entityType === "tasks" && notificationLeadId && usedLeadToken) {
+          const { data: guardLeadRow, error: guardLeadError } = await supabase
+            .from("leads")
+            .select("status, deleted_at, is_converted")
+            .eq("id", notificationLeadId)
+            .maybeSingle();
+          if (guardLeadError) return { status: "failed", error: guardLeadError.message };
+          const leadGuard = (guardLeadRow ?? {}) as Record<string, unknown>;
+          if (shouldSkipFieldUpdate(leadGuard.status, TERMINAL_LEAD_SKIP_STATUSES, {
+            isLeadStatus: true,
+            deletedAt: leadGuard.deleted_at,
+            isConverted: leadGuard.is_converted,
+          })) {
+            return { status: "success", skipped: true, reason: "lead_terminal_or_converted" };
+          }
+        }
 
         // Find user IDs to notify — store as { id (UUID), email } for correct notification user_id
         let resolvedProfiles: { id: string; email: string }[] = [];
@@ -747,14 +809,40 @@ async function executeAction(
           return { status: "failed", error: "No valid recipients found" };
         }
 
+        // Retry dedup: a webhook retry must not send the same rule notification
+        // to the same recipient twice inside the 60-second window.
+        if (ruleId) {
+          const sinceIso = new Date(Date.now() - 60_000).toISOString();
+          const { data: recentRows, error: recentError } = await supabase
+            .from("notifications")
+            .select("user_id")
+            .eq("related_automation_rule_id", ruleId)
+            .eq("entity_type", notificationEntityType)
+            .eq("entity_id", notificationEntityId)
+            .gte("created_at", sinceIso);
+          if (recentError) return { status: "failed", error: recentError.message };
+          const recentRecipientIds = new Set(
+            ((recentRows ?? []) as Array<Record<string, unknown>>).map((row) => String(row.user_id ?? "")),
+          );
+          resolvedProfiles = resolvedProfiles.filter((profile) => !recentRecipientIds.has(profile.id));
+          if (resolvedProfiles.length === 0) {
+            return {
+              status: "success",
+              skipped: true,
+              reason: "notification_already_sent",
+              details: "Recipients were already notified in the last 60 seconds — skipped duplicate",
+            };
+          }
+        }
+
         const notifications = resolvedProfiles.map((p) => ({
           user_id: p.id,
           title,
           message,
           type: "automation",
           priority: String(config.priority || "normal"),
-          entity_type: entityType === "activity" && String(newRow.lead_id ?? "").trim() ? "lead" : entityType,
-          entity_id: entityType === "activity" && String(newRow.lead_id ?? "").trim() ? String(newRow.lead_id) : entityId,
+          entity_type: notificationEntityType,
+          entity_id: notificationEntityId,
           related_automation_rule_id: ruleId,
         }));
 
@@ -764,9 +852,55 @@ async function executeAction(
       }
 
       case "create_task": {
-        const taskTitle = String(config.title || "Automated Task");
         const priority = String(config.priority || "Medium");
         const taskType = String(config.type || "Follow-up Call");
+
+        // Resolve the linked lead once (token interpolation, lead linkage and
+        // the duplicate-delivery guard all use the same id and name).
+        const linkedLeadId = resolveLinkedLeadIdFromRow(entityType, entityId, newRow);
+        if (config.link_to_lead === true && !linkedLeadId) {
+          return {
+            status: "success",
+            skipped: true,
+            reason: "no_linked_lead",
+            details: "Skipped: no linked lead found",
+          };
+        }
+        let linkedLeadName: string | null = null;
+        if (linkedLeadId) {
+          try {
+            const leadContext = await resolveAutomationLeadContext(supabase, entityType, newRow);
+            linkedLeadName = leadContext.lead?.name ?? null;
+          } catch (leadError) {
+            console.error("[Automation] Could not load the lead for the task:", leadError);
+          }
+        }
+        // Terminal, soft-deleted and converted leads never receive another
+        // Delivery task. The lead lookup fails closed.
+        if (entityType === "tasks" && linkedLeadId && config.link_to_lead === true) {
+          const { data: guardLeadRow, error: guardLeadError } = await supabase
+            .from("leads")
+            .select("status, deleted_at, is_converted")
+            .eq("id", linkedLeadId)
+            .maybeSingle();
+          if (guardLeadError) return { status: "failed", error: guardLeadError.message };
+          const leadGuard = (guardLeadRow ?? {}) as Record<string, unknown>;
+          if (shouldSkipFieldUpdate(leadGuard.status, TERMINAL_LEAD_SKIP_STATUSES, {
+            isLeadStatus: true,
+            deletedAt: leadGuard.deleted_at,
+            isConverted: leadGuard.is_converted,
+          })) {
+            return { status: "success", skipped: true, reason: "lead_terminal_or_converted" };
+          }
+        }
+        const taskTokenContext = {
+          leadName: linkedLeadName ?? (entityType === "leads" ? String(newRow.name ?? "") : null),
+          entityName: String(newRow.entity_name ?? newRow.name ?? newRow.title ?? "") || null,
+        };
+        const taskTitle = interpolateLeadTokens(String(config.title || "Automated Task"), taskTokenContext);
+        const taskDescription = config.description
+          ? interpolateLeadTokens(String(config.description), taskTokenContext)
+          : null;
 
         // Resolve assigned_to
         let assignedTo = "";
@@ -815,15 +949,54 @@ async function executeAction(
 
         const taskData: Record<string, unknown> = {
           title: taskTitle,
-          description: config.description || null,
+          description: taskDescription,
           type: taskType,
           priority,
           assigned_to: assignedTo,
           created_by: "system",
+          updated_by: "automation",
           due_date: dueDate,
           status: "Pending",
           is_starred: config.is_starred || false,
         };
+
+        // Preserve the default reminder behavior unless config.reminder is set.
+        if (config.reminder === true) {
+          taskData.reminder = true;
+        }
+
+        // Link the task to the lead (Deal Ready delivery task).
+        if (config.link_to_lead === true && linkedLeadId) {
+          taskData.lead_id = linkedLeadId;
+          taskData.related_entity_type = "lead";
+          taskData.related_entity_id = linkedLeadId;
+          if (entityType === "tasks" && entityId) {
+            taskData.parent_task_id = entityId;
+          }
+          // Idempotency guard: task webhooks can deliver the same event more
+          // than once. One open linked task per parent task + type is enough.
+          if (entityType === "tasks" && entityId) {
+            const { data: alreadyCreatedForParent, error: parentCheckError } = await supabase
+              .from("tasks")
+              .select("id")
+              .eq("parent_task_id", entityId)
+              .eq("type", taskType)
+              .eq("is_deleted", false)
+              .is("deleted_at", null)
+              .not("status", "in", '("Completed","Cancelled")')
+              .limit(1)
+              .maybeSingle();
+            if (parentCheckError) return { status: "failed", error: parentCheckError.message };
+            if (alreadyCreatedForParent) {
+              return {
+                status: "success",
+                skipped: true,
+                reason: "already_created_for_parent_task",
+                details: "Task already created for this parent task — skipped duplicate creation",
+              };
+            }
+          }
+        }
 
         // Link to trigger entity if configured
         if (config.link_to_trigger && entityId) {
@@ -838,14 +1011,18 @@ async function executeAction(
           if (entityType === "leads") taskData.lead_id = entityId;
 
           // Check for existing open task matching the same title and entity
-          const { data: existingTask } = await supabase
+          const { data: existingTask, error: existingTaskError } = await supabase
             .from("tasks")
             .select("id")
             .eq("related_entity_id", entityId)
             .eq("related_entity_type", singularEntityType)
             .eq("title", taskTitle)
-            .not("status", "in", ["Completed", "Cancelled"])
+            .eq("is_deleted", false)
+            .is("deleted_at", null)
+            .not("status", "in", '("Completed","Cancelled")')
+            .limit(1)
             .maybeSingle();
+          if (existingTaskError) return { status: "failed", error: existingTaskError.message };
 
           if (existingTask) {
             return { status: "success", details: "Task already exists — skipped duplicate creation" };
@@ -918,6 +1095,26 @@ async function executeAction(
         if (target === "trigger_record") {
           const tableName = ENTITY_TABLE_MAP[entityType] || entityType;
 
+          // Skip guard: never overwrite a protected value on the trigger row.
+          const triggerRecord = newRow as Record<string, unknown>;
+          const triggerIsLead = tableName === "leads" || entityType === "leads";
+          if (shouldSkipFieldUpdate(triggerRecord[field], config.skip_if_current_values, {
+            isLeadStatus: triggerIsLead && field === "status",
+            deletedAt: triggerRecord.deleted_at,
+            isConverted: triggerRecord.is_converted,
+          })) {
+            return {
+              status: "success",
+              skipped: true,
+              reason: triggerIsLead && triggerRecord.is_converted === true
+                ? "lead_already_converted"
+                : triggerIsLead && triggerRecord.deleted_at != null
+                  ? "lead_soft_deleted"
+                  : `skip_if_current_values:${String(triggerRecord[field] ?? "")}`,
+              details: `Skipped: ${tableName}.${field} is "${String(triggerRecord[field] ?? "")}"`,
+            };
+          }
+
           // Capture old value before update (for status changes)
           let oldValue: string | null = null;
           if (field === "status" && entityType === "lead") {
@@ -969,18 +1166,50 @@ async function executeAction(
             return { status: "success", details: `No ${relatedField} on trigger row — skipped` };
           }
           const relatedTable = ENTITY_TABLE_MAP[relatedType] || relatedType;
+          const relatedIsLead = relatedTable === "leads" ||
+            relatedType.trim().toLowerCase() === "lead" ||
+            relatedType.trim().toLowerCase() === "leads";
+          const isLeadStatusField = relatedIsLead && field === "status";
+          const skipValues = config.skip_if_current_values;
+          const hasSkipValues = Array.isArray(skipValues) && skipValues.length > 0;
 
           // Optional guard: only update when current value matches expected_current_value
           const expectedCurrent = config.expected_current_value;
-          if (expectedCurrent !== undefined && expectedCurrent !== null && expectedCurrent !== "") {
-            const { data: currentRow } = await supabase
+          const needsCurrentValue = (expectedCurrent !== undefined && expectedCurrent !== null && expectedCurrent !== "") ||
+            hasSkipValues || isLeadStatusField;
+
+          if (needsCurrentValue) {
+            const selectColumns = relatedIsLead ? `${field}, deleted_at, is_converted` : field;
+            const { data: currentRow, error: selectError } = await supabase
               .from(relatedTable)
-              .select(field)
+              .select(selectColumns)
               .eq("id", relatedId)
               .maybeSingle();
-            const currentVal = currentRow ? (currentRow as Record<string, unknown>)[field] : undefined;
-            if (String(currentVal ?? "") !== String(expectedCurrent)) {
+            if (selectError) return { status: "failed", error: selectError.message };
+            const row = (currentRow ?? {}) as Record<string, unknown>;
+            const currentVal = currentRow ? row[field] : undefined;
+            if (
+              expectedCurrent !== undefined && expectedCurrent !== null && expectedCurrent !== "" &&
+              String(currentVal ?? "") !== String(expectedCurrent)
+            ) {
               return { status: "success", details: `Skipped: ${field} is "${currentVal}", expected "${expectedCurrent}"` };
+            }
+            if (shouldSkipFieldUpdate(currentVal, skipValues, {
+              isLeadStatus: isLeadStatusField,
+              deletedAt: row.deleted_at,
+              isConverted: row.is_converted,
+            })) {
+              const skipReason = isLeadStatusField && row.is_converted === true
+                ? "lead_already_converted"
+                : isLeadStatusField && row.deleted_at != null
+                  ? "lead_soft_deleted"
+                  : `skip_if_current_values:${String(currentVal ?? "")}`;
+              return {
+                status: "success",
+                skipped: true,
+                reason: skipReason,
+                details: `Skipped: ${relatedTable}.${field} is "${String(currentVal ?? "")}"`,
+              };
             }
           }
 
@@ -1378,6 +1607,8 @@ Deno.serve(async (req) => {
           details: result.details,
           error: result.error,
           created_record_id: result.created_record_id,
+          skipped: result.skipped === true,
+          reason: result.reason,
         });
 
         if (result.status === "success") succeeded++;

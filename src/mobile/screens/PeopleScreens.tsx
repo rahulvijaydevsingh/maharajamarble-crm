@@ -359,7 +359,9 @@ export const PeoplePage: React.FC<{
                 // the conversion has to be read from the conversion columns.
                 isLeadConverted(lead)
                 ? 'Converted'
-                : undefined,
+                : lead.status === 'deal_ready'
+                  ? 'Deal Ready'
+                  : undefined,
           updatedAt: lead.updated_at ?? '',
         };
       });
@@ -1698,7 +1700,9 @@ export const EntityProfilePage: React.FC<{
         // conversion lives in `is_converted` / `converted_to_customer_id`.
         leadConversionState && isLeadConverted(leadConversionState)
         ? { tone: 'connected' as const, label: 'Converted' }
-        : null
+        : lead.status === 'deal_ready'
+          ? { tone: 'connected' as const, label: 'Deal Ready' }
+          : null
     : null;
 
   /**

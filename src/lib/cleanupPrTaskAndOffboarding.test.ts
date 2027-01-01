@@ -121,7 +121,9 @@ describe("surgical task cleanup and offboarding guards", () => {
       { id: "other-entity", related_entity_type: "customer", related_entity_id: "lead-1", status: "Pending", due_date: "2026-12-27" },
     ];
     const leads = findExistingOpenTasksForEntity(tasks, "lead", "lead-1");
-    expect(leads.map((task) => task.id)).toEqual(["early", "legacy", "late"]);
+    // A task linked through tasks.lead_id stays with the lead even when its
+    // related entity is the supplemental professional link (Dhansham fix).
+    expect(leads.map((task) => task.id)).toEqual(["early", "legacy", "moved", "late"]);
     expect(findExistingOpenTasksForEntity([
       { id: "c1", related_entity_type: "customers", related_entity_id: "customer-1", status: "Pending", due_date: "2026-12-29" },
     ], "customer", "customer-1").map((task) => task.id)).toEqual(["c1"]);

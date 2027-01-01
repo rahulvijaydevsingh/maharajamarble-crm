@@ -57,16 +57,20 @@ export function AddTouchDialog({
   const [createReminder, setCreateReminder] = useState(false);
   const { toast } = useToast();
 
-  const { staffMembers } = useActiveStaff();
+  const { staffMembers, loading: staffLoading } = useActiveStaff();
   const staffGroups = buildCanonicalStaffGroups(staffMembers);
 
   const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (open && !wasOpenRef.current) {
+    if (!open) wasOpenRef.current = false;
+  }, [open]);
+  useEffect(() => {
+    if (!open || staffLoading) return;
+    if (!wasOpenRef.current) {
       setAssignedTo(resolveCanonicalStaffOptionName(staffMembers, defaultAssignee) ?? '');
     }
     wasOpenRef.current = open;
-  }, [open, defaultAssignee, staffMembers]);
+  }, [open, defaultAssignee, staffMembers, staffLoading]);
 
   const handleSubmit = async () => {
     if (!scheduledDate) return;

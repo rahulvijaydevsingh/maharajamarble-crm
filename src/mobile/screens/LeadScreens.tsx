@@ -64,7 +64,6 @@ import { useToast } from '@/hooks/use-toast';
 import { useLeadConversion } from '@/hooks/useLeadConversion';
 import {
   formatConversionToastSummary,
-  type ConversionOption,
   type DuplicateCustomerMatch,
   type LeadConversionSource,
   getIstDateString,
@@ -72,6 +71,7 @@ import {
 } from '@/lib/leadConversionPipeline';
 
 import { normalizePhone10 } from '@/lib/phone';
+import { notifyAssignedStaff } from '@/lib/assigneeNotification';
 import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
 import { MobileLocationUpdateCard } from '@/mobile/components/MobileLocationUpdateCard';
 import {
@@ -700,6 +700,28 @@ export const MobileLeadForm: React.FC<{
   const gpsLocationCapturedRef = useRef(false);
   const plusCodeValueRef = useRef('');
   const savedNewLeadRef = useRef(false);
+  /**
+   * PR #189-F1: the Plus Code a staged photo actually filled (or the user
+   * confirmed from a photo review in Create mode). Only that value may be
+   * wiped when the last photo is removed — a pre-existing Plus Code survives.
+   */
+  const photoFilledPlusCodeRef = useRef<string | null>(null);
+  /** The location source the form had before a photo-GPS pick overwrote it. */
+  const prevLocationSourceBeforePhotoRef = useRef<
+    | 'live_gps_button'
+    | 'live_gps_photo_pick'
+    | 'manual_plus_code'
+    | 'manual_address'
+    | 'professional_address_prefill'
+    | 'unknown_legacy'
+    | null
+  >(null);
+  /** True while a photo pick armed the live GPS capture. */
+  const photoGpsArmedRef = useRef(false);
+  /** Latest location source, readable from async GPS callbacks. */
+  const locationSourceRef = useRef(locationSource);
+  locationSourceRef.current = locationSource;
+  const [offlineAttachmentError, setOfflineAttachmentError] = useState<string | null>(null);
   const setPlusCodeValue = (value: string) => {
     plusCodeValueRef.current = value;
     setPlusCode(value);
@@ -879,6 +901,10 @@ export const MobileLeadForm: React.FC<{
     sourceManuallyChangedRef.current = false;
     gpsLocationCapturedRef.current = false;
     savedNewLeadRef.current = false;
+    photoFilledPlusCodeRef.current = null;
+    prevLocationSourceBeforePhotoRef.current = null;
+    photoGpsArmedRef.current = false;
+    setOfflineAttachmentError(null);
     gpsRequestIdRef.current += 1;
     gpsPendingRef.current = false;
     inFlightGpsRef.current = null;
@@ -950,6 +976,10 @@ export const MobileLeadForm: React.FC<{
     setGpsState('idle');
     setGpsError(null);
     setLocationReviewError(null);
+    photoFilledPlusCodeRef.current = null;
+    prevLocationSourceBeforePhotoRef.current = null;
+    photoGpsArmedRef.current = false;
+    setOfflineAttachmentError(null);
     if (mode === 'create') {
       sourceManuallyChangedRef.current = false;
       gpsLocationCapturedRef.current = false;
@@ -977,6 +1007,9 @@ export const MobileLeadForm: React.FC<{
     setProfessionalSearchQuery('');
     setSiteLocation(editingLead.site_location || editingLead.address || '');
     setPlusCodeValue(editingLead.site_plus_code ?? '');
+    photoFilledPlusCodeRef.current = null;
+    prevLocationSourceBeforePhotoRef.current = null;
+    photoGpsArmedRef.current = false;
     setLocationSource((editingLead.location_source as 'live_gps_button' | 'live_gps_photo_pick' | 'manual_plus_code' | 'manual_address' | 'professional_address_prefill' | 'unknown_legacy' | null) ?? null);
     setSiteLat(null);
     setSiteLng(null);
@@ -1314,6 +1347,16 @@ export const MobileLeadForm: React.FC<{
   };
 
   const applyLiveGpsLocationSource = (source: 'live_gps_button' | 'live_gps_photo_pick') => {
+    // A photo-GPS pick must remember the provenance it replaces when the
+    // form already has a Plus Code, so removing the photo can restore it.
+    if (
+      source === 'live_gps_photo_pick' &&
+      plusCodeValueRef.current.trim() &&
+      photoFilledPlusCodeRef.current !== plusCodeValueRef.current.trim() &&
+      locationSourceRef.current !== 'live_gps_photo_pick'
+    ) {
+      prevLocationSourceBeforePhotoRef.current = locationSourceRef.current;
+    }
     setLocationSource((current) =>
       source === 'live_gps_button' ? 'live_gps_button' : (current === 'live_gps_button' ? current : 'live_gps_photo_pick'),
     );
@@ -1366,6 +1409,11 @@ export const MobileLeadForm: React.FC<{
       }
 
       setPlusCodeValue(result.plusCode);
+      if (source === 'live_gps_photo_pick' && photoGpsArmedRef.current) {
+        // A staged photo filled an empty Plus Code: remember it so removing
+        // the photo can clear it again.
+        photoFilledPlusCodeRef.current = result.plusCode;
+      }
       setSiteLat(result.lat);
       setSiteLng(result.lng);
       applyLiveGpsLocationSource(source);
@@ -1406,6 +1454,8 @@ export const MobileLeadForm: React.FC<{
         await refetchLeads();
       } else {
         setPlusCodeValue(pending.plusCode);
+        // A confirmed review replaced the Plus Code in Create mode.
+        photoFilledPlusCodeRef.current = pending.plusCode;
         applyFieldVisitSourceForLocation();
       }
       applyLiveGpsLocationSource(pending.source);
@@ -1440,6 +1490,7 @@ export const MobileLeadForm: React.FC<{
     inFlightGpsRef.current = null;
     gpsPendingRef.current = false;
     if (isSitePhotoImageFile(rawFile)) {
+      photoGpsArmedRef.current = true;
       void captureGpsForCurrentLead(requestId, 'live_gps_photo_pick');
     } else {
       setGpsState('idle');
@@ -1481,6 +1532,7 @@ export const MobileLeadForm: React.FC<{
       };
       setStagedAttachments((prev) => [...prev, attachment]);
     } catch {
+      photoGpsArmedRef.current = false;
       toast({
         title: 'Photo not added',
         description: 'The image could not be processed. Try another photo.',
@@ -1503,8 +1555,21 @@ export const MobileLeadForm: React.FC<{
     setStagedAttachments(remainingAttachments);
     const remainingPhotos = remainingAttachments.filter((attachment) => attachment.type === 'image');
     if (remainingPhotos.length === 0 && locationSource === 'live_gps_photo_pick') {
-      setPlusCodeValue('');
-      setLocationSource(null);
+      photoGpsArmedRef.current = false;
+      const currentPlusCode = plusCodeValueRef.current;
+      const photoFilled = photoFilledPlusCodeRef.current ?? '';
+      if (photoFilled && isSamePlusCode(currentPlusCode, photoFilled)) {
+        // The photo filled this Plus Code — clear it on removal.
+        setPlusCodeValue('');
+        setLocationSource(null);
+      } else if (currentPlusCode) {
+        // A pre-existing Plus Code survives; restore its original provenance.
+        setLocationSource(prevLocationSourceBeforePhotoRef.current ?? null);
+      } else {
+        setPlusCodeValue('');
+        setLocationSource(null);
+      }
+      photoFilledPlusCodeRef.current = null;
     }
   };
 
@@ -1932,16 +1997,16 @@ export const MobileLeadForm: React.FC<{
       });
     },
     notifyAssignee: async (notification) => {
-      // supabase-js does not throw — the error has to be inspected explicitly.
-      const { error } = await supabase.from('notifications').insert({
-        user_id: notification.user_id,
+      const { error } = await notifyAssignedStaff({
+        entityType: "lead",
+        entityId: notification.entity_id,
+        recipientIdentifier: notification.user_id,
         title: notification.title,
         message: notification.message,
-        type: notification.type,
-        entity_type: notification.entity_type,
-        entity_id: notification.entity_id,
+        type: "info",
+        priority: "normal",
       });
-      if (error) throw error;
+      if (error) throw new Error(error);
     },
     toast: (message) => {
       toast({
@@ -2100,8 +2165,11 @@ export const MobileLeadForm: React.FC<{
       }
     }
 
+      // PR #189-F5: the legacy 'manual_address' fallback is a Create-mode
+      // provenance inference only. An Edit save on a legacy lead with no
+      // location_source must never stamp 'manual_address'.
       const rawLocationSource = locationSource
-        ?? (!plusCode.trim() && siteLocation.trim() ? 'manual_address' : null);
+        ?? (mode === 'create' && !plusCode.trim() && siteLocation.trim() ? 'manual_address' : null);
       const resolvedLocationSource =
         !plusCode.trim() && (rawLocationSource === 'live_gps_button' || rawLocationSource === 'live_gps_photo_pick')
           ? (siteLocation.trim() ? 'manual_address' : null)
@@ -2151,22 +2219,37 @@ export const MobileLeadForm: React.FC<{
       // outbox as soon as the connection is back. The user is told what
       // happened instead of being shown a failure.
       if (!isOnline) {
-        const offlineAttachments = mode === 'create'
-          ? await Promise.all(stagedAttachments.flatMap((attachment) => attachment.localFile ? [
+        setOfflineAttachmentError(null);
+        // PR #189-F2: newly staged photos are serialized for Create AND Edit
+        // so an offline Edit save never silently drops them.
+        let offlineAttachments: Array<{ name: string; type: string; data_url: string }>;
+        try {
+          offlineAttachments = await Promise.all(stagedAttachments.flatMap((attachment) => attachment.localFile ? [
               fileAsDataUrl(attachment.localFile).then((dataUrl) => ({
                 name: attachment.localFile!.name,
                 type: attachment.localFile!.type,
                 data_url: dataUrl,
               })),
-            ] : []))
-          : [];
+            ] : []));
+        } catch (offlineAttachmentFailure) {
+          const message = offlineAttachmentFailure instanceof Error
+            ? offlineAttachmentFailure.message
+            : 'Could not store the staged photos on this device.';
+          setOfflineAttachmentError(`Could not save offline: ${message} Reconnect and try again.`);
+          forceSaveRef.current = false;
+          return;
+        }
         const queued = enqueue({
           kind: mode === 'create' ? 'create_lead' : 'update_lead',
           label: mode === 'create' ? `New lead · ${formInput.full_name}` : `Lead update · ${formInput.full_name}`,
           payload:
             mode === 'create'
               ? { lead: { ...payload, status: 'new' }, offline_attachments: offlineAttachments }
-              : { leadId: editingLead?.id, updates: updatePayloadWithLocation ?? payload },
+              : {
+                  leadId: editingLead?.id,
+                  updates: updatePayloadWithLocation ?? payload,
+                  offline_attachments: offlineAttachments,
+                },
         });
         // A refused mutation was never stored — the outbox already showed the
         // destructive "queue full" toast. The form stays open with its draft.
@@ -2876,6 +2959,8 @@ export const MobileLeadForm: React.FC<{
                 value={plusCode}
                 onChange={(e) => {
                   setPlusCodeValue(e.target.value);
+                  // A manual edit takes ownership of the Plus Code.
+                  photoFilledPlusCodeRef.current = null;
                   setLocationSource(e.target.value.trim() ? 'manual_plus_code' : null);
                 }}
                 placeholder="e.g., 7JRQWR7M+4C"
@@ -3264,6 +3349,13 @@ export const MobileLeadForm: React.FC<{
       </div>
 
       {/* Sticky bottom action bar */}
+      {offlineAttachmentError ? (
+        <div className="fixed bottom-[76px] left-0 right-0 z-40 px-3">
+          <p id="lead-offline-attachment-error" role="alert" className="rounded-[10px] border border-destructive/40 bg-destructive/10 p-3 text-xs font-semibold text-destructive">
+            {offlineAttachmentError}
+          </p>
+        </div>
+      ) : null}
       <div className="fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-[#E2E8F0] p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] grid grid-cols-2 gap-3">
         <button
           type="button"
@@ -3276,6 +3368,7 @@ export const MobileLeadForm: React.FC<{
           type="button"
           onClick={() => void runSave(forceSaveRef.current)}
           disabled={isSaving || !canWriteThisLead || remoteDuplicateState === 'checking' || remoteDuplicateState === 'blocked' || remoteDuplicateState === 'error'}
+          aria-describedby={offlineAttachmentError ? 'lead-offline-attachment-error' : undefined}
           className="min-h-[48px] rounded-[12px] bg-[#C9A84C] text-[#1A1A2E] font-semibold text-base shadow-[0_10px_20px_-3px_rgba(201,168,76,0.35)] disabled:opacity-60 flex items-center justify-center gap-2"
         >
           {isSaving && <Loader2 className="w-4 h-4 animate-spin" />}
@@ -3734,7 +3827,6 @@ export const ConvertToCustomerSheet: React.FC<{
   const [address, setAddress] = useState('');
   const [assignedStaffId, setAssignedStaffId] = useState('');
   const [copyLeadFiles, setCopyLeadFiles] = useState(true);
-  const [conversionOption, setConversionOption] = useState<ConversionOption>('convert_and_remove');
   const [existingCustomer, setExistingCustomer] = useState<DuplicateCustomerMatch | null>(null);
   const [duplicateChoice, setDuplicateChoice] = useState<'link_existing' | 'create_new' | null>(null);
   const [duplicateCheckDone, setDuplicateCheckDone] = useState(false);
@@ -3763,7 +3855,6 @@ export const ConvertToCustomerSheet: React.FC<{
     setAddress(lead.address || lead.site_location || '');
     setAssignedStaffId('');
     setCopyLeadFiles(true);
-    setConversionOption('convert_and_remove');
     setExistingCustomer(null);
     setDuplicateChoice(null);
     setDuplicateCheckDone(false);
@@ -3915,7 +4006,7 @@ export const ConvertToCustomerSheet: React.FC<{
 
       const result = await convertLead({
         lead: conversionLead,
-        conversionOption,
+        conversionOption: 'convert_and_remove',
         duplicateResolution: duplicateChoice || 'create_new',
         existingCustomerId:
           duplicateChoice === 'link_existing' ? existingCustomer?.id ?? null : null,
@@ -4080,29 +4171,11 @@ export const ConvertToCustomerSheet: React.FC<{
           <section className="space-y-3 rounded-[14px] border border-[#E2E8F0] p-3.5">
             <div>
               <h3 className="text-sm font-bold text-[#1A1A2E]">Conversion Mode</h3>
-              <p className="mt-1 text-xs text-[#64748B]">Choose whether the lead stays in the active Leads list.</p>
-            </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                aria-pressed={conversionOption === 'convert_and_remove'}
-                onClick={() => setConversionOption('convert_and_remove')}
-                className={conversionOption === 'convert_and_remove'
-                  ? 'min-h-[52px] rounded-[12px] border border-[#C9A84C] bg-[#FFFBEB] px-3 text-left text-sm font-semibold text-[#1A1A2E]'
-                  : 'min-h-[52px] rounded-[12px] border border-[#E2E8F0] px-3 text-left text-sm font-semibold text-[#475569]'}
-              >
-                Convert & Remove from Leads
-              </button>
-              <button
-                type="button"
-                aria-pressed={conversionOption === 'convert_and_keep'}
-                onClick={() => setConversionOption('convert_and_keep')}
-                className={conversionOption === 'convert_and_keep'
-                  ? 'min-h-[52px] rounded-[12px] border border-[#C9A84C] bg-[#FFFBEB] px-3 text-left text-sm font-semibold text-[#1A1A2E]'
-                  : 'min-h-[52px] rounded-[12px] border border-[#E2E8F0] px-3 text-left text-sm font-semibold text-[#475569]'}
-              >
-                Convert & Keep in Leads
-              </button>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Converting moves this lead out of Active Leads: it becomes Won, is marked converted, and its
+                tasks are relinked to the customer. Repeat orders can be opened anytime with Convert to Lead on
+                the Customer profile.
+              </p>
             </div>
           </section>
 
@@ -4328,9 +4401,7 @@ export const ConvertToCustomerSheet: React.FC<{
             <UserCheck className="h-4 w-4 shrink-0 text-[#1A1A2E]" />
             <span>
               Live internet connection required.{' '}
-              {conversionOption === 'convert_and_keep'
-                ? 'Existing lead tasks remain active on this lead.'
-                : 'Existing lead tasks will be relinked to the customer and open sales tasks routed automatically.'}
+              Existing lead tasks will be relinked to the customer and open sales tasks routed automatically.
             </span>
           </div>
         </div>

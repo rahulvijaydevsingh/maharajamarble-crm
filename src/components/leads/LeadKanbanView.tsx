@@ -19,6 +19,8 @@ import {
   type KanbanColumnOption,
 } from "@/lib/kanbanGrouping";
 import { resolveToFullName } from "@/lib/staffIdentity";
+import { MANUAL_WON_BLOCKED_HINT } from "@/lib/leadStatusOptions";
+import { useToast } from "@/hooks/use-toast";
 
 interface LeadKanbanViewProps {
   leads: Lead[];
@@ -40,6 +42,7 @@ const statusLabels: Record<string, string> = {
   new: "New",
   "in-progress": "In Progress",
   quoted: "Quoted",
+  deal_ready: "Deal Ready",
   won: "Won",
   pending_lost: "Pending Approval",
   lost: "Lost",
@@ -57,6 +60,7 @@ const statusColors: Record<string, string> = {
   new: "bg-blue-100 border-blue-300",
   "in-progress": "bg-yellow-100 border-yellow-300",
   quoted: "bg-purple-100 border-purple-300",
+  deal_ready: "bg-teal-100 border-teal-300",
   won: "bg-green-100 border-green-300",
   pending_lost: "bg-violet-100 border-violet-300",
   lost: "bg-red-100 border-red-300",
@@ -65,6 +69,7 @@ const statusColors: Record<string, string> = {
 export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanViewProps) {
   const { getFieldOptions } = useControlPanelSettings();
   const { staffMembers } = useActiveStaff();
+  const { toast } = useToast();
   const [groupBy, setGroupBy] = useState("status");
   const [draggedLead, setDraggedLead] = useState<Lead | null>(null);
 
@@ -76,10 +81,14 @@ export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanVi
    */
   const baseColumns = useMemo<KanbanColumnOption[]>(() => {
     if (groupBy === "status") {
-      return (getFieldOptions("leads", "status") ?? []).map((option) => ({
-        value: option.value,
-        label: option.label || option.value,
-      }));
+      // Won is owned by Convert to Customer. An active Kanban column for it
+      // would be a drag target that creates orphan won leads.
+      return (getFieldOptions("leads", "status") ?? [])
+        .filter((option) => option.value.trim().toLowerCase() !== "won")
+        .map((option) => ({
+          value: option.value,
+          label: option.label || option.value,
+        }));
     }
     if (groupBy === "priority") {
       return PRIORITY_OPTIONS.map((value) => ({
@@ -179,6 +188,16 @@ export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanVi
 
     if (updates) {
       onLeadUpdate(draggedLead.id, updates as Partial<Lead>);
+    } else if (
+      groupBy === "status" &&
+      targetColumn.trim().toLowerCase() === "won" &&
+      (draggedLead.status ?? "").trim().toLowerCase() !== "won"
+    ) {
+      toast({
+        title: "Cannot move this lead to Won",
+        description: MANUAL_WON_BLOCKED_HINT,
+        variant: "destructive",
+      });
     }
     setDraggedLead(null);
   };

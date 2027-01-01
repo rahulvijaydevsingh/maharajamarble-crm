@@ -12,6 +12,7 @@ import {
   isDuplicateLeadDbError,
 } from "@/lib/leadDuplicateCheck";
 import { assertValidLeadAssigneeUpdate } from "@/lib/leadAssigneeGuard";
+import { isActiveLeadRow } from "@/lib/leadStatusOptions";
 
 function duplicateLeadErrorMessage(error: any): string {
   const message = typeof error?.message === "string" ? error.message : "";
@@ -118,7 +119,7 @@ function useLeadsStore(): LeadsStore {
         .from("leads")
         .select("*")
         .or("is_converted.is.null,is_converted.eq.false")
-        .not("status", "in", '("lost","deleted")')
+        .not("status", "in", '("lost","deleted","won")')
         .order("created_at", { ascending: false });
 
       if (error) throw error;
@@ -155,7 +156,7 @@ function useLeadsStore(): LeadsStore {
           .select("*")
           .in("id", batchIds)
           .is("deleted_at", null)
-          .not("status", "in", '("lost","deleted")')
+          .not("status", "in", '("lost","deleted","won")')
           .or("is_converted.is.null,is_converted.eq.false");
 
         if (error) throw error;
@@ -349,10 +350,14 @@ function useLeadsStore(): LeadsStore {
         "postgres_changes",
         { event: "*", schema: "public", table: "leads" },
         (payload) => {
-          if (payload.eventType === "INSERT") {
-            setLeads((prev) => upsertLeadById(prev, payload.new as Lead));
-          } else if (payload.eventType === "UPDATE") {
-            setLeads((prev) => upsertLeadById(prev, payload.new as Lead));
+          if (payload.eventType === "INSERT" || payload.eventType === "UPDATE") {
+            const row = payload.new as Lead;
+            setLeads((prev) => {
+              if (!isActiveLeadRow(row)) {
+                return prev.filter((lead) => lead.id !== row.id);
+              }
+              return upsertLeadById(prev, row);
+            });
           } else if (payload.eventType === "DELETE") {
             setLeads((prev) =>
               prev.filter((lead) => lead.id !== payload.old.id)
