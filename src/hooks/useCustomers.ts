@@ -234,6 +234,14 @@ function useCustomersStore() {
         .neq("status", "deleted");
       if (linkedLeadResetError) throw linkedLeadResetError;
 
+      // Fail closed for any remaining linked rows (for example soft-deleted
+      // leads) so customers.delete() cannot hit a 23503 FK violation.
+      const { error: remainingLinkedLeadUnlinkError } = await supabase
+        .from("leads")
+        .update({ converted_to_customer_id: null })
+        .eq("converted_to_customer_id", id);
+      if (remainingLinkedLeadUnlinkError) throw remainingLinkedLeadUnlinkError;
+
       const { error } = await supabase
         .from("customers")
         .delete()

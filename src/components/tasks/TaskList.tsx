@@ -72,6 +72,7 @@ export function TaskList() {
               <div key={task.id} className="flex items-start space-x-4 p-2 rounded-md hover:bg-muted/50">
                 <Checkbox
                   id={`task-${task.id}`}
+                  checked={false}
                   className="mt-0.5"
                   onCheckedChange={() => setTaskToComplete(task)}
                 />

@@ -301,6 +301,28 @@ describe("PR 194 Track 2 — task lifecycle guards and M11", () => {
     expect(dashboardList).toContain("setTaskToComplete(task)");
     expect(dashboardList).toContain("<TaskCompletionDialog");
     expect(dashboardList).toContain("onCheckedChange={() => setTaskToComplete(task)}");
+    expect(dashboardList).toContain("checked={false}");
+  });
+
+  it("keeps bulk Pending updates for open tasks while reopening terminal tasks only", () => {
+    const table = readSource("src/components/tasks/EnhancedTaskTable.tsx");
+    const start = table.indexOf('if (bulkActionType === "status" && bulkActionValue === "Pending") {');
+    const end = table.indexOf('if (bulkActionType === "status") return updateTask(taskId, { status: bulkActionValue });', start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const branch = table.slice(start, end);
+
+    expect(branch).toContain("if (!selectedTask) return Promise.resolve();");
+    expect(branch).toContain("if (isTerminalTaskStatus(selectedTask.status)) {");
+    expect(branch).toContain('action: "reopen"');
+    expect(branch).toContain('if (selectedTask.status === "Pending") return Promise.resolve();');
+    expect(table.slice(end)).toContain('if (bulkActionType === "status") return updateTask(taskId, { status: bulkActionValue });');
+
+    const incompleteStart = table.indexOf('if (type === "incomplete")');
+    const incompleteEnd = table.indexOf('if (type === "star")', incompleteStart);
+    expect(table.slice(incompleteStart, incompleteEnd)).toContain(
+      "if (!selectedTask || !isTerminalTaskStatus(selectedTask.status)) return Promise.resolve();",
+    );
   });
 
   it("passes computed nextActionType to the mobile lifecycle RPC payload", () => {
@@ -363,6 +385,16 @@ describe("PR 194 Track 2 — task lifecycle guards and M11", () => {
     expect(handler).toContain('.neq("status", "won")');
     expect(handler).toContain('.is("deleted_at", null)');
     expect(handler).toContain('.neq("status", "deleted")');
+
+    const unlinkStart = handler.indexOf("remainingLinkedLeadUnlinkError");
+    const customerDeleteStart = handler.indexOf('.from("customers")');
+    expect(unlinkStart).toBeGreaterThan(-1);
+    expect(customerDeleteStart).toBeGreaterThan(unlinkStart);
+    const remainingCleanup = handler.slice(unlinkStart, customerDeleteStart);
+    expect(remainingCleanup).toContain(".update({ converted_to_customer_id: null })");
+    expect(remainingCleanup).toContain('.eq("converted_to_customer_id", id)');
+    expect(remainingCleanup).not.toContain("deleted_at");
+    expect(remainingCleanup).not.toContain("is_converted");
   });
 });
 

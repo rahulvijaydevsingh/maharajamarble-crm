@@ -1010,9 +1010,12 @@ export function EnhancedTaskTable({
         const selectedTask = tasks.find((item) => item.id === taskId);
         if (bulkActionType === "status" && bulkActionValue === "Cancelled") return runTaskLifecycleAction({ action: "cancel", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
         if (bulkActionType === "status" && bulkActionValue === "Pending") {
-          // Reopen only terminal tasks so already-open tasks never get false audit rows.
-          if (!selectedTask || !isTerminalTaskStatus(selectedTask.status)) return Promise.resolve();
-          return runTaskLifecycleAction({ action: "reopen", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
+          // Reopen terminal tasks so already-open tasks never get false audit rows.
+          if (!selectedTask) return Promise.resolve();
+          if (isTerminalTaskStatus(selectedTask.status)) {
+            return runTaskLifecycleAction({ action: "reopen", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
+          }
+          if (selectedTask.status === "Pending") return Promise.resolve();
         }
         if (bulkActionType === "status") return updateTask(taskId, { status: bulkActionValue });
         if (bulkActionType === "priority") return updateTask(taskId, { priority: bulkActionValue });

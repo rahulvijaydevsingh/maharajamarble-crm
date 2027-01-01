@@ -690,13 +690,21 @@ describe("PR 194 Track 2 UI regressions", () => {
     );
 
     const checkbox = await screen.findByRole("checkbox");
+    expect(checkbox.getAttribute("data-state")).toBe("unchecked");
     fireEvent.click(checkbox);
 
     expect(await screen.findByText("COMPLETE TASK")).toBeTruthy();
+    expect(checkbox.getAttribute("data-state")).toBe("unchecked");
     const directUpdates = h.state.dbCalls.filter(
       (call) => call.table === "tasks" && call.op === "update",
     );
     expect(directUpdates).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(screen.queryByText("COMPLETE TASK")).toBeNull();
+    });
+    expect(checkbox.getAttribute("data-state")).toBe("unchecked");
   });
 
   it("reuses one client_mutation_id across a failed submit and retry while the dialog stays open", async () => {
@@ -798,7 +806,7 @@ describe("PR 194 Track 2 UI regressions", () => {
     const leadUpdates = h.state.dbCalls.filter(
       (call) => call.table === "leads" && call.op === "update",
     );
-    expect(leadUpdates).toHaveLength(2);
+    expect(leadUpdates).toHaveLength(3);
 
     const wonReset = leadUpdates[0];
     expect(wonReset.payload).toEqual({
@@ -829,6 +837,19 @@ describe("PR 194 Track 2 UI regressions", () => {
         ["is", "deleted_at", null],
         ["neq", "status", "deleted"],
       ]),
+    );
+
+    const remainingUnlink = leadUpdates[2];
+    expect(remainingUnlink.payload).toEqual({ converted_to_customer_id: null });
+    expect(remainingUnlink.filters).toEqual([
+      ["eq", "converted_to_customer_id", "cust-1"],
+    ]);
+
+    const customerDeleteIndex = h.state.dbCalls.findIndex(
+      (call) => call.table === "customers" && call.op === "delete",
+    );
+    expect(customerDeleteIndex).toBeGreaterThan(
+      h.state.dbCalls.indexOf(remainingUnlink),
     );
   });
 });
