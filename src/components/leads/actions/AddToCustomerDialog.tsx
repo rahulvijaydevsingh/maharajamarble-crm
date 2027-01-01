@@ -72,6 +72,7 @@ export function AddToCustomerDialog({
   open,
   onOpenChange,
   leadData,
+  onConvert,
 }: AddToCustomerDialogProps) {
   const {
     checkDuplicate,
@@ -250,6 +251,7 @@ export function AddToCustomerDialog({
         title: result.wasLinkedExisting ? 'Lead linked to customer' : 'Lead converted successfully',
         description: `${formatConversionToastSummary(result)}${warningText}`,
       });
+      onConvert(result);
       onOpenChange(false);
     } catch (error) {
       toast({

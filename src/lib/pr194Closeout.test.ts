@@ -261,6 +261,32 @@ describe("PR 194 Track 1 — floating windows and privacy", () => {
   });
 });
 
+describe("PR 194 Convert to Customer floating-window regression", () => {
+  it("keeps the fallback conversion dialog mounted until success, then closes the floating window", () => {
+    const lead = readSource("src/components/leads/LeadDetailView.tsx");
+
+    const fallbackStart = lead.indexOf("if (conversionAction === 'fallback')");
+    const fallbackEnd = lead.indexOf("\n    }\n  };", fallbackStart);
+    expect(fallbackStart).toBeGreaterThan(-1);
+    expect(fallbackEnd).toBeGreaterThan(fallbackStart);
+    expect(lead.slice(fallbackStart, fallbackEnd)).not.toContain("onOpenChange(false)");
+    expect(lead).toContain("if (renderMode === 'dialog') onOpenChange(false);");
+
+    const dialogStart = lead.indexOf("const fallbackConversionDialog");
+    const dialogEnd = lead.indexOf("// Reset to profile tab", dialogStart);
+    const dialog = lead.slice(dialogStart, dialogEnd);
+    expect(dialog).toContain("await refetch();");
+    expect(dialog).toContain("await onLeadUpdated?.();");
+    expect(dialog).toContain("if (renderMode === 'window')");
+    expect(dialog).toContain("onCloseWindow?.();");
+    expect(dialog).toContain("onOpenChange(false);");
+
+    const cancelStart = lead.indexOf("const handleFallbackConversionOpenChange");
+    const cancelEnd = lead.indexOf("const fallbackConversionDialog", cancelStart);
+    expect(lead.slice(cancelStart, cancelEnd)).not.toContain("onCloseWindow");
+  });
+});
+
 describe("PR 194 Track 2 — task lifecycle guards and M11", () => {
   it("treats Postgres 22023 as a terminal non-retryable outbox SQLSTATE", () => {
     expect(OUTBOX_TERMINAL_SQL_CODES.has("22023")).toBe(true);

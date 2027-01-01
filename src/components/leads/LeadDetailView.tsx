@@ -230,7 +230,7 @@ export function LeadDetailView({
     if (conversionAction === 'fallback') {
       setFallbackConversionLead(currentLead);
       setFallbackConversionOpen(true);
-      onOpenChange(false);
+      if (renderMode === 'dialog') onOpenChange(false);
     }
   };
 
@@ -238,7 +238,6 @@ export function LeadDetailView({
     setFallbackConversionOpen(nextOpen);
     if (!nextOpen) {
       setFallbackConversionLead(null);
-      void refetch();
     }
   };
 
@@ -260,7 +259,17 @@ export function LeadDetailView({
         additional_contacts: fallbackConversionLead.additional_contacts,
         referred_by: fallbackConversionLead.referred_by,
       }}
-      onConvert={() => undefined}
+      onConvert={() => {
+        void (async () => {
+          await refetch();
+          await onLeadUpdated?.();
+          if (renderMode === 'window') {
+            onCloseWindow?.();
+          } else {
+            onOpenChange(false);
+          }
+        })();
+      }}
     />
   ) : null;
 
