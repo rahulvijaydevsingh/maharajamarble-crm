@@ -18,6 +18,7 @@
  *    like any other record instead of corrupting the group index.
  */
 import { calculateTaskStatus } from "@/lib/taskStatusService";
+import { isManualLeadStatusSelectable } from "@/lib/leadStatusOptions";
 import {
   isEmailLike,
   isUuidLike,
@@ -275,6 +276,9 @@ export function getLeadKanbanDropUpdates(
 
   switch (groupBy) {
     case "status": {
+      // Won is owned by Convert to Customer; a manual Kanban drag must never
+      // create an orphan won lead with no linked customer.
+      if (!isManualLeadStatusSelectable(target, lead?.status)) return null;
       if (normalizeKanbanValue(lead?.status ?? "") === normalizeKanbanValue(target)) {
         return null;
       }

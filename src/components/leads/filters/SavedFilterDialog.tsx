@@ -154,6 +154,7 @@ const STATUS_OPTIONS = [
   { value: "new", label: "New" },
   { value: "in-progress", label: "In Progress" },
   { value: "quoted", label: "Quoted" },
+  { value: "deal_ready", label: "Deal Ready" },
   { value: "won", label: "Won" },
   { value: "pending_lost", label: "Loss Approval Pending" },
   { value: "lost", label: "Lost" },

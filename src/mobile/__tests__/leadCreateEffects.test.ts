@@ -159,7 +159,7 @@ describe('runLeadCreateEffects', () => {
     expect(notifications).toHaveLength(1);
     expect(notifications[0]).toMatchObject({
       user_id: 'vijay.kumar@example.com',
-      type: 'lead_assigned',
+      type: 'info',
       entity_type: 'lead',
       entity_id: 'lead-1',
     });

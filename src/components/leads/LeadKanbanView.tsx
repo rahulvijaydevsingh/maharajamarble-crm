@@ -19,6 +19,8 @@ import {
   type KanbanColumnOption,
 } from "@/lib/kanbanGrouping";
 import { resolveToFullName } from "@/lib/staffIdentity";
+import { MANUAL_WON_BLOCKED_HINT } from "@/lib/leadStatusOptions";
+import { useToast } from "@/hooks/use-toast";
 
 interface LeadKanbanViewProps {
   leads: Lead[];
@@ -67,6 +69,7 @@ const statusColors: Record<string, string> = {
 export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanViewProps) {
   const { getFieldOptions } = useControlPanelSettings();
   const { staffMembers } = useActiveStaff();
+  const { toast } = useToast();
   const [groupBy, setGroupBy] = useState("status");
   const [draggedLead, setDraggedLead] = useState<Lead | null>(null);
 
@@ -78,10 +81,14 @@ export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanVi
    */
   const baseColumns = useMemo<KanbanColumnOption[]>(() => {
     if (groupBy === "status") {
-      return (getFieldOptions("leads", "status") ?? []).map((option) => ({
-        value: option.value,
-        label: option.label || option.value,
-      }));
+      // Won is owned by Convert to Customer. An active Kanban column for it
+      // would be a drag target that creates orphan won leads.
+      return (getFieldOptions("leads", "status") ?? [])
+        .filter((option) => option.value.trim().toLowerCase() !== "won")
+        .map((option) => ({
+          value: option.value,
+          label: option.label || option.value,
+        }));
     }
     if (groupBy === "priority") {
       return PRIORITY_OPTIONS.map((value) => ({
@@ -181,6 +188,16 @@ export function LeadKanbanView({ leads, onLeadUpdate, onEditLead }: LeadKanbanVi
 
     if (updates) {
       onLeadUpdate(draggedLead.id, updates as Partial<Lead>);
+    } else if (
+      groupBy === "status" &&
+      targetColumn.trim().toLowerCase() === "won" &&
+      (draggedLead.status ?? "").trim().toLowerCase() !== "won"
+    ) {
+      toast({
+        title: "Cannot move this lead to Won",
+        description: MANUAL_WON_BLOCKED_HINT,
+        variant: "destructive",
+      });
     }
     setDraggedLead(null);
   };

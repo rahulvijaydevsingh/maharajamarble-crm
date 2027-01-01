@@ -135,7 +135,7 @@ export function SidebarNav() {
           .from("leads")
           .select("id", { count: "exact", head: true })
           .or("is_converted.is.null,is_converted.eq.false")
-          .not("status", "in", '("lost","deleted")')
+          .not("status", "in", '("lost","deleted","won")')
           .is("deleted_at", null),
         // The task badge is paginated: a single PostgREST page stops at 1,000
         // rows, which silently under-counted the badge on larger installs.

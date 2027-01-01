@@ -12,6 +12,7 @@ import {
   isDuplicateLeadDbError,
 } from "@/lib/leadDuplicateCheck";
 import { assertValidLeadAssigneeUpdate } from "@/lib/leadAssigneeGuard";
+import { isActiveLeadRow } from "@/lib/leadStatusOptions";
 
 function duplicateLeadErrorMessage(error: any): string {
   const message = typeof error?.message === "string" ? error.message : "";
@@ -349,10 +350,14 @@ function useLeadsStore(): LeadsStore {
         "postgres_changes",
         { event: "*", schema: "public", table: "leads" },
         (payload) => {
-          if (payload.eventType === "INSERT") {
-            setLeads((prev) => upsertLeadById(prev, payload.new as Lead));
-          } else if (payload.eventType === "UPDATE") {
-            setLeads((prev) => upsertLeadById(prev, payload.new as Lead));
+          if (payload.eventType === "INSERT" || payload.eventType === "UPDATE") {
+            const row = payload.new as Lead;
+            setLeads((prev) => {
+              if (!isActiveLeadRow(row)) {
+                return prev.filter((lead) => lead.id !== row.id);
+              }
+              return upsertLeadById(prev, row);
+            });
           } else if (payload.eventType === "DELETE") {
             setLeads((prev) =>
               prev.filter((lead) => lead.id !== payload.old.id)

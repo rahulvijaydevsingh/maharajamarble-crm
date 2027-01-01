@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   enqueue: vi.fn((_input?: unknown) => ({ status: "queued" as const })),
   updateLead: vi.fn(async (id: string, updates: Record<string, unknown>) => ({ id, ...updates })),
   addLead: vi.fn(async (payload: Record<string, unknown>) => ({ id: "new-lead", ...payload })),
-  runTaskLifecycleAction: vi.fn(async () => ({ ok: true, child_task_id: null })),
+  runTaskLifecycleAction: vi.fn(async (_input?: unknown) => ({ ok: true, child_task_id: null })),
   onSave: vi.fn(async () => undefined),
   gps: vi.fn(async () => ({
     ok: true as const,
@@ -216,7 +216,16 @@ vi.mock("@/hooks/useTaskCompletionTemplates", () => ({
 
 vi.mock("@/hooks/useControlPanelSettings", () => ({
   useControlPanelSettings: () => ({
-    getFieldOptions: () => [],
+    getFieldOptions: (entity: string, field: string) => {
+      if (entity === "leads" && field === "status") {
+        return [
+          { value: "new", label: "New" },
+          { value: "deal_ready", label: "Deal Ready" },
+          { value: "won", label: "Won" },
+        ];
+      }
+      return [];
+    },
     getOptionLabel: (_entity: string, _field: string, value: string) => value,
   }),
 }));
@@ -256,8 +265,11 @@ vi.mock("@/integrations/supabase/client", () => {
 import { AddToCustomerDialog } from "@/components/leads/actions/AddToCustomerDialog";
 import { TaskCompletionDialog } from "@/components/tasks/TaskCompletionDialog";
 import { EditTouchDialog } from "@/components/kit/EditTouchDialog";
+import { AddTouchDialog } from "@/components/kit/AddTouchDialog";
+import { LeadKanbanView } from "@/components/leads/LeadKanbanView";
 import { CallOutcomeSheet } from "@/mobile/screens/DailyWorkScreens";
 import { MobileLeadForm } from "@/mobile/screens/LeadScreens";
+import { MANUAL_WON_BLOCKED_HINT } from "@/lib/leadStatusOptions";
 
 const makeLead = (overrides: Record<string, unknown> = {}) => ({
   id: "lead-1",
@@ -361,6 +373,16 @@ beforeEach(() => {
   if (typeof scrollTarget.scrollIntoView !== "function") {
     scrollTarget.scrollIntoView = () => undefined;
   }
+  const elementProto = Element.prototype as unknown as {
+    hasPointerCapture?: () => boolean;
+    releasePointerCapture?: () => void;
+  };
+  if (typeof elementProto.hasPointerCapture !== "function") {
+    elementProto.hasPointerCapture = () => false;
+  }
+  if (typeof elementProto.releasePointerCapture !== "function") {
+    elementProto.releasePointerCapture = () => undefined;
+  }
   if (typeof URL.createObjectURL !== "function") {
     URL.createObjectURL = () => "blob:mock-preview";
   }
@@ -431,6 +453,7 @@ describe("Track B — Desktop convert_to_deal always closes and uses the lifecyc
           nextActionType: "convert_to_deal",
           dealReady: true,
           nextActionPayload: { source: "task_completion" },
+          createNextRecurring: false,
         }),
       );
     });
@@ -488,6 +511,7 @@ describe("Track B — Mobile CallOutcomeSheet Convert to Deal parity", () => {
           nextActionType: "convert_to_deal",
           dealReady: true,
           nextActionPayload: { source: "mobile_call_outcome" },
+          createNextRecurring: false,
         }),
       );
     });
@@ -514,6 +538,7 @@ describe("Track B — Mobile CallOutcomeSheet Convert to Deal parity", () => {
               nextActionType: "convert_to_deal",
               dealReady: true,
               nextActionPayload: { source: "mobile_call_outcome" },
+              createNextRecurring: false,
             }),
           }),
         }),
@@ -684,6 +709,7 @@ describe("Track C — MobileLeadForm location provenance and offline photo fixes
       payload: { offline_attachments?: Array<{ name: string; data_url: string }> };
     };
     expect(queued.kind).toBe("update_lead");
+    expect(queued.payload).not.toHaveProperty("offlineAttachments");
     expect(queued.payload.offline_attachments).toHaveLength(1);
     expect(queued.payload.offline_attachments?.[0].name).toBe("site.jpg");
     expect(queued.payload.offline_attachments?.[0].data_url.startsWith("data:")).toBe(true);
@@ -703,5 +729,195 @@ describe("Track C — MobileLeadForm location provenance and offline photo fixes
     const updates = mocks.updateLead.mock.calls[0][1] as Record<string, unknown>;
     expect(updates.location_source).not.toBe("manual_address");
     expect(updates.location_source).toBeUndefined();
+  });
+});
+
+describe("Commit 3 — UI audit fixes", () => {
+  it("Kanban omits Won from active base columns and toasts when a drop targets won", () => {
+    const onLeadUpdate = vi.fn();
+    const newLead = makeLead({ id: "lead-1", name: "New Lead", status: "new" });
+    const { unmount } = render(
+      <LeadKanbanView leads={[newLead as never]} onLeadUpdate={onLeadUpdate} onEditLead={vi.fn()} />,
+    );
+    expect(screen.queryByText("Won")).toBeNull();
+    expect(screen.getByText("Deal Ready")).toBeTruthy();
+    unmount();
+
+    mocks.toast.mockReset();
+    const wonLead = makeLead({ id: "lead-2", name: "Won Lead", status: "won" });
+    render(
+      <LeadKanbanView leads={[newLead, wonLead] as never[]} onLeadUpdate={onLeadUpdate} onEditLead={vi.fn()} />,
+    );
+    const card = screen.getByText("New Lead").closest('[draggable="true"]') as HTMLElement;
+    const wonColumn = screen.getByText("Won").closest(".flex-shrink-0") as HTMLElement;
+    expect(card).toBeTruthy();
+    expect(wonColumn).toBeTruthy();
+    const dataTransfer = { effectAllowed: "", dropEffect: "", setData: vi.fn(), getData: vi.fn(() => "") };
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.dragOver(wonColumn, { dataTransfer });
+    fireEvent.drop(wonColumn, { dataTransfer });
+    expect(onLeadUpdate).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith(
+      expect.objectContaining({ description: MANUAL_WON_BLOCKED_HINT }),
+    );
+  });
+
+  it("desktop resets Convert to Deal and restores the prior Close Task value on an unsuccessful outcome", async () => {
+    mocks.leads = [makeLead({ id: "lead-1", status: "new" })];
+    const task = makeTask({
+      completion_outcome: "Not Interested",
+      next_action_type: "convert_to_deal",
+    });
+    render(
+      <TaskCompletionDialog
+        open
+        onOpenChange={() => undefined}
+        task={task as never}
+        updateTask={vi.fn(async () => undefined)}
+        addTask={vi.fn(async () => undefined)}
+      />,
+    );
+    const checkbox = screen.getByRole("checkbox") as HTMLButtonElement;
+    await waitFor(() => expect(checkbox.getAttribute("data-state")).toBe("unchecked"));
+    expect(checkbox.disabled).toBe(false);
+    expect(screen.getByRole("button", { name: "Save Outcome" })).toBeTruthy();
+  });
+
+  it("desktop clears Convert to Deal for a terminal linked lead", async () => {
+    mocks.leads = [makeLead({ id: "lead-1", status: "won" })];
+    const task = makeTask({
+      completion_outcome: "Successful",
+      next_action_type: "convert_to_deal",
+    });
+    render(
+      <TaskCompletionDialog
+        open
+        onOpenChange={() => undefined}
+        task={task as never}
+        updateTask={vi.fn(async () => undefined)}
+        addTask={vi.fn(async () => undefined)}
+      />,
+    );
+    const checkbox = screen.getByRole("checkbox") as HTMLButtonElement;
+    await waitFor(() => expect(checkbox.getAttribute("data-state")).toBe("unchecked"));
+    expect(checkbox.disabled).toBe(false);
+    expect(screen.getByRole("button", { name: "Save Outcome" })).toBeTruthy();
+  });
+
+  it("mobile hides Convert to Deal on terminal and converted leads", () => {
+    const renderSheet = () =>
+      render(
+        <CallOutcomeSheet
+          open
+          mode="complete"
+          openedAfterCall={false}
+          target={{
+            entityType: "lead",
+            entityId: "lead-1",
+            entityName: "Happy ji",
+            phone: "9876543210",
+            taskId: "task-1",
+          }}
+          onDismiss={vi.fn()}
+          onTaskClosed={vi.fn()}
+          onLeadLifecycleAction={vi.fn()}
+        />,
+      );
+
+    mocks.tasks = [makeTask()];
+    mocks.leads = [makeLead({ id: "lead-1", status: "lost" })];
+    const first = renderSheet();
+    fireEvent.click(screen.getByRole("button", { name: "Successful" }));
+    expect(screen.queryByRole("button", { name: "Convert to Deal" })).toBeNull();
+    first.unmount();
+
+    mocks.leads = [makeLead({ id: "lead-1", status: "new", is_converted: true })];
+    renderSheet();
+    fireEvent.click(screen.getByRole("button", { name: "Successful" }));
+    expect(screen.queryByRole("button", { name: "Convert to Deal" })).toBeNull();
+  });
+
+  it("mobile resets Convert to Deal when the outcome switches to unsuccessful", async () => {
+    mocks.leads = [makeLead({ id: "lead-1", status: "new" })];
+    mocks.tasks = [makeTask(), makeTask({ id: "task-2", title: "Second task" })];
+    render(
+      <CallOutcomeSheet
+        open
+        mode="complete"
+        openedAfterCall={false}
+        target={{
+          entityType: "lead",
+          entityId: "lead-1",
+          entityName: "Happy ji",
+          phone: "9876543210",
+          taskId: "task-1",
+        }}
+        onDismiss={vi.fn()}
+        onTaskClosed={vi.fn()}
+        onLeadLifecycleAction={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Successful" }));
+    fireEvent.click(screen.getByRole("button", { name: "Convert to Deal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Not Interested" }));
+    fireEvent.click(screen.getByRole("button", { name: "Successful" }));
+    fireEvent.click(screen.getByRole("button", { name: "Complete Task" }));
+
+    await waitFor(() => expect(mocks.runTaskLifecycleAction).toHaveBeenCalled());
+    const call = mocks.runTaskLifecycleAction.mock.calls[0][0] as Record<string, unknown>;
+    expect(call.nextActionType).not.toBe("convert_to_deal");
+    expect(call.dealReady).toBe(false);
+  });
+
+  it("mobile hides the recurring rollover banner while Convert to Deal is selected", () => {
+    mocks.leads = [makeLead({ id: "lead-1", status: "new" })];
+    mocks.tasks = [makeTask({ is_recurring: true })];
+    render(
+      <CallOutcomeSheet
+        open
+        mode="complete"
+        openedAfterCall={false}
+        target={{
+          entityType: "lead",
+          entityId: "lead-1",
+          entityName: "Happy ji",
+          phone: "9876543210",
+          taskId: "task-1",
+        }}
+        onDismiss={vi.fn()}
+        onTaskClosed={vi.fn()}
+        onLeadLifecycleAction={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Next recurring occurrence will be created automatically")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Successful" }));
+    fireEvent.click(screen.getByRole("button", { name: "Convert to Deal" }));
+    expect(screen.queryByText("Next recurring occurrence will be created automatically")).toBeNull();
+  });
+
+  it("189-F6 sibling: AddTouchDialog keeps defaultAssignee when staffMembers arrive late", async () => {
+    const onAdd = vi.fn(async () => true);
+    const props = {
+      open: true,
+      onOpenChange: vi.fn(),
+      subscriptionId: "sub-1",
+      defaultAssignee: "Riya Shah",
+      entityName: "Aarav",
+      onAdd,
+    };
+    mocks.staffLoading = true;
+    mocks.staffMembers = [];
+    const { rerender } = render(<AddTouchDialog {...props} />);
+
+    mocks.staffLoading = false;
+    mocks.staffMembers = [
+      { id: "u1", name: "Riya Shah", email: "riya@example.com", role: "admin", phone: null },
+    ];
+    rerender(<AddTouchDialog {...props} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Add Touch/i }));
+    await waitFor(() => {
+      expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ assignedTo: "Riya Shah" }));
+    });
   });
 });

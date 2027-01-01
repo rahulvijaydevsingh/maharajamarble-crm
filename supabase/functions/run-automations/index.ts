@@ -8,6 +8,10 @@ import {
   shouldSkipFieldUpdate,
 } from "../_shared/dealReadyAutomation.ts";
 
+// Leads in these statuses, or a soft-deleted/converted lead, must never
+// receive new Delivery tasks or Deal Ready notifications.
+const TERMINAL_LEAD_SKIP_STATUSES = ["won", "lost", "pending_lost", "deleted"];
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
@@ -675,10 +679,9 @@ async function executeAction(
           entityType === "activity" ? interpolateActivityTemplate(rawMessage, newRow) : rawMessage,
           notificationTokenContext,
         );
-        const relatedEntityTypeForNotification = String(newRow.related_entity_type ?? "").trim().toLowerCase();
         const leadScopedNotification = entityType === "tasks" &&
           Boolean(notificationLeadId) &&
-          (usedLeadToken || relatedEntityTypeForNotification === "lead" || relatedEntityTypeForNotification === "leads");
+          usedLeadToken;
         const activityLeadId = entityType === "activity" && String(newRow.lead_id ?? "").trim()
           ? String(newRow.lead_id)
           : "";
@@ -689,7 +692,24 @@ async function executeAction(
           ? activityLeadId
           : leadScopedNotification ? String(notificationLeadId) : entityId;
 
-        
+        // Terminal, soft-deleted and converted leads never receive Deal Ready
+        // delivery notifications. The lead lookup fails closed.
+        if (entityType === "tasks" && notificationLeadId && usedLeadToken) {
+          const { data: guardLeadRow, error: guardLeadError } = await supabase
+            .from("leads")
+            .select("status, deleted_at, is_converted")
+            .eq("id", notificationLeadId)
+            .maybeSingle();
+          if (guardLeadError) return { status: "failed", error: guardLeadError.message };
+          const leadGuard = (guardLeadRow ?? {}) as Record<string, unknown>;
+          if (shouldSkipFieldUpdate(leadGuard.status, TERMINAL_LEAD_SKIP_STATUSES, {
+            isLeadStatus: true,
+            deletedAt: leadGuard.deleted_at,
+            isConverted: leadGuard.is_converted,
+          })) {
+            return { status: "success", skipped: true, reason: "lead_terminal_or_converted" };
+          }
+        }
 
         // Find user IDs to notify — store as { id (UUID), email } for correct notification user_id
         let resolvedProfiles: { id: string; email: string }[] = [];
@@ -789,6 +809,32 @@ async function executeAction(
           return { status: "failed", error: "No valid recipients found" };
         }
 
+        // Retry dedup: a webhook retry must not send the same rule notification
+        // to the same recipient twice inside the 60-second window.
+        if (ruleId) {
+          const sinceIso = new Date(Date.now() - 60_000).toISOString();
+          const { data: recentRows, error: recentError } = await supabase
+            .from("notifications")
+            .select("user_id")
+            .eq("related_automation_rule_id", ruleId)
+            .eq("entity_type", notificationEntityType)
+            .eq("entity_id", notificationEntityId)
+            .gte("created_at", sinceIso);
+          if (recentError) return { status: "failed", error: recentError.message };
+          const recentRecipientIds = new Set(
+            ((recentRows ?? []) as Array<Record<string, unknown>>).map((row) => String(row.user_id ?? "")),
+          );
+          resolvedProfiles = resolvedProfiles.filter((profile) => !recentRecipientIds.has(profile.id));
+          if (resolvedProfiles.length === 0) {
+            return {
+              status: "success",
+              skipped: true,
+              reason: "notification_already_sent",
+              details: "Recipients were already notified in the last 60 seconds — skipped duplicate",
+            };
+          }
+        }
+
         const notifications = resolvedProfiles.map((p) => ({
           user_id: p.id,
           title,
@@ -812,6 +858,14 @@ async function executeAction(
         // Resolve the linked lead once (token interpolation, lead linkage and
         // the duplicate-delivery guard all use the same id and name).
         const linkedLeadId = resolveLinkedLeadIdFromRow(entityType, entityId, newRow);
+        if (config.link_to_lead === true && !linkedLeadId) {
+          return {
+            status: "success",
+            skipped: true,
+            reason: "no_linked_lead",
+            details: "Skipped: no linked lead found",
+          };
+        }
         let linkedLeadName: string | null = null;
         if (linkedLeadId) {
           try {
@@ -819,6 +873,24 @@ async function executeAction(
             linkedLeadName = leadContext.lead?.name ?? null;
           } catch (leadError) {
             console.error("[Automation] Could not load the lead for the task:", leadError);
+          }
+        }
+        // Terminal, soft-deleted and converted leads never receive another
+        // Delivery task. The lead lookup fails closed.
+        if (entityType === "tasks" && linkedLeadId && config.link_to_lead === true) {
+          const { data: guardLeadRow, error: guardLeadError } = await supabase
+            .from("leads")
+            .select("status, deleted_at, is_converted")
+            .eq("id", linkedLeadId)
+            .maybeSingle();
+          if (guardLeadError) return { status: "failed", error: guardLeadError.message };
+          const leadGuard = (guardLeadRow ?? {}) as Record<string, unknown>;
+          if (shouldSkipFieldUpdate(leadGuard.status, TERMINAL_LEAD_SKIP_STATUSES, {
+            isLeadStatus: true,
+            deletedAt: leadGuard.deleted_at,
+            isConverted: leadGuard.is_converted,
+          })) {
+            return { status: "success", skipped: true, reason: "lead_terminal_or_converted" };
           }
         }
         const taskTokenContext = {
@@ -882,6 +954,7 @@ async function executeAction(
           priority,
           assigned_to: assignedTo,
           created_by: "system",
+          updated_by: "automation",
           due_date: dueDate,
           status: "Pending",
           is_starred: config.is_starred || false,
@@ -903,14 +976,17 @@ async function executeAction(
           // Idempotency guard: task webhooks can deliver the same event more
           // than once. One open linked task per parent task + type is enough.
           if (entityType === "tasks" && entityId) {
-            const { data: alreadyCreatedForParent } = await supabase
+            const { data: alreadyCreatedForParent, error: parentCheckError } = await supabase
               .from("tasks")
               .select("id")
               .eq("parent_task_id", entityId)
               .eq("type", taskType)
               .eq("is_deleted", false)
-              .not("status", "in", ["Completed", "Cancelled"])
+              .is("deleted_at", null)
+              .not("status", "in", '("Completed","Cancelled")')
+              .limit(1)
               .maybeSingle();
+            if (parentCheckError) return { status: "failed", error: parentCheckError.message };
             if (alreadyCreatedForParent) {
               return {
                 status: "success",
@@ -935,14 +1011,18 @@ async function executeAction(
           if (entityType === "leads") taskData.lead_id = entityId;
 
           // Check for existing open task matching the same title and entity
-          const { data: existingTask } = await supabase
+          const { data: existingTask, error: existingTaskError } = await supabase
             .from("tasks")
             .select("id")
             .eq("related_entity_id", entityId)
             .eq("related_entity_type", singularEntityType)
             .eq("title", taskTitle)
-            .not("status", "in", ["Completed", "Cancelled"])
+            .eq("is_deleted", false)
+            .is("deleted_at", null)
+            .not("status", "in", '("Completed","Cancelled")')
+            .limit(1)
             .maybeSingle();
+          if (existingTaskError) return { status: "failed", error: existingTaskError.message };
 
           if (existingTask) {
             return { status: "success", details: "Task already exists — skipped duplicate creation" };
@@ -1100,11 +1180,12 @@ async function executeAction(
 
           if (needsCurrentValue) {
             const selectColumns = relatedIsLead ? `${field}, deleted_at, is_converted` : field;
-            const { data: currentRow } = await supabase
+            const { data: currentRow, error: selectError } = await supabase
               .from(relatedTable)
               .select(selectColumns)
               .eq("id", relatedId)
               .maybeSingle();
+            if (selectError) return { status: "failed", error: selectError.message };
             const row = (currentRow ?? {}) as Record<string, unknown>;
             const currentVal = currentRow ? row[field] : undefined;
             if (

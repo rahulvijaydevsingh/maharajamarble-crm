@@ -76,6 +76,7 @@ import { useActiveStaffOptions } from '@/hooks/useActiveStaff';
 
 import { normalizePhone10 } from '@/lib/phone';
 import { isEntityTypeMatch } from '@/lib/entityType';
+import { isLeadEligibleForDealReady } from '@/lib/leadStatusOptions';
 import {
   isProfessionalDesignation,
   resolveProfessionalForProfessionalLead,
@@ -2794,7 +2795,8 @@ export const CallOutcomeSheet: React.FC<{
   // lead. It completes the task through the shared lifecycle RPC, so it also
   // works offline through the task_action outbox queue.
   const canConvertToDealOption = Boolean(
-    effectiveTaskId && canEditTasks && taskAction === 'complete' && linkedLeadId,
+    effectiveTaskId && canEditTasks && taskAction === 'complete' && linkedLeadId &&
+    (!liveLead || isLeadEligibleForDealReady(liveLead)),
   );
   const convertToDealDisabled = Boolean(outcome) && outcome !== OUTCOME_OPTIONS[0];
   const leadNextStepOptions: Array<{ value: 'create' | 'convert' | 'lost' | 'convert_to_deal'; label: string }> = [
@@ -2995,7 +2997,7 @@ export const CallOutcomeSheet: React.FC<{
             dueTime: timeStr,
             reminder: reminderAlarm,
           } : null,
-          createNextRecurring: true,
+          createNextRecurring: !convertToDeal,
         });
         if (!isOnline) {
           const queued = enqueue({
@@ -3379,7 +3381,12 @@ export const CallOutcomeSheet: React.FC<{
                   <button
                     key={option.value}
                     type="button"
-                    onClick={() => setOutcome(option.value)}
+                    onClick={() => {
+                      setOutcome(option.value);
+                      if (option.value !== OUTCOME_OPTIONS[0] && nextStep === 'convert_to_deal') {
+                        setNextStep(leadOnlyOpenTask ? 'create' : 'none');
+                      }
+                    }}
                     className={`min-h-[44px] px-2.5 rounded-[12px] border text-sm font-semibold flex items-center justify-between gap-2 text-left transition-colors ${
                       active
                         ? 'bg-[#1A1A2E] text-white border-[#1A1A2E]'
@@ -3471,7 +3478,7 @@ export const CallOutcomeSheet: React.FC<{
 
           {effectiveTaskId && taskAction === 'complete' ? (
             <div className="space-y-2 rounded-[12px] border border-[#E2E8F0] bg-[#F8F9FA] p-3">
-              {liveTask?.is_recurring ? (
+              {liveTask?.is_recurring && nextStep !== 'convert_to_deal' ? (
                 <p className="rounded-[10px] border border-emerald-200 bg-emerald-50 p-3 text-sm font-medium text-emerald-800">Next recurring occurrence will be created automatically</p>
               ) : null}
               <div className="text-xs font-bold text-[#1A1A2E]">Next Step</div>

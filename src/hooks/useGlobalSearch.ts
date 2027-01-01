@@ -116,6 +116,7 @@ export async function performGlobalSearch(
       .from("leads")
       .select("id, name, phone, alternate_phone, email, status, address, site_location, construction_stage, firm_name, notes")
       .neq("status", "deleted")
+      .neq("status", "won")
       .is("deleted_at", null)
       // Converted leads live on as customers: they must never surface as
       // searchable leads. NULL is included because legacy rows predate the

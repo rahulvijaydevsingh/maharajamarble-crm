@@ -82,7 +82,7 @@ import {
   ClipboardList
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { addDays, format, startOfToday } from "date-fns";
+import { format } from "date-fns";
 // EditLeadDialog removed - now using LeadDetailView with EditSmartLeadForm
 import { AddToCustomerDialog } from "./actions/AddToCustomerDialog";
 import { LeadKanbanView } from "./LeadKanbanView";
@@ -100,7 +100,6 @@ import { usePendingTasksByLead, LeadPendingTasks } from "@/hooks/usePendingTasks
 import { useSavedFilters, SavedFilter, FilterConfig } from "@/hooks/useSavedFilters";
 import { useTablePreferences } from "@/hooks/useTablePreferences";
 import { useToast } from "@/hooks/use-toast";
-import { useCustomers } from "@/hooks/useCustomers";
 import { usePermissions } from "@/hooks/usePermissions";
 import { useActiveStaff } from "@/hooks/useActiveStaff";
 import { getStaffDisplayName } from "@/lib/kitHelpers";
@@ -112,11 +111,11 @@ import {
   DESKTOP_MIN_LAYOUT_WIDTH,
   useDesktopWindow,
 } from '@/contexts/DesktopWindowContext';
-import { extractReferredBy } from '@/lib/referredBy';
 import { BulkCollaborateDialog } from '@/components/leads/BulkCollaborateDialog';
 import { ShareCrmDialog } from '@/components/shared/ShareCrmDialog';
 import { canActorGrantShareAccess } from '@/lib/crmShare';
 import { useAuth } from '@/contexts/AuthContext';
+import { useLeadConversion } from '@/hooks/useLeadConversion';
 import { Share2 } from 'lucide-react';
 
 const COLUMN_VISIBILITY_KEY = "leads_column_visibility";
@@ -215,7 +214,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
     savePreferences, 
     resetToDefaults 
   } = useTablePreferences("leads");
-  const { addCustomer } = useCustomers();
+  const { checkDuplicate, convertLead, actorName } = useLeadConversion();
   const { toast } = useToast();
   const { canEdit, canDelete, canBulkAction, hasPermission } = usePermissions();
   const { staffMembers } = useActiveStaff();
@@ -776,9 +775,86 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
     const total = selectedLeads.length;
     setBulkActionProgress({ current: 0, total });
 
+    // Bulk customer conversion runs through the shared conversion pipeline so
+    // every converted lead gets is_converted, converted_at, converted_to_customer_id
+    // and relinked tasks. convertLead is single-flight, so convert one lead at
+    // a time instead of running them concurrently.
+    if (bulkActionType === "convert_customer") {
+      if (!actorName) {
+        toast({
+          title: "Conversion unavailable",
+          description: "Your staff profile must have a valid full name before converting leads.",
+          variant: "destructive",
+        });
+        setBulkActionProgress(null);
+        return;
+      }
+      let convertedCount = 0;
+      let failedCount = 0;
+      try {
+        for (let i = 0; i < selectedLeads.length; i += 1) {
+          const leadId = selectedLeads[i];
+          const lead = leads.find((l) => l.id === leadId);
+          if (!lead) {
+            failedCount += 1;
+          } else {
+            try {
+              const existingCustomer = await checkDuplicate(lead.phone || "");
+              await convertLead({
+                lead: {
+                  id: lead.id,
+                  name: lead.name,
+                  phone: lead.phone || "",
+                  alternate_phone: lead.alternate_phone,
+                  email: lead.email,
+                  address: lead.address,
+                  site_location: lead.site_location,
+                  firm_name: lead.firm_name,
+                  site_plus_code: lead.site_plus_code,
+                  notes: lead.notes,
+                  additional_contacts: lead.additional_contacts,
+                  material_interests: lead.material_interests,
+                  referred_by: lead.referred_by,
+                  source: lead.source,
+                  assigned_to: lead.assigned_to,
+                  status: lead.status,
+                },
+                conversionOption: "convert_and_remove",
+                duplicateResolution: existingCustomer ? "link_existing" : "create_new",
+                existingCustomerId: existingCustomer?.id ?? null,
+                existingCustomerName: existingCustomer?.name ?? null,
+                copyLeadFiles: false,
+                followUp: null,
+              });
+              convertedCount += 1;
+            } catch (conversionError) {
+              failedCount += 1;
+              console.error("[bulk customer conversion] Failed to convert lead:", lead.id, conversionError);
+            }
+          }
+          setBulkActionProgress({ current: i + 1, total });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+
+        toast({
+          title: `Converted ${convertedCount} of ${total} leads to customers`,
+          description: failedCount > 0 ? `${failedCount} lead(s) failed to convert.` : undefined,
+          variant: failedCount > 0 ? "destructive" : undefined,
+        });
+        setSelectedLeads([]);
+        setBulkActionDialogOpen(false);
+        setBulkActionType("");
+        setBulkActionValue("");
+      } catch (error) {
+        toast({ title: "Error performing bulk action", variant: "destructive" });
+      } finally {
+        setBulkActionProgress(null);
+      }
+      return;
+    }
+
     let successCount = 0;
     let errorCount = 0;
-    let reviewTaskErrorCount = 0;
     const BATCH_SIZE = 10;
 
     try {
@@ -789,81 +865,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
             const lead = leads.find(l => l.id === leadId);
             if (!lead) return;
 
-            if (bulkActionType === "convert_customer") {
-              const assignedCandidate = lead.assigned_to?.trim() || "";
-              const matchedStaff = staffMembers.find(
-                (member) =>
-                  member.id === assignedCandidate ||
-                  member.name?.trim() === assignedCandidate,
-              );
-              const looksLikeAccountId =
-                /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-                  assignedCandidate,
-                ) || assignedCandidate.includes("@");
-              const customerAssignedName =
-                matchedStaff?.name?.trim() ||
-                (looksLikeAccountId ? "" : assignedCandidate);
-
-              if (!customerAssignedName) {
-                throw new Error(
-                  "The lead's assignee is empty or an unmatched account id, so a staff name cannot be used for the customer.",
-                );
-              }
-
-              const referredByValue = extractReferredBy(lead.referred_by);
-
-              const newCustomer = await addCustomer({
-                name: lead.name,
-                phone: lead.phone,
-                alternate_phone: lead.alternate_phone,
-                email: lead.email,
-                company_name: lead.firm_name,
-                address: lead.site_location || lead.address,
-                assigned_to: customerAssignedName,
-                source: lead.source,
-                lead_id: lead.id,
-                notes: lead.notes,
-                customer_type: "individual",
-                status: "active",
-                priority: lead.priority,
-                additional_contacts: Array.isArray(lead.additional_contacts)
-                  ? lead.additional_contacts
-                  : [],
-                referred_by: referredByValue.name,
-                referred_by_professional_id: referredByValue.id,
-              });
-
-              if (!newCustomer?.id) {
-                throw new Error("Customer creation returned no customer id.");
-              }
-
-              try {
-                await addTask({
-                  title: "Collect feedback from " + lead.name,
-                  type: "Feedback Collection",
-                  assigned_to: newCustomer.assigned_to,
-                  priority: "Medium",
-                  status: "Pending",
-                  due_date: format(
-                    addDays(startOfToday(), 7),
-                    "yyyy-MM-dd",
-                  ),
-                  due_time: "10:00",
-                  reminder: false,
-                  reminder_time: null,
-                  related_entity_type: "customer",
-                  related_entity_id: newCustomer.id,
-                });
-              } catch (error) {
-                reviewTaskErrorCount += 1;
-                console.error(
-                  "[bulk customer conversion] Failed to create review task:",
-                  error,
-                );
-              }
-
-              await updateLead(leadId, { status: "won" });
-            } else if (bulkActionType === "status") {
+            if (bulkActionType === "status") {
               await updateLead(leadId, { status: bulkActionValue });
             } else if (bulkActionType === "priority") {
               await updateLead(leadId, { priority: parseInt(bulkActionValue) });
@@ -881,13 +883,7 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
         await new Promise(resolve => setTimeout(resolve, 0));
       }
 
-      const conversionMessage = bulkActionType === "convert_customer"
-        ? `Converted ${successCount} leads to customers`
-        : `Updated ${successCount} of ${total} leads${errorCount > 0 ? ` (${errorCount} errors)` : ''}`;
-      const msg =
-        bulkActionType === "convert_customer" && reviewTaskErrorCount > 0
-          ? conversionMessage + ` (${reviewTaskErrorCount} review tasks failed)`
-          : conversionMessage;
+      const msg = `Updated ${successCount} of ${total} leads${errorCount > 0 ? ` (${errorCount} errors)` : ''}`;
       toast({ title: msg });
       setSelectedLeads([]);
       setBulkActionDialogOpen(false);
@@ -1474,7 +1470,10 @@ export function EnhancedLeadTable({ onEditLead }: EnhancedLeadTableProps) {
                     </SelectTrigger>
                     <SelectContent>
                       {Object.entries(statuses)
-                        .filter(([key]) => isManualLeadStatusSelectable(key, null))
+                        .filter(([key]) =>
+                          !["lost", "pending_lost", "deleted"].includes(key) &&
+                          isManualLeadStatusSelectable(key, null),
+                        )
                         .map(([key, { label }]) => (
                           <SelectItem key={key} value={key}>{label}</SelectItem>
                         ))}

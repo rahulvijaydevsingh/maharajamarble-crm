@@ -179,7 +179,8 @@ interface PhotoLeadData {
   duplicateInfo?: string;
 }
 
-const STATUS_OPTIONS = ["new", "in-progress", "quoted", "won", "pending_lost", "lost"];
+const STATUS_OPTIONS = ["new", "in-progress", "quoted", "deal_ready", "pending_lost", "lost"];
+const BULK_BLOCKED_IMPORT_STATUSES = ["won", "deleted"];
 const PRIORITY_OPTIONS = [
   { value: "1", label: "1 - Very High" },
   { value: "2", label: "2 - High" },
@@ -381,7 +382,7 @@ export function BulkUploadDialog({
       const stageLabels = (cpStageOptions.length > 0 ? cpStageOptions : CONSTRUCTION_STAGES).map((s: any) => s.label);
       const materialLabels = (cpMaterialOptions.length > 0 ? cpMaterialOptions : MATERIAL_INTERESTS).map((m: any) => m.label);
       const staffNames = staffMembers.map(m => m.name);
-      const statusLabels = ["new", "in-progress", "quoted", "won", "pending_lost", "lost"];
+      const statusLabels = [...STATUS_OPTIONS];
       const priorityLabels = PRIORITY_OPTIONS.map(p => p.label);
       const designationLabels = DESIGNATIONS.map(d => d.label);
 
@@ -628,7 +629,10 @@ export function BulkUploadDialog({
         if (stageLabel && !construction_stage) warnings.push(`Unrecognized construction stage "${stageLabel}" — saved as ${toSnakeCase(stageLabel)}`);
 
         const cpStatusOptions = getFieldOptions("leads", "status");
-        const status = normalizeDropdownValue(mappedValue(row, mapping, "status"), cpStatusOptions) || "new";
+        const parsedStatus = normalizeDropdownValue(mappedValue(row, mapping, "status"), cpStatusOptions) || "new";
+        const status = BULK_BLOCKED_IMPORT_STATUSES.includes(parsedStatus.trim().toLowerCase())
+          ? "new"
+          : parsedStatus;
         const cpPriorityOptions = getFieldOptions("leads", "priority");
         const priorityInput = mappedValue(row, mapping, "priority");
         const priorityValue = normalizeDropdownValue(priorityInput, cpPriorityOptions);

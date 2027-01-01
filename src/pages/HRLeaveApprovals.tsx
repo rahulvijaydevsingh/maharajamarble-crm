@@ -20,6 +20,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/contexts/AuthContext";
 import { toast } from "sonner";
 import { format, eachDayOfInterval, parseISO } from "date-fns";
+import { notifyAssignedStaff } from "@/lib/assigneeNotification";
 
 interface PendingRequest {
   id: string;
@@ -283,17 +284,22 @@ export default function HRLeaveApprovals() {
         .eq("id", request.staff_id)
         .single() as any;
 
-      if (staffProfile) {
-        await supabase.from("notifications").insert({
-          user_id: staffProfile.email,
+      const recipientIdentifier = request.staff_id || staffProfile?.email || "";
+      if (recipientIdentifier) {
+        const { error: notifyError } = await notifyAssignedStaff({
+          entityType: "leave_request",
+          entityId: request.id,
+          recipientIdentifier,
           title: mode === "approve" ? "Leave Request Approved" : "Leave Request Rejected",
           message: mode === "approve"
             ? `Your ${leaveTypeLabels[request.leave_type] || request.leave_type} request from ${request.start_date} to ${request.end_date} has been approved.${comment ? ` Comment: ${comment}` : ""}`
             : `Your leave request was rejected. Reason: ${comment}`,
-          type: "hr_leave_decision",
-          entity_type: "leave_request",
-          entity_id: request.id,
-        }) as any;
+          type: mode === "approve" ? "success" : "warning",
+          priority: "normal",
+        });
+        if (notifyError) {
+          console.error("Failed to notify staff about the leave decision:", notifyError);
+        }
       }
 
       toast.success(`Leave request ${mode === "approve" ? "approved" : "rejected"}`);

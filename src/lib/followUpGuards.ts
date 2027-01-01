@@ -152,9 +152,11 @@ export function findExistingOpenTasksForEntity<T extends ExistingOpenTaskLike>(
     const directlyRelated =
       isEntityTypeMatch(task.related_entity_type, entityType) &&
       task.related_entity_id === entityId;
+    // A task linked through tasks.lead_id belongs to that lead even when its
+    // related_entity_type points at a supplemental professional link. The
+    // lead-only branch never widens customer or professional matching.
     const leadLineageMatch =
       entityType === "lead" &&
-      (!task.related_entity_type || isEntityTypeMatch(task.related_entity_type, "lead")) &&
       task.lead_id === entityId;
     return directlyRelated || leadLineageMatch;
   });

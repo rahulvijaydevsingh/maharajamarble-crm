@@ -71,6 +71,7 @@ import {
 } from '@/lib/leadConversionPipeline';
 
 import { normalizePhone10 } from '@/lib/phone';
+import { notifyAssignedStaff } from '@/lib/assigneeNotification';
 import { MobilePhoneLink } from '@/mobile/components/MobilePhoneLink';
 import { MobileLocationUpdateCard } from '@/mobile/components/MobileLocationUpdateCard';
 import {
@@ -1555,9 +1556,9 @@ export const MobileLeadForm: React.FC<{
     const remainingPhotos = remainingAttachments.filter((attachment) => attachment.type === 'image');
     if (remainingPhotos.length === 0 && locationSource === 'live_gps_photo_pick') {
       photoGpsArmedRef.current = false;
-      const currentPlusCode = plusCodeValueRef.current.trim();
-      const photoFilled = (photoFilledPlusCodeRef.current ?? '').trim();
-      if (photoFilled && photoFilled === currentPlusCode) {
+      const currentPlusCode = plusCodeValueRef.current;
+      const photoFilled = photoFilledPlusCodeRef.current ?? '';
+      if (photoFilled && isSamePlusCode(currentPlusCode, photoFilled)) {
         // The photo filled this Plus Code — clear it on removal.
         setPlusCodeValue('');
         setLocationSource(null);
@@ -1996,16 +1997,16 @@ export const MobileLeadForm: React.FC<{
       });
     },
     notifyAssignee: async (notification) => {
-      // supabase-js does not throw — the error has to be inspected explicitly.
-      const { error } = await supabase.from('notifications').insert({
-        user_id: notification.user_id,
+      const { error } = await notifyAssignedStaff({
+        entityType: "lead",
+        entityId: notification.entity_id,
+        recipientIdentifier: notification.user_id,
         title: notification.title,
         message: notification.message,
-        type: notification.type,
-        entity_type: notification.entity_type,
-        entity_id: notification.entity_id,
+        type: "info",
+        priority: "normal",
       });
-      if (error) throw error;
+      if (error) throw new Error(error);
     },
     toast: (message) => {
       toast({
@@ -2248,7 +2249,6 @@ export const MobileLeadForm: React.FC<{
                   leadId: editingLead?.id,
                   updates: updatePayloadWithLocation ?? payload,
                   offline_attachments: offlineAttachments,
-                  offlineAttachments,
                 },
         });
         // A refused mutation was never stored — the outbox already showed the

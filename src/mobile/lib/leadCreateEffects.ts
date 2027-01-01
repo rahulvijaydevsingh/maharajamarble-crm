@@ -111,13 +111,13 @@ export interface LeadCreateReminderPayload {
   assigned_to: string;
 }
 
-/** The `notifications` row the desktop writes for a new lead. */
+/** The assignee notification payload for a new lead. */
 export interface LeadCreateNotificationPayload {
-  /** The email address of the assignee — the notification inbox of that user. */
+  /** The email address of the assignee — resolved to a profile by the RPC. */
   user_id: string;
   title: string;
   message: string;
-  type: 'lead_assigned';
+  type: 'info';
   entity_type: 'lead';
   entity_id: string;
 }
@@ -344,7 +344,7 @@ export function buildFirstFollowUpReminder(
   };
 }
 
-/** The `notifications` payload for the assignee of a new lead. */
+/** The notification payload for the assignee of a new lead. */
 export function buildAssigneeNotification(
   input: LeadCreateEffectsInput,
 ): LeadCreateNotificationPayload {
@@ -354,7 +354,7 @@ export function buildAssigneeNotification(
     message:
       input.notificationMessage ??
       `${input.leadName || input.assignedTo} — a new lead has been assigned to you.`,
-    type: 'lead_assigned',
+    type: 'info',
     entity_type: 'lead',
     entity_id: input.leadId,
   };
