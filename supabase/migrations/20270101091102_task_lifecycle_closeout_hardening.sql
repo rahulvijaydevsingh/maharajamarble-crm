@@ -103,25 +103,26 @@ BEGIN
     RAISE EXCEPTION 'Task not found' USING ERRCODE = 'P0002';
   END IF;
 
-  -- Reject stale offline mutations only after returning any true idempotent replay.
-  IF lower(btrim(COALESCE(p_source, ''))) = 'outbox'
-     AND p_action IN ('outcome_reschedule', 'cancel')
-     AND lower(btrim(COALESCE(v_task.status, ''))) IN ('completed', 'cancelled') THEN
-    RAISE EXCEPTION 'Task already closed; queued offline change was not applied'
-      USING ERRCODE = '22023';
-  END IF;
-
-  IF v_task.is_deleted IS TRUE OR v_task.deleted_at IS NOT NULL THEN
-    RAISE EXCEPTION 'Deleted tasks cannot be changed' USING ERRCODE = '22023';
-  END IF;
-
   -- Exact live public.tasks UPDATE policy: admin, assigned staff member, or creator.
+  -- Check this before deleted/closed-state branches to avoid a task-state oracle.
   IF NOT (
     public.is_admin()
     OR public.is_assigned_to_me(v_task.assigned_to)
     OR public.is_assigned_to_me(v_task.created_by)
   ) THEN
     RAISE EXCEPTION 'Forbidden to change this task' USING ERRCODE = '42501';
+  END IF;
+
+  IF v_task.is_deleted IS TRUE OR v_task.deleted_at IS NOT NULL THEN
+    RAISE EXCEPTION 'Deleted tasks cannot be changed' USING ERRCODE = '22023';
+  END IF;
+
+  -- Reject stale offline mutations only after authorization and idempotent replay.
+  IF lower(btrim(COALESCE(p_source, ''))) = 'outbox'
+     AND p_action IN ('outcome_reschedule', 'cancel')
+     AND lower(btrim(COALESCE(v_task.status, ''))) IN ('completed', 'cancelled') THEN
+    RAISE EXCEPTION 'Task already closed; queued offline change was not applied'
+      USING ERRCODE = '22023';
   END IF;
 
   IF p_action = 'complete'
@@ -329,6 +330,7 @@ BEGIN
         v_child_due_date
       )
         RETURNING id INTO v_child_task_id;
+        v_child_kind := 'follow_up';
       EXCEPTION WHEN unique_violation THEN
         SELECT t.id
           INTO v_child_task_id
@@ -344,12 +346,13 @@ BEGIN
           RAISE;
         END IF;
 
+        v_child_kind := 'follow_up_existing';
         v_warning := 'An active follow-up task already exists for this parent and due date; the existing task was reused.';
       END;
-
-      v_child_kind := 'follow_up';
       -- D1A: an explicit follow-up is the only child; do not create a recurring rollover.
     ELSIF COALESCE(p_create_next_recurring, true)
+       AND p_deal_ready IS NOT TRUE
+       AND lower(btrim(COALESCE(p_next_action_type, ''))) <> 'convert_to_deal'
        AND v_task.is_recurring IS TRUE
        AND NULLIF(btrim(v_task.recurrence_frequency), '') IS NOT NULL THEN
       v_ist_today := (now() AT TIME ZONE 'Asia/Kolkata')::date;
@@ -432,20 +435,29 @@ BEGIN
       END IF;
 
       IF v_next_due_date IS NOT NULL THEN
-        -- Mirror trg_enforce_task_lead_link_access before attempting the recurring child INSERT.
+        v_linked_lead_id := COALESCE(
+          v_task.lead_id,
+          CASE
+            WHEN lower(COALESCE(v_task.related_entity_type, '')) IN ('lead', 'leads')
+              THEN v_task.related_entity_id
+            ELSE NULL
+          END
+        );
+
+        -- Mirror trg_enforce_task_lead_link_access for both direct and entity-linked leads.
         IF (
-          v_task.lead_id IS NULL
+          v_linked_lead_id IS NULL
           OR public.is_admin()
-          OR public.is_lead_owner_or_admin(v_task.lead_id)
+          OR public.is_lead_owner_or_admin(v_linked_lead_id)
           OR EXISTS (
             SELECT 1
               FROM public.leads AS l
-             WHERE l.id = v_task.lead_id
+             WHERE l.id = v_linked_lead_id
                AND l.deleted_at IS NULL
                AND lower(COALESCE(l.status, '')) <> 'deleted'
                AND public.is_assigned_to_me(l.created_by)
           )
-          OR public.has_lead_task_or_collab_access(v_task.lead_id)
+          OR public.has_lead_task_or_collab_access(v_linked_lead_id)
         ) THEN
           v_assignee_request := COALESCE(NULLIF(btrim(v_task.assigned_to), ''), v_actor_name);
 
@@ -521,6 +533,9 @@ BEGIN
              AND lower(btrim(COALESCE(t.status, ''))) NOT IN ('completed', 'cancelled', 'suspended')
            ORDER BY t.created_at DESC
            LIMIT 1;
+          IF v_child_task_id IS NULL THEN
+            RAISE;
+          END IF;
           v_child_kind := 'recurring_existing';
         END;
         ELSE
@@ -598,6 +613,16 @@ BEGIN
              WHEN lower(btrim(COALESCE(v_task.status, ''))) IN ('completed', 'overdue', 'cancelled')
                THEN NULL
              ELSE v_task.completed_at
+           END,
+           closed_at = CASE
+             WHEN lower(btrim(COALESCE(v_task.status, ''))) IN ('completed', 'overdue', 'cancelled')
+               THEN NULL
+             ELSE v_task.closed_at
+           END,
+           closed_by = CASE
+             WHEN lower(btrim(COALESCE(v_task.status, ''))) IN ('completed', 'overdue', 'cancelled')
+               THEN NULL
+             ELSE v_task.closed_by
            END,
            updated_by = v_actor_name
      WHERE id = v_task.id
@@ -810,3 +835,4 @@ $function$
 
 REVOKE ALL ON FUNCTION public.execute_task_lifecycle_action(text, uuid, text, text, text, text, date, text, text, jsonb, text, boolean, jsonb, text, jsonb, boolean) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.execute_task_lifecycle_action(text, uuid, text, text, text, text, date, text, text, jsonb, text, boolean, jsonb, text, jsonb, boolean) TO authenticated;
+
