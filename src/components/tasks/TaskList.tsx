@@ -3,11 +3,12 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Button } from "@/components/ui/button";
-import { useTasks } from "@/hooks/useTasks";
+import { useTasks, type Task } from "@/hooks/useTasks";
 import { useTaskDetailModal } from "@/contexts/TaskDetailModalContext";
+import { TaskCompletionDialog } from "@/components/tasks/TaskCompletionDialog";
 import { useControlPanelSettings } from '@/hooks/useControlPanelSettings';
 import { useNavigate } from "react-router-dom";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { format, isPast, isToday } from "date-fns";
 
 const priorities: Record<string, { label: string; className: string }> = {
@@ -18,7 +19,15 @@ const priorities: Record<string, { label: string; className: string }> = {
 
 export function TaskList() {
   const { getOptionLabel } = useControlPanelSettings();
-  const { tasks, loading, updateTask } = useTasks();
+  const {
+    tasks,
+    loading,
+    updateTask,
+    addTask,
+    createNextRecurringInstance,
+    previewNextRecurringDueDate,
+  } = useTasks();
+  const [taskToComplete, setTaskToComplete] = useState<Task | null>(null);
   const { openTask } = useTaskDetailModal();
   const navigate = useNavigate();
 
@@ -37,6 +46,7 @@ export function TaskList() {
   };
 
   return (
+    <>
     <Card className="marble-card">
       <CardHeader className="pb-2">
         <div className="flex items-center justify-between">
@@ -63,7 +73,7 @@ export function TaskList() {
                 <Checkbox
                   id={`task-${task.id}`}
                   className="mt-0.5"
-                  onCheckedChange={() => updateTask(task.id, { status: 'Completed' })}
+                  onCheckedChange={() => setTaskToComplete(task)}
                 />
                 <div className="space-y-1 flex-1 min-w-0">
                   <label
@@ -98,5 +108,17 @@ export function TaskList() {
         )}
       </CardContent>
     </Card>
+    <TaskCompletionDialog
+      open={Boolean(taskToComplete)}
+      onOpenChange={(open) => {
+        if (!open) setTaskToComplete(null);
+      }}
+      task={taskToComplete}
+      updateTask={updateTask}
+      addTask={addTask}
+      createNextRecurringInstance={createNextRecurringInstance}
+      previewNextRecurringDueDate={previewNextRecurringDueDate}
+    />
+    </>
   );
 }

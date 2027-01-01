@@ -35,6 +35,8 @@ interface FloatingProfileWindowProps {
 const TITLE_CONTROL_CLASS =
   "inline-flex h-7 w-7 items-center justify-center rounded text-primary-foreground/80 transition-colors hover:bg-primary-foreground/15 hover:text-primary-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-accent";
 
+const KEYBOARD_MOVE_STEP = 16;
+
 function capturePointer(event: React.PointerEvent<HTMLElement>): void {
   if (typeof event.currentTarget.setPointerCapture === "function") {
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -61,6 +63,7 @@ export function FloatingProfileWindow({
   } = useDesktopWindow();
 
   const [dragSession, setDragSession] = useState<DragSession | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const keepEditingButtonRef = useRef<HTMLButtonElement | null>(null);
   const showDiscardConfirm = pendingCloseWindowId === windowState.id;
   const topmostId = getTopmostVisibleWindowId(windows);
@@ -133,6 +136,13 @@ export function FloatingProfileWindow({
   }, [windowState.isMaximized, windowState.isMinimized]);
 
   useEffect(() => {
+    const node = rootRef.current;
+    if (node && typeof node.focus === "function") {
+      node.focus({ preventScroll: true });
+    }
+  }, []);
+
+  useEffect(() => {
     if (showDiscardConfirm) {
       keepEditingButtonRef.current?.focus();
     }
@@ -194,6 +204,37 @@ export function FloatingProfileWindow({
     toggleMaximizeWindow(windowState.id);
   };
 
+  const handleTitleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (windowState.isMaximized) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest("button")) return;
+    let deltaX = 0;
+    let deltaY = 0;
+    switch (event.key) {
+      case "ArrowLeft":
+        deltaX = -KEYBOARD_MOVE_STEP;
+        break;
+      case "ArrowRight":
+        deltaX = KEYBOARD_MOVE_STEP;
+        break;
+      case "ArrowUp":
+        deltaY = -KEYBOARD_MOVE_STEP;
+        break;
+      case "ArrowDown":
+        deltaY = KEYBOARD_MOVE_STEP;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    moveWindow(
+      windowState.id,
+      windowState.x + deltaX,
+      windowState.y + deltaY,
+    );
+  };
+
   const handleResizePointerDown = (
     event: React.PointerEvent<HTMLDivElement>,
   ) => {
@@ -217,6 +258,8 @@ export function FloatingProfileWindow({
 
   return (
     <div
+      ref={rootRef}
+      tabIndex={-1}
       role="region"
       aria-label={`${entityLabel} window: ${windowState.title}`}
       data-window-id={windowState.id}
@@ -252,12 +295,15 @@ export function FloatingProfileWindow({
     >
       {/* Single 40px native-OS title bar */}
       <div
+        tabIndex={0}
+        aria-label={`Move ${entityLabel} window`}
         className={cn(
-          "flex min-h-[40px] shrink-0 cursor-move select-none items-center justify-between gap-3 px-3.5 py-1.5 text-primary-foreground transition-colors duration-150",
+          "flex min-h-[40px] shrink-0 cursor-move select-none items-center justify-between gap-3 px-3.5 py-1.5 text-primary-foreground transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset",
           isActive ? "bg-primary" : "bg-primary/80",
         )}
         onPointerDown={handleTitlePointerDown}
         onDoubleClick={handleTitleDoubleClick}
+        onKeyDown={handleTitleKeyDown}
       >
         <div className="flex min-w-0 items-center gap-2">
           <span

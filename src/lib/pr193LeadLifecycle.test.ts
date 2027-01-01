@@ -243,7 +243,8 @@ describe("Track B — Deal Ready automation, constants, status rendering and lif
     expect(daily).toContain("setNextStep('convert_to_deal')");
     expect(daily).toContain("convertToDeal ? { source: 'mobile_call_outcome' } : null");
     expect(daily).toContain("dealReady: convertToDeal");
-    expect(daily).toContain("nextActionType: convertToDeal ? 'convert_to_deal' : taskAction");
+    expect(daily).toContain("nextActionType,");
+    expect(daily).not.toContain("nextActionType: convertToDeal ? 'convert_to_deal' : taskAction");
     expect(daily).toContain("kind: 'task_action'");
     expect(daily).toContain("'Convert to Deal needs a successful outcome.'");
   });

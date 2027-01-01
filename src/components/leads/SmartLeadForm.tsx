@@ -456,8 +456,8 @@ export function SmartLeadForm({ open, onOpenChange, onSave }: SmartLeadFormProps
   return (
     <Dialog open={open} onOpenChange={onOpenChange} modal={!yieldToFloatingWindows}>
       <DialogContent
-        className={`sm:max-w-[1060px] h-[90vh] max-h-[90vh] flex flex-col p-0 overflow-hidden rounded-[10px] [&>button]:hidden${yieldToFloatingWindows ? "" : " z-[85]"}`}
-        overlayClassName={yieldToFloatingWindows ? undefined : "z-[85]"}
+        className={`sm:max-w-[1060px] h-[90vh] max-h-[90vh] flex flex-col p-0 overflow-hidden rounded-[10px] [&>button]:hidden${yieldToFloatingWindows ? " z-50" : " z-[85]"}`}
+        overlayClassName={yieldToFloatingWindows ? "z-50" : "z-[85]"}
         onInteractOutside={(e) => {
           if (hasOpenFloatingWindows) e.preventDefault();
         }}

@@ -254,7 +254,13 @@ function useProfessionalsStore() {
   };
 
   useEffect(() => {
-    if (authLoading || !user) return;
+    if (authLoading) return;
+    if (!user) {
+      // Shared showroom PCs: never keep a signed-out user's professionals in memory.
+      setProfessionals([]);
+      setLoading(false);
+      return;
+    }
 
     fetchProfessionals();
 

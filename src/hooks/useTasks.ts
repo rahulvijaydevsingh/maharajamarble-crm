@@ -1514,7 +1514,13 @@ function useTasksStore() {
   useEffect(() => {
     // Wait for the initial auth check; querying before a session exists is
     // rejected by RLS/grants and would surface an alarming error toast.
-    if (authLoading || !user) return;
+    if (authLoading) return;
+    if (!user) {
+      // Shared showroom PCs: never keep a signed-out user's tasks in memory.
+      setTasks([]);
+      setLoading(false);
+      return;
+    }
 
     fetchTasks();
 

@@ -1009,7 +1009,11 @@ export function EnhancedTaskTable({
         await Promise.all(selectedTasks.map((taskId) => {
         const selectedTask = tasks.find((item) => item.id === taskId);
         if (bulkActionType === "status" && bulkActionValue === "Cancelled") return runTaskLifecycleAction({ action: "cancel", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
-        if (bulkActionType === "status" && bulkActionValue === "Pending" && Boolean(selectedTask && isTerminalTaskStatus(selectedTask.status))) return runTaskLifecycleAction({ action: "reopen", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
+        if (bulkActionType === "status" && bulkActionValue === "Pending") {
+          // Reopen only terminal tasks so already-open tasks never get false audit rows.
+          if (!selectedTask || !isTerminalTaskStatus(selectedTask.status)) return Promise.resolve();
+          return runTaskLifecycleAction({ action: "reopen", taskId, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
+        }
         if (bulkActionType === "status") return updateTask(taskId, { status: bulkActionValue });
         if (bulkActionType === "priority") return updateTask(taskId, { priority: bulkActionValue });
         if (bulkActionType === "type") return updateTask(taskId, { type: bulkActionValue });
@@ -1081,12 +1085,16 @@ export function EnhancedTaskTable({
             source: "desktop",
           });
         }
-        if (type === "incomplete") return runTaskLifecycleAction({
-          action: "reopen",
-          taskId,
-          clientMutationId: createTaskMutationId("desktop-task"),
-          source: "desktop",
-        });
+        if (type === "incomplete") {
+          const selectedTask = tasks.find((item) => item.id === taskId);
+          if (!selectedTask || !isTerminalTaskStatus(selectedTask.status)) return Promise.resolve();
+          return runTaskLifecycleAction({
+            action: "reopen",
+            taskId,
+            clientMutationId: createTaskMutationId("desktop-task"),
+            source: "desktop",
+          });
+        }
         if (type === "star") return updateTask(taskId, { is_starred: true });
         if (type === "unstar") return updateTask(taskId, { is_starred: false });
         return Promise.resolve();
@@ -1944,9 +1952,12 @@ export function EnhancedTaskTable({
                     <SelectContent className="z-[200]">
                       <SelectItem value="Pending">Pending</SelectItem>
                       <SelectItem value="In Progress">In Progress</SelectItem>
-                      <SelectItem value="Completed">Completed</SelectItem>
                     </SelectContent>
                   </Select>
+                  <p className="text-xs text-muted-foreground">
+                    Tasks must be completed individually via Complete so outcomes,
+                    recurring rules, and Deal Ready automations run.
+                  </p>
                 </div>
               )}
 

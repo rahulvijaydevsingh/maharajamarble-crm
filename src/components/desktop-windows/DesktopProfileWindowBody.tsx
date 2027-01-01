@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { useDesktopWindow } from "@/contexts/DesktopWindowContext";
 import { useLeads, type Lead } from "@/hooks/useLeads";
@@ -126,6 +126,13 @@ export function DesktopProfileWindowBody({
   const [editingProfessional, setEditingProfessional] =
     useState<Professional | null>(null);
   const [editProfessionalOpen, setEditProfessionalOpen] = useState(false);
+
+  const handleDirtyChange = useCallback(
+    (dirty: boolean) => {
+      updateWindowMeta(windowState.id, { hasUnsavedChanges: dirty });
+    },
+    [updateWindowMeta, windowState.id],
+  );
 
   const storeRecord = useMemo<WindowRecord | null>(() => {
     switch (windowState.entityType) {
@@ -277,6 +284,7 @@ export function DesktopProfileWindowBody({
         initialTab={windowState.initialTab}
         onOpenChange={handleOpenChange}
         onCloseWindow={() => closeWindow(windowState.id)}
+        onDirtyChange={handleDirtyChange}
         onLeadUpdated={async () => {
           await refetchLeads();
         }}
@@ -295,6 +303,7 @@ export function DesktopProfileWindowBody({
         initialTab={windowState.initialTab}
         onOpenChange={handleOpenChange}
         onCloseWindow={() => closeWindow(windowState.id)}
+        onDirtyChange={handleDirtyChange}
       />
     );
   }

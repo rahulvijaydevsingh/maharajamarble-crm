@@ -131,7 +131,7 @@ describe("PR #190 window-mode closing fixes", () => {
   it("passes overlayClassName from the transparent hideOverlay branch", () => {
     const source = readSource("src/components/ui/dialog.tsx");
 
-    expect(source).toContain('"fixed inset-0 z-50 bg-transparent", overlayClassName');
+    expect(source).toContain('"fixed inset-0 z-[80] bg-transparent", overlayClassName');
   });
 
   it("supports overlayClassName on AlertDialogContent", () => {

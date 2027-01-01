@@ -13,6 +13,7 @@ const RESERVED_STAFF_NAMES = new Set([
   "automation",
   "system",
   "staff",
+  "unknown",
   "__unassigned__",
 ]);
 

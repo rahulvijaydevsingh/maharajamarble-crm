@@ -863,7 +863,7 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
         );
       case "phone":
         return (
-          <div>
+          <div onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center">
               <Phone className="h-3 w-3 mr-1" />
               <PhoneLink
@@ -892,10 +892,12 @@ export function EnhancedCustomerTable({ onEdit, onAdd }: EnhancedCustomerTablePr
         return <span className="text-muted-foreground text-sm">{customer.email || "-"}</span>;
       case "sitePlusCode":
         return (
-          <PlusCodeLink
-            plusCode={customer.site_plus_code || null}
-            log={{ customerId: customer.id, relatedEntityType: "customer", relatedEntityId: customer.id }}
-          />
+          <div onClick={(e) => e.stopPropagation()}>
+            <PlusCodeLink
+              plusCode={customer.site_plus_code || null}
+              log={{ customerId: customer.id, relatedEntityType: "customer", relatedEntityId: customer.id }}
+            />
+          </div>
         );
       case "company_name":
         return customer.company_name || "-";

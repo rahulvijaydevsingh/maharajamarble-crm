@@ -131,6 +131,7 @@ export function Header() {
       setSearchQuery("");
       setSearchOpen(false);
     } else if (e.key === "Escape") {
+      e.preventDefault();
       setSearchOpen(false);
     }
   };

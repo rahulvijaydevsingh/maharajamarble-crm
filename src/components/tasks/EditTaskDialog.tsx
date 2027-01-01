@@ -256,7 +256,9 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
 
       refetchSubtasks();
     }
-  }, [taskData]);
+    // Keyed on open + task id: a background refetch that replaces the mutable
+    // task object with the same id must not wipe in-progress edits.
+  }, [open, taskData?.id]);
 
   // Normalize legacy UUID/email assignments once active staff is loaded. Only
   // replace the persisted value if the user has not changed the field yet.
@@ -271,7 +273,7 @@ export function EditTaskDialog({ open, onOpenChange, taskData, onSave, contentCl
       if (current.assignedTo !== storedAssignee) return current;
       return { ...current, assignedTo: canonicalAssignee };
     });
-  }, [taskData, staffLoading, staffMembers]);
+  }, [open, taskData?.id, staffLoading, staffMembers]);
 
   const handleRecurrenceChange = (updates: Partial<typeof recurrenceData>) => {
     setRecurrenceData(prev => ({ ...prev, ...updates }));

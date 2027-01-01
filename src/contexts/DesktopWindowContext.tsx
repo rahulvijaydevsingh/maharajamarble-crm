@@ -9,6 +9,7 @@ import React, {
 } from "react";
 import { useLocation } from "react-router-dom";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
 import {
   clampWindowBounds,
   closeDesktopWindow,
@@ -47,6 +48,20 @@ const POPPER_SELECTOR = "[data-radix-popper-content-wrapper]";
 
 function isMobilePathname(pathname: string): boolean {
   return pathname === "/m" || pathname.startsWith("/m/");
+}
+
+// Escape inside an external page input (including Global Search) must stay with
+// the page control. Inputs inside a floating window keep window Escape behavior.
+function isEditableElementOutsideWindow(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.closest("[data-window-id]")) return false;
+  const tag = target.tagName;
+  return (
+    tag === "INPUT" ||
+    tag === "TEXTAREA" ||
+    tag === "SELECT" ||
+    target.isContentEditable
+  );
 }
 
 function readViewport(): ViewportBounds {
@@ -145,6 +160,7 @@ export function DesktopWindowProvider({
   children: React.ReactNode;
 }) {
   const { toast } = useToast();
+  const { user } = useAuth();
   const location = useLocation();
   const [windows, setWindows] = useState<DesktopWindowState[]>([]);
   const [viewport, setViewport] = useState<ViewportBounds>(() => readViewport());
@@ -353,6 +369,12 @@ export function DesktopWindowProvider({
     commitWindows([]);
   }, [commitWindows, setPendingClose]);
 
+  // Shared showroom PCs: signing out or switching staff must never leave the
+  // previous user's floating profile windows visible on /auth or the next login.
+  useEffect(() => {
+    closeAllWindows();
+  }, [user?.id, closeAllWindows]);
+
   useEffect(() => {
     if (typeof window === "undefined") return;
 
@@ -421,6 +443,10 @@ export function DesktopWindowProvider({
         event.defaultPrevented ||
         event.isComposing
       ) {
+        return;
+      }
+
+      if (isEditableElementOutsideWindow(event.target)) {
         return;
       }
 

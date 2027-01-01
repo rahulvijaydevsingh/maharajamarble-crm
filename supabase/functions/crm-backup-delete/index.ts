@@ -3,16 +3,35 @@ import { corsHeaders, jsonResponse, readJson } from "../_shared/http.ts";
 import { createAdminClient, requireAdmin } from "../_shared/authz.ts";
 import { resolveCanonicalStaffName } from "../_shared/staffSecurity.ts";
 
-async function deletePrefixStorageFiles(admin: any, prefix: string): Promise<string[]> {
+function isMissingStorageObjectError(error: any): boolean {
+  if (!error) return false;
+  const status = Number(error.statusCode ?? error.status ?? 0);
+  if (status === 404) return true;
+  const message = String(error.message ?? "").toLowerCase();
+  return message.includes("not found") || message.includes("does not exist");
+}
+
+interface StorageCleanupResult {
+  deletedFiles: string[];
+  error: string | null;
+}
+
+async function deletePrefixStorageFiles(admin: any, prefix: string): Promise<StorageCleanupResult> {
   const deletedFiles: string[] = [];
   try {
     const { data: files, error: listErr } = await admin.storage.from("crm-backups").list(prefix.replace(/\/$/, ""), {
       limit: 100,
       offset: 0,
     });
-    if (!listErr && files && files.length > 0) {
+    if (listErr && !isMissingStorageObjectError(listErr)) {
+      return { deletedFiles, error: listErr.message || "Failed to list backup storage files" };
+    }
+    if (files && files.length > 0) {
       const pathsToDelete = files.map((f: any) => `${prefix}${f.name}`);
-      const { data: removed } = await admin.storage.from("crm-backups").remove(pathsToDelete);
+      const { data: removed, error: removeErr } = await admin.storage.from("crm-backups").remove(pathsToDelete);
+      if (removeErr && !isMissingStorageObjectError(removeErr)) {
+        return { deletedFiles, error: removeErr.message || "Failed to delete backup storage files" };
+      }
       if (removed) {
         deletedFiles.push(...removed.map((r: any) => r.name || r));
       }
@@ -22,17 +41,24 @@ async function deletePrefixStorageFiles(admin: any, prefix: string): Promise<str
     const { data: tableFiles, error: tableListErr } = await admin.storage.from("crm-backups").list(tablesPrefix, {
       limit: 500,
     });
-    if (!tableListErr && tableFiles && tableFiles.length > 0) {
+    if (tableListErr && !isMissingStorageObjectError(tableListErr)) {
+      return { deletedFiles, error: tableListErr.message || "Failed to list backup table files" };
+    }
+    if (tableFiles && tableFiles.length > 0) {
       const tablePathsToDelete = tableFiles.map((f: any) => `${tablesPrefix}/${f.name}`);
-      const { data: removedTables } = await admin.storage.from("crm-backups").remove(tablePathsToDelete);
+      const { data: removedTables, error: removeTablesErr } = await admin.storage.from("crm-backups").remove(tablePathsToDelete);
+      if (removeTablesErr && !isMissingStorageObjectError(removeTablesErr)) {
+        return { deletedFiles, error: removeTablesErr.message || "Failed to delete backup table files" };
+      }
       if (removedTables) {
         deletedFiles.push(...removedTables.map((r: any) => r.name || r));
       }
     }
   } catch (err) {
     console.error(`Error deleting storage files for prefix ${prefix}:`, err);
+    return { deletedFiles, error: err instanceof Error ? err.message : String(err) };
   }
-  return deletedFiles;
+  return { deletedFiles, error: null };
 }
 
 serve(async (req) => {
@@ -74,14 +100,23 @@ serve(async (req) => {
       return jsonResponse({ error: "Cannot delete a pinned backup. Unpin first." }, { status: 409 });
     }
 
-    // Guard 2: Cannot delete the single newest completed backup across all backups
-    const { data: newestCompleted } = await admin
+    // Guard 2: Cannot delete the single newest completed backup across all backups.
+    // Fail closed: a lookup error must never skip newest-backup protection.
+    const { data: newestCompleted, error: newestCompletedError } = await admin
       .from("backup_jobs")
       .select("id")
       .eq("status", "completed")
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
+
+    if (newestCompletedError) {
+      console.error("Newest backup lookup failed:", newestCompletedError);
+      return jsonResponse(
+        { error: "Could not verify newest backup protection" },
+        { status: 500 },
+      );
+    }
 
     if (newestCompleted && newestCompleted.id === job.id) {
       return jsonResponse(
@@ -106,9 +141,18 @@ serve(async (req) => {
       return jsonResponse({ error: "A valid profiles.full_name is required to delete a backup" }, { status: 403 });
     }
 
-    // Delete storage files
+    // Delete storage files BEFORE marking the job deleted. Any real storage
+    // failure aborts so orphaned backup files are never left behind.
     const prefix = job.storage_prefix || `backups/${job.id}/`;
-    const deletedFiles = await deletePrefixStorageFiles(admin, prefix);
+    const storageCleanup = await deletePrefixStorageFiles(admin, prefix);
+    if (storageCleanup.error) {
+      console.error(`Backup storage deletion failed for prefix ${prefix}: ${storageCleanup.error}`);
+      return jsonResponse(
+        { error: `Failed to delete backup storage files: ${storageCleanup.error}` },
+        { status: 500 },
+      );
+    }
+    const deletedFiles = storageCleanup.deletedFiles;
 
     const nowIso = new Date().toISOString();
 

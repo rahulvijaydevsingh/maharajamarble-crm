@@ -15,6 +15,12 @@ import type {
 } from "@/lib/desktopWindows";
 import { DesktopWindowLayer } from "./DesktopWindowLayer";
 
+const authState = vi.hoisted(() => ({ user: { id: "user-1" } as { id: string } | null }));
+
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => ({ user: authState.user }),
+}));
+
 const OPEN_REQUESTS: DesktopWindowOpenRequest[] = [
   {
     entityType: "lead",
