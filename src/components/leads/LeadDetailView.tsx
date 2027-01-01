@@ -259,14 +259,19 @@ export function LeadDetailView({
         additional_contacts: fallbackConversionLead.additional_contacts,
         referred_by: fallbackConversionLead.referred_by,
       }}
-      onConvert={() => {
+      onConversionComplete={() => {
         void (async () => {
-          await refetch();
-          await onLeadUpdated?.();
-          if (renderMode === 'window') {
-            onCloseWindow?.();
-          } else {
-            onOpenChange(false);
+          try {
+            await refetch();
+            await onLeadUpdated?.();
+          } catch (error) {
+            console.error('[LeadDetailView] post-conversion refresh failed:', error);
+          } finally {
+            if (renderMode === 'window') {
+              onCloseWindow?.();
+            } else {
+              onOpenChange(false);
+            }
           }
         })();
       }}

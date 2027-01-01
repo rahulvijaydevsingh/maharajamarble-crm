@@ -269,7 +269,9 @@ describe("PR 194 Convert to Customer floating-window regression", () => {
     const fallbackEnd = lead.indexOf("\n    }\n  };", fallbackStart);
     expect(fallbackStart).toBeGreaterThan(-1);
     expect(fallbackEnd).toBeGreaterThan(fallbackStart);
-    expect(lead.slice(fallbackStart, fallbackEnd)).not.toContain("onOpenChange(false)");
+    const fallbackSlice = lead.slice(fallbackStart, fallbackEnd);
+    expect(fallbackSlice).not.toMatch(/^\s*onOpenChange\(false\);/m);
+    expect(fallbackSlice).toContain("if (renderMode === 'dialog') onOpenChange(false);");
     expect(lead).toContain("if (renderMode === 'dialog') onOpenChange(false);");
 
     const dialogStart = lead.indexOf("const fallbackConversionDialog");
