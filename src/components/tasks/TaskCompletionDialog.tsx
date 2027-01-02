@@ -169,6 +169,7 @@ export function TaskCompletionDialog({
   const [notes, setNotes] = useState<string>("");
   const [saving, setSaving] = useState(false);
   const [closeTask, setCloseTask] = useState(false);
+  const mutationIdRef = useRef<string>("");
   const closeTaskBeforeConvertRef = useRef(false);
   const wasConvertToDealRef = useRef(false);
 
@@ -313,6 +314,13 @@ export function TaskCompletionDialog({
     setFollowUpCharCount(0);
   }, [open, task?.id, defaultRemindersEnabled]);
 
+  // One stable client_mutation_id per open task session. Retries after a
+  // network failure reuse it; a successful commit or a re-open rotates it.
+  useEffect(() => {
+    if (!open) return;
+    mutationIdRef.current = createTaskMutationId("desktop-task");
+  }, [open, task?.id]);
+
   useEffect(() => {
     if (nextAction === "follow_up" && task) {
       setFollowUpFormData(prev => ({
@@ -344,7 +352,7 @@ export function TaskCompletionDialog({
         });
       }
     }
-  }, [nextAction, task]);
+  }, [nextAction, task?.id]);
 
   useEffect(() => {
     if (!selectedTemplate) return;
@@ -588,10 +596,12 @@ export function TaskCompletionDialog({
       // outcome-only / deal-handoff path below for tasks intentionally left open.
       if (closeTask || nextAction === "reschedule" || nextAction === "follow_up" || nextAction === "convert_to_deal") {
         const action = nextAction === "reschedule" ? "outcome_reschedule" : "complete";
+        const clientMutationId =
+          mutationIdRef.current || (mutationIdRef.current = createTaskMutationId("desktop-task"));
         const result = await runTaskLifecycleAction({
           action,
           taskId: task.id,
-          clientMutationId: createTaskMutationId("desktop-task"),
+          clientMutationId,
           source: "desktop",
           completionStatus: completion_status,
           completionOutcome: outcome,
@@ -647,6 +657,8 @@ export function TaskCompletionDialog({
           } : null,
           createNextRecurring: nextAction !== "convert_to_deal",
         });
+        // Commit succeeded — a later open starts a fresh idempotency key.
+        mutationIdRef.current = createTaskMutationId("desktop-task");
 
         if (result.child_task_id && followUpSubtasks.length > 0) {
           const subtasksToInsert = followUpSubtasks.map((subtask, index) => ({
@@ -698,6 +710,7 @@ export function TaskCompletionDialog({
 
       // 1) Update the task
       await updateTask(task.id, taskUpdate);
+      mutationIdRef.current = createTaskMutationId("desktop-task");
 
       // 2) Log outcome_recorded to task_activity_log
       await logTaskActivity(task.id, "outcome_recorded", {

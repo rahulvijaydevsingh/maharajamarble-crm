@@ -91,6 +91,7 @@ interface LeadDetailViewProps {
   highlightReminderId?: string | null;
   contentClassName?: string;
   overlayClassName?: string;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const statusStyles: Record<string, { label: string; className: string }> = {
@@ -121,6 +122,7 @@ export function LeadDetailView({
   highlightReminderId,
   contentClassName,
   overlayClassName,
+  onDirtyChange,
 }: LeadDetailViewProps) {
   const { zIndex } = useZLayer(
     lead ? `lead-${lead.id}` : '',
@@ -130,6 +132,13 @@ export function LeadDetailView({
   const [activeTab, setActiveTab] = useState(initialTab || 'profile');
   const [isEditing, setIsEditing] = useState(false);
   const initialEditHandledRef = useRef(false);
+
+  useEffect(() => {
+    onDirtyChange?.(isEditing);
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [isEditing, onDirtyChange]);
   const [focusTaskId, setFocusTaskId] = useState<string | null>(highlightTaskId || null);
   const [focusReminderId, setFocusReminderId] = useState<string | null>(highlightReminderId || null);
   const { leads, updateLead, refetch } = useLeads();
@@ -221,7 +230,7 @@ export function LeadDetailView({
     if (conversionAction === 'fallback') {
       setFallbackConversionLead(currentLead);
       setFallbackConversionOpen(true);
-      onOpenChange(false);
+      if (renderMode === 'dialog') onOpenChange(false);
     }
   };
 
@@ -229,7 +238,6 @@ export function LeadDetailView({
     setFallbackConversionOpen(nextOpen);
     if (!nextOpen) {
       setFallbackConversionLead(null);
-      void refetch();
     }
   };
 
@@ -251,7 +259,22 @@ export function LeadDetailView({
         additional_contacts: fallbackConversionLead.additional_contacts,
         referred_by: fallbackConversionLead.referred_by,
       }}
-      onConvert={() => undefined}
+      onConversionComplete={() => {
+        void (async () => {
+          try {
+            await refetch();
+            await onLeadUpdated?.();
+          } catch (error) {
+            console.error('[LeadDetailView] post-conversion refresh failed:', error);
+          } finally {
+            if (renderMode === 'window') {
+              onCloseWindow?.();
+            } else {
+              onOpenChange(false);
+            }
+          }
+        })();
+      }}
     />
   ) : null;
 

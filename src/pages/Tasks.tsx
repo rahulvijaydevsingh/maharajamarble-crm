@@ -165,7 +165,15 @@ const Tasks = () => {
   };
 
   const handleKanbanLifecycleAction = async (id: string, action: "cancel" | "reopen") => {
-    await runTaskLifecycleAction({ action, taskId: id, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
+    try {
+      await runTaskLifecycleAction({ action, taskId: id, clientMutationId: createTaskMutationId("desktop-task"), source: "desktop" });
+    } catch (error) {
+      toast({
+        title: "Task action failed",
+        description: error instanceof Error ? error.message : "The task could not be updated.",
+        variant: "destructive",
+      });
+    }
   };
 
   const handleProfessionalClick = async (id: string) => {

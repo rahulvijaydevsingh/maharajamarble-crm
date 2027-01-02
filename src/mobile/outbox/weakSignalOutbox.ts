@@ -277,11 +277,14 @@ export const OUTBOX_TERMINAL_DB_CONFLICT_MESSAGE =
  *  - `42501` insufficient_privilege — RLS/policy denies the write for this user.
  *  - `22P02` invalid_text_representation — a value cannot be cast at all.
  *  - `23514` check_violation — the row violates a database constraint.
+ *  - `22023` invalid_parameter_value — the lifecycle RPC rejected a stale
+ *    action on an already-completed or already-cancelled task.
  *
  * None of these is a network problem, so burning the eight-retry budget on
  * them only delays the bad news to the field user.
  */
 export const OUTBOX_TERMINAL_SQL_CODES: ReadonlySet<string> = new Set([
+  '22023',
   '23503',
   '42501',
   '22P02',
@@ -328,7 +331,7 @@ export function isMissingStaffProfileError(error: unknown): boolean {
  * `Error` whose message carries the SQLSTATE, or a nested `details` string.
  */
 const SQLSTATE_CONTEXT_PATTERN =
-  /(?:sqlstate|code|error)[:\s("]+(23503|42501|22P02|23514)\b|\((23503|42501|22P02|23514)\)|\b(23503|42501|22P02|23514)\b(?=[^\n]{0,80}(?:foreign key|row-level security|invalid input syntax|check constraint|violates|permission denied))/i;
+  /(?:sqlstate|code|error)[:\s("]+(22023|23503|42501|22P02|23514)\b|\((22023|23503|42501|22P02|23514)\)|\b(22023|23503|42501|22P02|23514)\b(?=[^\n]{0,80}(?:foreign key|row-level security|invalid input syntax|check constraint|violates|permission denied|invalid parameter))/i;
 
 export function readOutboxSqlStateCode(error: unknown): string | null {
   if (!error || typeof error !== 'object') return null;

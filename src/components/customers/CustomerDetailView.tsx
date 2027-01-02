@@ -74,6 +74,7 @@ interface CustomerDetailViewProps {
   onCloseWindow?: () => void;
   contentClassName?: string;
   overlayClassName?: string;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function CustomerDetailView({
@@ -90,6 +91,7 @@ export function CustomerDetailView({
   onCloseWindow,
   contentClassName,
   overlayClassName,
+  onDirtyChange,
 }: CustomerDetailViewProps) {
   const resolvedInitialEditMode = initialEditMode || initialMode === 'edit';
   const { zIndex } = useZLayer(
@@ -99,6 +101,14 @@ export function CustomerDetailView({
   );
   const [activeTab, setActiveTab] = useState(initialTab || 'profile');
   const [isEditing, setIsEditing] = useState(resolvedInitialEditMode);
+
+  useEffect(() => {
+    onDirtyChange?.(isEditing);
+    return () => {
+      onDirtyChange?.(false);
+    };
+  }, [isEditing, onDirtyChange]);
+
   const [convertingToLead, setConvertingToLead] = useState(false);
   const { updateCustomer, refetch } = useCustomers();
   const { addLead } = useLeads();

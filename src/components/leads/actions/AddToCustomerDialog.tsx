@@ -35,6 +35,7 @@ import {
   type ConversionFollowUpInput,
   type DuplicateCustomerMatch,
   type LeadConversionSource,
+  type LeadConversionResult,
   getIstDateString,
   getIstOffsetDateString,
 } from '@/lib/leadConversionPipeline';
@@ -63,7 +64,8 @@ interface AddToCustomerDialogProps {
     material_interests?: string[] | null;
     referred_by?: unknown;
   };
-  onConvert: (conversionData: any) => void;
+  onConvert?: (conversionData: any) => void;
+  onConversionComplete?: (result: LeadConversionResult) => void;
 }
 
 type DuplicateChoice = 'link_existing' | 'create_new';
@@ -72,6 +74,7 @@ export function AddToCustomerDialog({
   open,
   onOpenChange,
   leadData,
+  onConversionComplete,
 }: AddToCustomerDialogProps) {
   const {
     checkDuplicate,
@@ -250,6 +253,7 @@ export function AddToCustomerDialog({
         title: result.wasLinkedExisting ? 'Lead linked to customer' : 'Lead converted successfully',
         description: `${formatConversionToastSummary(result)}${warningText}`,
       });
+      onConversionComplete?.(result);
       onOpenChange(false);
     } catch (error) {
       toast({

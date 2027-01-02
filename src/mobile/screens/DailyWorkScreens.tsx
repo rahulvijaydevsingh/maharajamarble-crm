@@ -2986,7 +2986,7 @@ export const CallOutcomeSheet: React.FC<{
           newDueTime: taskAction === 'reschedule' ? timeStr : null,
           rescheduleReason: taskAction === 'reschedule' ? rescheduleReason.trim() : null,
           rescheduleReminder: taskAction === 'reschedule' ? { reminder: reminderAlarm } : null,
-          nextActionType: convertToDeal ? 'convert_to_deal' : taskAction,
+          nextActionType,
           nextActionPayload,
           dealReady: convertToDeal,
           followUp: shouldCreateFollowUp ? {

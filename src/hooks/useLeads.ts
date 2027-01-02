@@ -339,7 +339,13 @@ function useLeadsStore(): LeadsStore {
   useEffect(() => {
     // Don't query before the initial auth check resolves — an unauthenticated
     // request is correctly rejected by the DB and would surface a scary toast.
-    if (authLoading || !user) return;
+    if (authLoading) return;
+    if (!user) {
+      // Shared showroom PCs: never keep a signed-out user's leads in memory.
+      setLeads([]);
+      setLoading(false);
+      return;
+    }
 
     fetchLeads();
 

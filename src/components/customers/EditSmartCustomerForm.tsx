@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, CheckCircle, Loader2 } from "lucide-react";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
@@ -53,8 +53,9 @@ export function EditSmartCustomerForm({
   onCancel,
 }: EditSmartCustomerFormProps) {
   const { toast } = useToast();
-  const { staffMembers } = useActiveStaff();
+  const { staffMembers, loading: staffLoading } = useActiveStaff();
   const existingAssignedName = customer.assigned_to?.trim() || "";
+  const assignmentTouchedRef = useRef(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [contacts, setContacts] = useState<ContactPerson[]>([]);
   const [address, setAddress] = useState("");
@@ -72,7 +73,12 @@ export function EditSmartCustomerForm({
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
   const [formResetSignal, setFormResetSignal] = useState(0);
 
+  // Hydrate the whole form only when the edited customer changes. Background
+  // refetches and Realtime updates create new customer objects with the same
+  // id; keying on the id keeps in-progress edits from being wiped.
   useEffect(() => {
+    if (!customer?.id) return;
+    assignmentTouchedRef.current = false;
     const primary: ContactPerson = {
       id: "contact_" + Date.now(),
       designation: "owner",
@@ -87,7 +93,7 @@ export function EditSmartCustomerForm({
     setAddress(customer.address || "");
     setSitePlusCode(customer.site_plus_code || "");
     setLeadSource((customer.source as LeadSource) || "walk_in");
-    setCustomerAssignment(customer.assigned_to);
+    setAssignedTo("");
     setReferredBy(
       customer.referred_by
         ? {
@@ -107,15 +113,19 @@ export function EditSmartCustomerForm({
     setInitialNote(customer.notes || "");
     setValidationErrors({});
     setFormResetSignal((value) => value + 1);
-  }, [customer, staffMembers]);
+  }, [customer?.id]);
 
-  const setCustomerAssignment = (assignedName: string | null | undefined) => {
-    const normalizedName = assignedName?.trim().toLowerCase() || "";
+  // Resolve the persisted assignee name to an active staff id separately so
+  // late staff loading never resets the rest of the form. A manual selection
+  // always wins over the background resolution.
+  useEffect(() => {
+    if (staffLoading || assignmentTouchedRef.current) return;
+    const normalizedName = customer.assigned_to?.trim().toLowerCase() || "";
     const match = staffMembers.find(
       (member) => member.name?.trim().toLowerCase() === normalizedName,
     );
     setAssignedTo(match?.id || "");
-  };
+  }, [customer?.id, customer?.assigned_to, staffMembers, staffLoading]);
 
   const handleDuplicateFound = useCallback(
     (_result: DuplicateCheckResult, _contactKey: string) => {
@@ -283,7 +293,10 @@ export function EditSmartCustomerForm({
               assignedTo={assignedTo}
               onSourceChange={setLeadSource}
               onReferredByChange={setReferredBy}
-              onAssignedToChange={setAssignedTo}
+              onAssignedToChange={(value) => {
+                assignmentTouchedRef.current = true;
+                setAssignedTo(value);
+              }}
               validationErrors={validationErrors}
             />
             {staffMembers.length > 0 && !assignedTo && existingAssignedName && (

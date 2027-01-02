@@ -204,11 +204,43 @@ function useCustomersStore() {
     try {
       const customer = customers.find((c) => c.id === id);
 
-      // First, clear any lead references to this customer
-      await supabase
+      // Unlink converted leads before deleting the customer. A deleted
+      // customer must never strand a converted 'won' lead invisibly out of
+      // Active Leads, so reset the conversion state and return it to work.
+      const { error: wonLeadResetError } = await supabase
+        .from("leads")
+        .update({
+          converted_to_customer_id: null,
+          is_converted: false,
+          converted_at: null,
+          status: "in-progress",
+        })
+        .eq("converted_to_customer_id", id)
+        .eq("status", "won")
+        .is("deleted_at", null)
+        .neq("status", "deleted");
+      if (wonLeadResetError) throw wonLeadResetError;
+
+      const { error: linkedLeadResetError } = await supabase
+        .from("leads")
+        .update({
+          converted_to_customer_id: null,
+          is_converted: false,
+          converted_at: null,
+        })
+        .eq("converted_to_customer_id", id)
+        .neq("status", "won")
+        .is("deleted_at", null)
+        .neq("status", "deleted");
+      if (linkedLeadResetError) throw linkedLeadResetError;
+
+      // Fail closed for any remaining linked rows (for example soft-deleted
+      // leads) so customers.delete() cannot hit a 23503 FK violation.
+      const { error: remainingLinkedLeadUnlinkError } = await supabase
         .from("leads")
         .update({ converted_to_customer_id: null })
         .eq("converted_to_customer_id", id);
+      if (remainingLinkedLeadUnlinkError) throw remainingLinkedLeadUnlinkError;
 
       const { error } = await supabase
         .from("customers")
@@ -238,7 +270,14 @@ function useCustomersStore() {
 
   useEffect(() => {
     // Wait for the initial auth check before querying (avoids pre-login errors).
-    if (authLoading || !userId) return;
+    if (authLoading) return;
+    if (!userId) {
+      // Shared showroom PCs: never keep a signed-out user's customers in memory.
+      setCustomers([]);
+      loadedForUserRef.current = null;
+      setLoading(false);
+      return;
+    }
 
     fetchCustomers();
 
